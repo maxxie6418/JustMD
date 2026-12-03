@@ -341,6 +341,29 @@ mod tests {
     }
 
     #[test]
+    fn task_lists_are_editable_in_instant_view() {
+        let raw = "- [ ] **待办**，emoji 😀\r\n  1. [X] 嵌套\r\n- 普通项\r\n";
+        let mut document = open(raw);
+        let pieces = document.instant_pieces(1, None).unwrap();
+        assert_eq!(pieces[0].kind, crate::markdown::InstantKind::Editable);
+        assert_eq!(pieces[0].raw, raw.replace("\r\n", "\n"));
+        let preview = document.preview_layout().first_html;
+        assert!(preview.contains("type=\"checkbox\""));
+        assert!(preview.contains("disabled"));
+        document
+            .apply_edits(
+                0,
+                vec![TextEdit {
+                    from: TextPoint { line: 1, column: 3 },
+                    to: TextPoint { line: 1, column: 4 },
+                    insert: "x".into(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(document.text(), raw.replacen("[ ]", "[x]", 1));
+    }
+
+    #[test]
     fn instant_pages_keep_metadata_tables_reference_definitions_and_exact_ranges() {
         let text = format!(
             "\u{feff}---\r\ntitle: 私有 😀\r\n---\r\n\r\n# 标题\r\n\r\n| A | B |\r\n| --- | --- |\r\n| 甲 | 乙 |\r\n\r\n{}\r\n[ref]: https://example.org\r\n",

@@ -86,25 +86,73 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
 
 .welcome {
   display: grid;
-  place-content: center;
+  justify-items: center;
+  align-content: start;
   min-height: 100%;
-  padding: 24px;
-  text-align: center;
+  padding: clamp(42px, 15vh, 108px) 24px 32px;
+  font-size: 14px;
 }
 
-.welcome-logo {
-  justify-self: center;
-  margin-block-end: 12px;
+.welcome-brand {
+  display: grid;
+  justify-items: center;
+  gap: 11px;
 }
 
-.welcome h1 { margin: 0; font-size: 2.25rem; font-weight: 650; letter-spacing: -0.045em; }
-.welcome p { margin: 10px 0 0; color: var(--muted-foreground); font-size: 14px; }
+.welcome h1 { margin: 0; font-size: 2rem; font-weight: 650; letter-spacing: -0.045em; }
+.welcome-actions, .welcome-recents { width: min(100%, 420px); }
+.welcome-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-block-start: 29px;
+}
+.welcome-actions button {
+  min-height: 48px;
+  border-color: var(--border);
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 600;
+}
+.welcome-actions .welcome-primary { background: var(--notice-primary-bg); color: var(--primary); }
+.welcome-actions .welcome-primary:hover { background: var(--notice-primary-hover); }
+.welcome-recents { margin-block-start: 30px; }
+.welcome-recents h2 { margin: 0 0 8px; font: inherit; font-weight: 600; }
+.welcome-recents ul { list-style: none; margin: 0; padding: 0; border-block-start: 1px solid var(--border); }
+.welcome-recents li { border-block-end: 1px solid var(--border); }
+.welcome-recents button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
+  align-items: center;
+  width: 100%;
+  min-height: 40px;
+  padding-inline: 8px;
+  text-align: start;
+  gap: 12px;
+  font: inherit;
+}
+.recent-document-name, .recent-document-folder { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.recent-document-folder { color: var(--muted-foreground); font-size: 13px; text-align: end; }
+#core-status { margin-block: 14px 0; color: var(--muted-foreground); }
 
 .document-column { width: min(100%, 808px); margin-inline: auto; padding: 28px 24px 50px; }
 .preview-chunk, .instant-chunk { display: flow-root; }
 .instant-chunk .ProseMirror { min-height: 25px; outline: none; overflow-wrap: anywhere; }
 .instant-readonly { cursor: default; white-space: normal; }
 .instant-chunk :is(ol, ul)[data-tight] > li > p { margin: 0; }
+.instant-chunk li[data-task] { position: relative; }
+.instant-chunk li[data-task] > input {
+  position: absolute;
+  inset-block-start: .32em;
+  inset-inline-start: 0;
+  inline-size: 1em;
+  block-size: 1em;
+  margin: 0;
+  font-size: inherit;
+  cursor: pointer;
+}
+.task-item-content { padding-inline-start: 1.5em; }
+.instant-chunk :is(ol, ul)[data-tight] > li > .task-item-content > p { margin: 0; }
 #instant[data-gutters="true"] :is(h1, h2, h3, h4, h5, h6, blockquote) { position: relative; }
 #instant[data-gutters="true"] :is(h1, h2, h3, h4, h5, h6, blockquote):hover::before {
   position: absolute;

@@ -452,9 +452,7 @@ fn scan<'a>(events: impl Iterator<Item = (Event<'a>, Range<usize>)>) -> (Vec<Blo
             Event::SoftBreak | Event::HardBreak if heading.is_some() => {
                 heading.as_mut().unwrap().text.push(' ');
             }
-            Event::Html(_) | Event::InlineHtml(_) | Event::TaskListMarker(_)
-                if depth > 0 && !in_table =>
-            {
+            Event::Html(_) | Event::InlineHtml(_) if depth > 0 && !in_table => {
                 if let Some(block) = blocks.last_mut()
                     && block.instant == InstantKind::Editable
                 {

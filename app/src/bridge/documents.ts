@@ -44,6 +44,12 @@ export interface DocumentSelection {
   document: OpenedDocument | HtmlDocument | null;
   tabs: DocumentTab[];
   errors?: string[];
+  recent?: RecentDocument[];
+}
+
+export interface RecentDocument {
+  name: string;
+  path: string;
 }
 
 export interface ComparisonSide {
@@ -99,6 +105,18 @@ export interface TextEdit {
 
 export function openDocument() {
   return invoke<DocumentSelection | null>("open_document");
+}
+
+export function newDocument() {
+  return invoke<DocumentSelection | null>("new_document");
+}
+
+export function listRecentDocuments() {
+  return invoke<RecentDocument[]>("list_recent_documents");
+}
+
+export function openRecentDocument(path: string) {
+  return invoke<DocumentSelection>("open_recent_document", { path });
 }
 
 export function openDroppedDocument(sequence: number) {

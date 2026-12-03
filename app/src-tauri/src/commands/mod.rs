@@ -3,12 +3,14 @@ mod app_update;
 mod disk_state;
 mod documents;
 mod offline_html;
+mod recent_documents;
 mod workspace;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use app_update::*;
 pub use documents::*;
 pub use offline_html::*;
+pub use recent_documents::*;
 pub use workspace::*;
 
 #[derive(serde::Serialize)]

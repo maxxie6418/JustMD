@@ -16,6 +16,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use super::disk_state::{ActiveWatch, ConflictStatus, DiskState, DocumentStatus};
 use super::offline_html::{canonical_html, is_html};
+use super::recent_documents::{RecentDocument, RecentDocuments, RecentPath};
 
 pub(super) fn supports_readable_path(path: &Path) -> bool {
     supports_markdown_path(path) || (cfg!(windows) && is_html(path))
@@ -155,6 +156,8 @@ pub struct DocumentSelection {
     tabs: Vec<DocumentTab>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     errors: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recent: Option<Vec<RecentDocument>>,
 }
 
 impl OpenDocuments {
@@ -534,6 +537,72 @@ pub async fn open_document(window: Window) -> Result<Option<DocumentSelection>, 
     .map_err(|_| "文件打开任务已中断。")?
 }
 
+#[tauri::command]
+pub async fn new_document(window: Window) -> Result<Option<DocumentSelection>, String> {
+    async_runtime::spawn_blocking(move || {
+        let state = window.state::<DocumentsState>();
+        let _selection = state
+            .selecting
+            .try_lock()
+            .map_err(|_| "文件选择已在进行。")?;
+        let Some(file) = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("新建 Markdown 文档")
+            .set_file_name("未命名.md")
+            .add_filter("Markdown", &["md", "markdown"])
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let mut path = file.into_path().map_err(|_| "无法取得本地文件路径。")?;
+        if path
+            .extension()
+            .is_none_or(|extension| extension.is_empty())
+        {
+            path.set_extension("md");
+        }
+        if !supports_markdown_path(&path) {
+            return Err("请选择 .md 或 .markdown 文件名。".into());
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    "同名文档已存在，请换一个文件名。".into()
+                } else {
+                    format!("无法新建文档（{error}）。")
+                }
+            })?;
+        open_paths(&window, &state, vec![path], None).map(Some)
+    })
+    .await
+    .map_err(|_| "新建文档任务已中断。")?
+}
+
+#[tauri::command]
+pub async fn open_recent_document(
+    window: Window,
+    path: String,
+) -> Result<DocumentSelection, String> {
+    async_runtime::spawn_blocking(move || {
+        let recent = window.state::<RecentDocuments>();
+        let path = recent
+            .path(&window, &path)
+            .ok_or("该文件已不在最近打开列表中。")?;
+        if matches!(path.try_exists(), Ok(false)) {
+            recent.forget(&window, &path);
+            return Err("该文件已移动或删除。".into());
+        }
+        open_path(&window, path, None)
+    })
+    .await
+    .map_err(|_| "打开最近文档的任务已中断。")?
+}
+
 pub(super) fn open_path(
     window: &Window,
     path: PathBuf,
@@ -577,12 +646,14 @@ fn open_paths(
     workspace_root: Option<&Path>,
 ) -> Result<DocumentSelection, String> {
     let mut errors = Vec::new();
-    let mut opened = false;
+    let mut opened = Vec::new();
     for path in paths {
-        let result = resolve_path(&path, workspace_root)
-            .and_then(|key| open_selected(state, path.clone(), key));
+        let result = resolve_path(&path, workspace_root).and_then(|key| {
+            open_selected(state, path.clone(), key.clone())?;
+            Ok(key)
+        });
         match result {
-            Ok(()) => opened = true,
+            Ok(key) => opened.push(RecentPath { path, key }),
             Err(error) => {
                 let name = path
                     .file_name()
@@ -592,10 +663,12 @@ fn open_paths(
             }
         }
     }
-    if !opened {
+    if opened.is_empty() {
         return Err(errors.join("\n"));
     }
-    finish_selection(window, state, true, errors)
+    let mut selection = finish_selection(window, state, true, errors)?;
+    selection.recent = Some(window.state::<RecentDocuments>().remember(window, opened));
+    Ok(selection)
 }
 
 fn finish_selection(
@@ -633,6 +706,7 @@ fn finish_selection(
         document,
         tabs,
         errors,
+        recent: None,
     })
 }
 

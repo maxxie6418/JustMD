@@ -2034,6 +2034,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-plugin-updater",
+ "tempfile",
  "webview2-com",
  "windows",
 ]

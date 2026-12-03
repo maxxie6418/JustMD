@@ -6,7 +6,21 @@ import { MarkdownParser, MarkdownSerializer, defaultMarkdownParser, defaultMarkd
 import type { InstantLayout, InstantPiece, TextEdit, TextPoint } from "../../bridge/documents";
 
 export const schema = new Schema({
-  nodes: commonmark.spec.nodes.append({
+  nodes: commonmark.spec.nodes.update("list_item", {
+    ...commonmark.nodes.list_item.spec,
+    attrs: { checked: { default: null } },
+    parseDOM: [{
+      tag: "li[data-task]",
+      contentElement: ".task-item-content",
+      getAttrs: (node) => ({ checked: node.getAttribute("data-task") === "true" }),
+    }, { tag: "li" }],
+    toDOM(node) {
+      if (node.attrs.checked === null) return ["li", 0];
+      return ["li", { "data-task": String(node.attrs.checked) },
+        ["input", { type: "checkbox", checked: node.attrs.checked ? "" : null, disabled: "" }],
+        ["div", { class: "task-item-content" }, 0]];
+    },
+  }).append({
     protected_block: {
       group: "block",
       atom: true,
@@ -29,15 +43,21 @@ export const schema = new Schema({
 });
 
 const tokenizer = MarkdownIt("commonmark", { html: false }).enable("table");
+tokenizer.core.ruler.before("inline", "task_items", parseTasks);
 tokenizer.core.ruler.after("text_join", "protected_tables", protectTables);
 
 const parser = new MarkdownParser(schema, tokenizer, {
   ...defaultMarkdownParser.tokens,
+  list_item: { block: "list_item", getAttrs: (token) => token.meta },
   protected_table: { node: "protected_block", getAttrs: (token) => token.meta },
 });
 
 const serializer = new MarkdownSerializer({
   ...defaultMarkdownSerializer.nodes,
+  list_item(state, node) {
+    if (node.attrs.checked !== null) state.write(node.attrs.checked ? "[x] " : "[ ] ");
+    state.renderContent(node);
+  },
   protected_block(state, node) {
     const lines = (node.attrs.raw as string).split("\n");
     const prefix = lines[0].match(/^[ \t>]*/)?.[0] ?? "";
@@ -45,6 +65,21 @@ const serializer = new MarkdownSerializer({
     state.closeBlock(node);
   },
 }, defaultMarkdownSerializer.marks);
+
+function parseTasks(state: StateCore): void {
+  const taskLines = (state.env as { taskLines?: number[] }).taskLines;
+  for (const [index, item] of state.tokens.entries()) {
+    if (item.type !== "list_item_open" || state.tokens[index + 1]?.type !== "paragraph_open") continue;
+    const inline = state.tokens[index + 2];
+    if (inline?.type !== "inline") continue;
+    const marker = /^\[([ xX])\](?:[ \t]+|(?=\n|$))/.exec(inline.content);
+    if (!marker) continue;
+    taskLines?.push(inline.map?.[0] ?? -1);
+    item.meta = { checked: marker[1] !== " " };
+    inline.content = inline.content.slice(marker[0].length);
+    if (inline.content.startsWith("\n")) inline.content = inline.content.slice(1);
+  }
+}
 
 function protectTables(state: StateCore): void {
   if (!state.tokens.some((token) => token.type === "table_open")) return;
@@ -240,13 +275,13 @@ function serializeChange(record: Record | undefined, node: PMNode, refs: Referen
   if (!record || record.node.type !== node.type) return fallback;
   const matches = (raw: string) => {
     const parsed = parse(raw, refs, tables);
-    return parsed.childCount === 1 && parsed.firstChild?.eq(node);
+    return parsed.childCount === 1 && parsed.firstChild?.eq(node) === true;
   };
   const previous = serialize(record.node);
   if (previous === record.raw) return !protect || matches(next) ? next : undefined;
   const change = difference(previous, next);
   const alignment = diffChars(record.raw, previous, { maxEditLength: 128 });
-  if (!alignment) return fallback;
+  if (!alignment) return preserveTaskMarkers(record, node, refs, matches) ?? fallback;
   let rawAt = 0;
   let canonicalAt = 0;
   for (const part of alignment) {
@@ -260,7 +295,36 @@ function serializeChange(record: Record | undefined, node: PMNode, refs: Referen
     if (!part.added) rawAt += size;
     if (!part.removed) canonicalAt += size;
   }
-  return fallback;
+  return preserveTaskMarkers(record, node, refs, matches) ?? fallback;
+}
+
+function taskChecks(node: PMNode): boolean[] {
+  const checks: boolean[] = [];
+  node.descendants((child) => {
+    if (child.type === schema.nodes.list_item && child.attrs.checked !== null) checks.push(child.attrs.checked);
+  });
+  return checks;
+}
+
+function preserveTaskMarkers(
+  record: Record, node: PMNode, refs: References, matches: (raw: string) => boolean,
+): string | undefined {
+  const before = taskChecks(record.node);
+  const after = taskChecks(node);
+  if (before.length !== after.length || !before.some((checked, index) => checked !== after[index])) return;
+  const taskLines: number[] = [];
+  tokenizer.parse(record.raw, { references: Object.assign(Object.create(null), refs), tableHtml: [], taskLines });
+  if (taskLines.length !== before.length) return;
+  const lines = record.raw.split("\n");
+  for (const [index, checked] of after.entries()) {
+    if (checked === before[index]) continue;
+    const line = taskLines[index];
+    const offset = lines[line]?.search(before[index] ? /\[[xX]\]/ : /\[ \]/) ?? -1;
+    if (offset < 0) return;
+    lines[line] = lines[line].slice(0, offset + 1) + (checked ? "x" : " ") + lines[line].slice(offset + 2);
+  }
+  const candidate = lines.join("\n");
+  return matches(candidate) ? candidate : undefined;
 }
 
 function pointAt(text: string, offset: number, firstLine: number): TextPoint {

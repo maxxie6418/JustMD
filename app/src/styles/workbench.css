@@ -3,7 +3,7 @@
   --sidebar: #f8f9fa;
   --paper-desk: #f2f3f5;
   --paper-sheet: #ffffff;
-  --title-height: 40px;
+  --title-height: 34px;
   --reading-width: 760px;
   --sidebar-width: 240px;
   --notice-primary-bg: #eff6ff;
@@ -85,6 +85,15 @@ body { grid-template-rows: var(--title-height) minmax(0, 1fr); overflow: hidden;
 .editor-mode-menu { inset-inline: auto 0; }
 .menu-panel > button:first-child, .menu-panel > button, .editor-mode-menu > button { text-align: start; }
 .menu-panel > button { display: flex; gap: 18px; align-items: center; justify-content: space-between; }
+.recent-file-branch { position: relative; }
+#recent-file-trigger { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: start; }
+.recent-file-menu {
+  inset: -5px auto auto calc(100% - 2px);
+  inline-size: min(224px, calc(100vw - 232px));
+  min-inline-size: 120px;
+}
+.recent-file-menu button { width: 100%; min-width: 0; font-size: 13px; }
+.recent-file-empty { margin: 3px 6px; color: var(--muted-foreground); font-size: 13px; }
 .menu-panel button[aria-pressed="true"], .editor-mode-menu button[aria-pressed="true"] { color: var(--primary); background: var(--accent); }
 .menu-panel kbd { color: var(--muted-foreground); font: 10px var(--mono-font); }
 .menu-panel fieldset { display: flex; gap: 3px; min-width: 0; margin: 0; padding: 3px 0 1px; border: 0; }
@@ -209,9 +218,9 @@ svg { display: block; width: 15px; height: 15px; }
 .resize-handle::after { content: ""; position: absolute; inset: 0 calc(50% - 1px); background: transparent; }
 .resize-handle:hover::after, .resize-handle:focus-visible::after, .resize-handle[data-dragging]::after { background: var(--primary); }
 #sidebar-resize { inset: 0 -5px 0 auto; }
-.reading-resize { top: 16px; height: 74px; transform: translateX(-50%); }
-.reading-resize::after { border-radius: 3px; }
-#reading-handles { position: absolute; inset: var(--reader-top, 0px) 0 auto; pointer-events: none; }
+.reading-resize { inset-block: 10px; width: 14px; transform: translateX(-50%); }
+.reading-resize::after { inset-block: max(10px, calc(50% - 25px)); background: var(--border); border-radius: 3px; }
+#reading-handles { position: absolute; z-index: 2; inset: var(--reader-top, 0px) 0 0; pointer-events: none; }
 #reading-handles .resize-handle { pointer-events: auto; }
 #width-feedback { position: absolute; z-index: 5; top: calc(var(--reader-top, 0px) + 8px); left: 50%; transform: translateX(-50%); border: 1px solid var(--border); border-radius: 7px; padding: 4px 8px; background: var(--card); font: 11px var(--mono-font); pointer-events: none; }
 

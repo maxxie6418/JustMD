@@ -6,6 +6,9 @@ fn main() {
     let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         commands::document_core_status,
         commands::open_document,
+        commands::new_document,
+        commands::list_recent_documents,
+        commands::open_recent_document,
         commands::open_dropped_document,
         commands::open_workspace,
         commands::open_workspace_document,
@@ -40,6 +43,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(commands::DocumentsState::default())
+        .manage(commands::RecentDocuments::default())
         .manage(commands::WorkspaceState::default())
         .on_window_event(commands::confirm_unsaved_close)
         .on_window_event(commands::route_document_drop)

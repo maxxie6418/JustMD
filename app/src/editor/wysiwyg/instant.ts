@@ -171,7 +171,7 @@ export class InstantView {
       state: page.state,
       editable: () => this.editable,
       attributes: { "aria-label": "Markdown 即时编辑", spellcheck: "false" },
-      nodeViews: { protected_block: protectedBlock },
+      nodeViews: { protected_block: protectedBlock, list_item: listItem },
       handleClick(_view, _pos, event) {
         const link = (event.target as Element | null)?.closest("a[href]");
         if (link) event.preventDefault();
@@ -226,7 +226,11 @@ export class InstantView {
         "Mod-i": toggleMark(schema.marks.em),
         "Mod-k": (_state, _dispatch, view) => !!view && editLink(view),
         Backspace: undoInputRule,
-        Enter: splitListItem(nodes.list_item),
+        Enter: (state, dispatch) => {
+          const parent = state.selection.$from;
+          const inTask = parent.depth > 1 && parent.node(-1).type === nodes.list_item && parent.node(-1).attrs.checked !== null;
+          return splitListItem(nodes.list_item, inTask ? { checked: false } : undefined)(state, dispatch);
+        },
         Tab: sinkListItem(nodes.list_item),
         "Shift-Tab": liftListItem(nodes.list_item),
         "Mod-Home": () => { void this.showLine(1, false, true); return true; },
@@ -256,6 +260,36 @@ export class InstantView {
       if (page.endLine !== null) page.endLine += delta;
     }
   }
+}
+
+function listItem(node: PMNode, view: EditorView, getPos: () => number | undefined) {
+  const dom = document.createElement("li");
+  if (node.attrs.checked === null) {
+    return { dom, contentDOM: dom, update: (next: PMNode) => next.type === node.type && next.attrs.checked === null };
+  }
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.contentEditable = "false";
+  checkbox.setAttribute("aria-label", "标记待办完成");
+  const contentDOM = document.createElement("div");
+  contentDOM.className = "task-item-content";
+  dom.append(checkbox, contentDOM);
+  function update(next: PMNode): boolean {
+    if (next.type !== node.type || next.attrs.checked === null) return false;
+    node = next;
+    checkbox.checked = node.attrs.checked;
+    dom.dataset.task = String(checkbox.checked);
+    return true;
+  }
+  update(node);
+  checkbox.addEventListener("change", () => {
+    const pos = getPos();
+    if (pos !== undefined && view.editable && !view.composing) {
+      view.dispatch(view.state.tr.setNodeAttribute(pos, "checked", checkbox.checked));
+    }
+    checkbox.checked = node.attrs.checked;
+  });
+  return { dom, contentDOM, update, stopEvent: (event: Event) => event.target === checkbox };
 }
 
 function protectedBlock(node: PMNode) {

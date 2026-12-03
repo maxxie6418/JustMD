@@ -26,6 +26,8 @@ export class Workbench {
   private readonly root = document.documentElement;
   private readonly sheet = element("document-sheet");
   private readonly region = element("reader-region");
+  private readonly canvas = element("reading-canvas");
+  private readonly titleBar = element("title-bar");
   private readonly status = document.querySelector<HTMLElement>(".status-dock")!;
   private readonly tabs = element("document-tabs");
   private readonly topDock = element("top-dock");
@@ -76,7 +78,7 @@ export class Workbench {
     this.bindResize(element("sidebar-resize"), () => element("workspace-sidebar").clientWidth,
       (width) => this.setSidebarWidth(width), 1);
     for (const handle of this.handles) {
-      this.bindResize(handle, () => this.documentWidth(), (width) => this.setReadingWidth(width, true),
+      this.bindResize(handle, () => this.sheet.offsetWidth - 48, (width) => this.setReadingWidth(width, true),
         handle.dataset.side === "left" ? -2 : 2);
     }
     const observer = new ResizeObserver(() => this.geometry());
@@ -176,7 +178,7 @@ export class Workbench {
     document.addEventListener("pointermove", (event) => {
       if (!this.focused) return;
       const isMenu = (event.target as Element).closest("#title-bar details[open], #focus-controls");
-      const peek = event.clientY <= 6 || (this.root.dataset.titlePeek === "true" && (event.clientY <= 40 || isMenu));
+      const peek = event.clientY <= 6 || (this.root.dataset.titlePeek === "true" && (event.clientY <= this.titleBar.offsetHeight || isMenu));
       if (this.root.dataset.titlePeek !== String(Boolean(peek))) this.root.dataset.titlePeek = String(Boolean(peek));
     }, { passive: true });
     document.addEventListener("keydown", (event) => {
@@ -201,7 +203,12 @@ export class Workbench {
   }
 
   private setReadingWidth(width: number | "full", duringResize: boolean): void {
-    if (typeof width === "number") width = Math.min(2200, Math.max(240, Math.round(width)));
+    if (typeof width === "number") {
+      const style = getComputedStyle(this.canvas);
+      const available = this.canvas.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 48;
+      const cap = duringResize ? Math.max(240, Math.min(2200, Math.round(available))) : 2200;
+      width = Math.min(cap, Math.max(240, Math.round(width)));
+    }
     this.readingWidth = width;
     store("readingWidth", width);
     this.render();
@@ -223,16 +230,33 @@ export class Workbench {
   }
 
   private bindResize(handle: HTMLElement, measure: () => number, update: (width: number) => void, scale: number): void {
-    let drag: { origin: number; width: number } | undefined;
+    let drag: { pointer: number; origin: number; width: number; next: number } | undefined;
+    let frame = 0;
+    const apply = () => {
+      frame = 0;
+      if (drag) update(drag.next);
+    };
     handle.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || drag) return;
       event.preventDefault();
+      const width = measure();
       handle.setPointerCapture(event.pointerId);
-      drag = { origin: event.clientX, width: measure() };
+      drag = { pointer: event.pointerId, origin: event.clientX, width, next: width };
       handle.toggleAttribute("data-dragging", true);
     });
-    handle.addEventListener("pointermove", (event) => { if (drag) update(drag.width + (event.clientX - drag.origin) * scale); });
-    handle.addEventListener("lostpointercapture", () => { drag = undefined; handle.removeAttribute("data-dragging"); });
+    handle.addEventListener("pointermove", (event) => {
+      if (!drag || drag.pointer !== event.pointerId) return;
+      drag.next = drag.width + (event.clientX - drag.origin) * scale;
+      if (!frame) frame = requestAnimationFrame(apply);
+    });
+    handle.addEventListener("lostpointercapture", () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        apply();
+      }
+      drag = undefined;
+      handle.removeAttribute("data-dragging");
+    });
     handle.addEventListener("keydown", (event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault();

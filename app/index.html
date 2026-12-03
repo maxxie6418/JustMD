@@ -20,9 +20,15 @@
       <details class="title-menu">
         <summary>文件</summary>
         <div class="menu-panel">
+          <button id="new-file" type="button" aria-keyshortcuts="Control+N Meta+N">新建 <kbd>Ctrl+N</kbd></button>
           <button id="open-file" type="button" aria-keyshortcuts="Control+O Meta+O">打开文件 <kbd>Ctrl+O</kbd></button>
+          <div id="recent-file-branch" class="recent-file-branch">
+            <button id="recent-file-trigger" type="button" aria-expanded="false" aria-controls="recent-file-menu">打开最近 <span aria-hidden="true">›</span></button>
+            <div id="recent-file-menu" class="menu-panel recent-file-menu" aria-label="最近打开的文件" hidden></div>
+          </div>
           <button id="open-folder" type="button" aria-keyshortcuts="Control+Shift+O Meta+Shift+O">打开文件夹 <kbd>Ctrl+Shift+O</kbd></button>
           <button id="save-file" type="button" aria-keyshortcuts="Control+S Meta+S" disabled>保存 <kbd>Ctrl+S</kbd></button>
+          <button type="button" disabled title="导出功能尚未开放">导出</button>
         </div>
       </details>
       <details class="title-menu">
@@ -52,6 +58,7 @@
             <button type="button" data-document-mode="tabs" aria-pressed="false">多标签</button>
           </fieldset>
           <label>持续保留仅提示信息<input id="keep-notices" type="checkbox" /></label>
+          <label>首页显示最近文档<input id="show-home-recents" type="checkbox" checked /></label>
           <label>即时模式显示语法提示<input id="instant-gutters" type="checkbox" checked /></label>
           <label>纸张模式<input id="paper-setting" type="checkbox" /></label>
           <label>毛玻璃效果<input id="glass-setting" type="checkbox" /></label>
@@ -82,6 +89,9 @@
       <span class="title-spacer" data-tauri-drag-region></span>
       <span id="html-state" class="html-state" hidden>HTML · 离线只读</span>
       <span id="save-indicator" class="save-indicator" hidden><span id="save-state" class="save-state" role="status"></span></span>
+      <button id="enter-focus" class="icon-button" type="button" title="进入专注模式" aria-label="进入专注模式" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/></svg>
+      </button>
       <div id="view-modes" class="view-modes" role="group" aria-label="文档模式" hidden>
         <button id="preview-mode" type="button" aria-pressed="true">预览</button>
         <button id="edit-mode" type="button" aria-pressed="false">编辑</button>
@@ -93,9 +103,6 @@
           </div>
         </details>
       </div>
-      <button id="enter-focus" class="icon-button" type="button" title="进入专注模式" aria-label="进入专注模式" hidden>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/></svg>
-      </button>
       <div class="window-actions">
         <button id="win-min" type="button" title="最小化" aria-label="最小化"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M3 8h10"/></svg></button>
         <button id="win-max" type="button" title="最大化" aria-label="最大化"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path class="maximize-icon" d="M3 3h10v10H3z"/><path class="restore-icon" d="M5 5h8v8H5zM3 10V3h7"/></svg></button>
@@ -135,8 +142,18 @@
       </section>
       <main id="reading-canvas" tabindex="0" aria-label="阅读画布">
       <div id="welcome" class="welcome">
-        <img class="welcome-logo" src="./src-tauri/icons/icon.png?no-inline" width="56" height="56" alt="" />
-        <h1>JustMD</h1>
+        <div class="welcome-brand">
+          <img class="welcome-logo" src="./src-tauri/icons/icon.png?no-inline" width="60" height="60" alt="" />
+          <h1>JustMD</h1>
+        </div>
+        <div class="welcome-actions">
+          <button id="welcome-open" class="welcome-primary" type="button">打开文件</button>
+          <button id="welcome-new" type="button">新建文档</button>
+        </div>
+        <section id="welcome-recents" class="welcome-recents" aria-labelledby="welcome-recents-title" hidden>
+          <h2 id="welcome-recents-title">最近打开</h2>
+          <ul id="welcome-recent-list"></ul>
+        </section>
         <p id="core-status" role="status">正在连接文档内核…</p>
       </div>
       <div id="document-sheet" hidden>

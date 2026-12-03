@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getDocumentCoreStatus } from "./bridge/document-core";
 import {
-  closeDocumentTab, compareExternal, ignoreExternal, openDroppedDocument, openDocument, openPreviewLink, readDiskStatus,
+  closeDocumentTab, compareExternal, ignoreExternal, listRecentDocuments, newDocument, openDroppedDocument, openDocument,
+  openPreviewLink, openRecentDocument, readDiskStatus,
   readInstantLayout, readInstantPage, readPreview, readPreviewChunk, readSource, reloadExternal, saveConflictCopy,
   saveDocument, selectDocumentTab, setDocumentTabMode, submitEdits,
 } from "./bridge/documents";
@@ -20,6 +21,7 @@ import { bindReadingFonts } from "./features/reading-fonts";
 import { DocumentTabs } from "./features/document-tabs";
 import { OfflineHtml } from "./features/offline-html";
 import { bindAppUpdates } from "./features/app-updates";
+import { RecentDocuments } from "./features/recent-documents";
 import { WorkspaceTree, chooseWorkspace, openWorkspaceFile } from "./features/workspace";
 
 type EditMode = "instant" | "source";
@@ -34,6 +36,9 @@ function button(id: string): HTMLButtonElement {
 }
 
 const openButton = button("open-file");
+const newButton = button("new-file");
+const welcomeOpen = button("welcome-open");
+const welcomeNew = button("welcome-new");
 const folderButton = button("open-folder");
 const saveButton = button("save-file");
 const previewButton = button("preview-mode");
@@ -83,6 +88,8 @@ const outline = new OutlineRail(jumpToAnchor, (value) => workbench.setOutline(va
 const workspace = new WorkspaceTree(chooseWorkspaceDocument);
 const tabs = new DocumentTabs(switchDocumentTab, closeTab);
 const htmlReader = new OfflineHtml(reportError);
+const recent = new RecentDocuments(chooseRecent);
+const recentReady = listRecentDocuments().then((entries) => recent.render(entries)).catch(reportError);
 const documentModeButtons = document.querySelectorAll<HTMLButtonElement>("button[data-document-mode]");
 const workbench = new Workbench({
   outline: (value, shown) => outline.setVisibility(value, shown),
@@ -252,18 +259,20 @@ function queueEdits(edits: TextEdit[]): void {
 async function runAction(action: () => Promise<void>): Promise<void> {
   if (busy || instant?.isComposing()) return;
   busy = true;
-  folderButton.disabled = openButton.disabled = previewButton.disabled = editButton.disabled = instantButton.disabled = sourceButton.disabled = true;
+  folderButton.disabled = openButton.disabled = newButton.disabled = welcomeOpen.disabled = welcomeNew.disabled =
+    previewButton.disabled = editButton.disabled = instantButton.disabled = sourceButton.disabled = true;
   source?.setEditable(false);
   instant?.setEditable(false);
   updateStatus();
   try {
-    await documentModeReady;
+    await Promise.all([documentModeReady, recentReady]);
     if (await flushEdits()) await action();
   } catch (error) {
     reportError(error);
   } finally {
     busy = false;
-    folderButton.disabled = openButton.disabled = previewButton.disabled = editButton.disabled = instantButton.disabled = sourceButton.disabled = false;
+    folderButton.disabled = openButton.disabled = newButton.disabled = welcomeOpen.disabled = welcomeNew.disabled =
+      previewButton.disabled = editButton.disabled = instantButton.disabled = sourceButton.disabled = false;
     source?.setEditable(true);
     instant?.setEditable(true);
     updateStatus();
@@ -425,9 +434,10 @@ function activeDocumentId(): number | undefined {
   return current?.id ?? currentHtml?.id;
 }
 
-async function activateDocument(selection: DocumentSelection, reopen = false): Promise<void> {
+async function activateDocument(selection: DocumentSelection, reopen = false, initialMode: Mode = "preview"): Promise<void> {
   const result = selection.document;
   tabs.render(selection.tabs, result?.id);
+  if (selection.recent) recent.render(selection.recent);
   if (selection.errors?.length) notices.show("部分文件无法打开", selection.errors.join("\n"), true);
   if (currentHtml && result?.id === currentHtml.id && !reopen) return;
   if (currentHtml) {
@@ -447,7 +457,7 @@ async function activateDocument(selection: DocumentSelection, reopen = false): P
     workspace.setActive(current.path);
   } else {
     const previous = documentViews.get(result.path);
-    await showDocument(result, previous?.mode ?? "preview", previous?.line, previous?.atEnd);
+    await showDocument(result, previous?.mode ?? initialMode, previous?.line, previous?.atEnd);
   }
   scheduleDiskRefresh();
 }
@@ -479,14 +489,33 @@ function closeTab(id: number): void {
   });
 }
 
-function chooseFile(): void {
+function chooseDocument(pick: () => Promise<DocumentSelection | null>, initialMode: Mode = "preview"): void {
   workbench.closeMenus();
   void runAction(async () => {
     await beforeDocumentSwitch();
-    const result = await openDocument();
+    const result = await pick();
     if (!result) return;
     workbench.collapseWorkspace();
-    await activateDocument(result, true);
+    await activateDocument(result, true, initialMode);
+  });
+}
+
+function chooseFile(): void {
+  chooseDocument(openDocument);
+}
+
+function createFile(): void {
+  chooseDocument(newDocument, preferredEditor);
+}
+
+function chooseRecent(path: string): void {
+  chooseDocument(async () => {
+    try {
+      return await openRecentDocument(path);
+    } catch (error) {
+      await listRecentDocuments().then((entries) => recent.render(entries)).catch(reportError);
+      throw error;
+    }
   });
 }
 
@@ -713,6 +742,9 @@ function saveCopy(): void {
 }
 
 openButton.addEventListener("click", chooseFile);
+newButton.addEventListener("click", createFile);
+welcomeOpen.addEventListener("click", chooseFile);
+welcomeNew.addEventListener("click", createFile);
 folderButton.addEventListener("click", chooseFolder);
 for (const control of documentModeButtons) {
   control.addEventListener("click", () => {
@@ -796,10 +828,11 @@ gutters.addEventListener("change", () => {
 document.addEventListener("keydown", (event) => {
   if (event.isComposing || (!event.ctrlKey && !event.metaKey) || event.altKey) return;
   const key = event.key.toLowerCase();
-  if (key === "s" || key === "o") {
+  if (key === "s" || key === "o" || key === "n") {
     event.preventDefault();
     if (document.querySelector("dialog[open]")) return;
     if (key === "s") void requestSave(true);
+    else if (key === "n") createFile();
     else if (event.shiftKey) chooseFolder();
     else chooseFile();
   } else if (multipleDocuments && (key === "tab" || (key === "w" && !event.shiftKey))) {
@@ -853,7 +886,7 @@ dialog.element.addEventListener("click", (event) => {
 
 const coreStatus = element("core-status");
 void getDocumentCoreStatus().then(({ version, app_updates }) => {
-  coreStatus.textContent = "打开文档开始阅读。";
+  coreStatus.hidden = true;
   if (app_updates) bindAppUpdates(version, () => workbench.closeMenus(), installAppUpdate);
 }).catch((error: unknown) => {
   coreStatus.textContent = "无法连接文档内核。";

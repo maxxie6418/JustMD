@@ -34,7 +34,13 @@ export class PreviewView {
 
   suspend(): void { this.viewport?.suspend(); }
   resume(): void { this.viewport?.resume(); }
+  clear(): void {
+    this.suspend();
+    this.layout = this.viewport = undefined;
+    this.root.replaceChildren();
+  }
   atEnd(): boolean { return this.viewport?.endVisible() ?? false; }
+  remeasureText(): void { this.viewport?.remeasureText(); }
 
   visibleLine(): number {
     if (!this.layout || !this.viewport) return 1;

@@ -26,6 +26,8 @@ pub struct Side {
     pub first_line: usize,
     pub last_line: usize,
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 pub fn compare(document: &DocumentSession, external: &DiskSnapshot, readable: bool) -> Comparison {
@@ -60,19 +62,21 @@ pub fn compare(document: &DocumentSession, external: &DiskSnapshot, readable: bo
 
 fn side(lines: &[&str], range: Range<usize>, readable: bool) -> Side {
     let text = lines[range.clone()].concat();
-    let content = if readable && !text.is_empty() {
+    let (content, source) = if readable {
         let rope = Rope::from_str(&text);
         let index = MarkdownIndex::parse(&text);
-        (0..index.preview_chunks(&rope).len())
+        let html = (0..index.preview_chunks(&rope).len())
             .filter_map(|i| index.render(&rope, i))
-            .collect()
+            .collect();
+        (html, Some(text))
     } else {
-        text
+        (text, None)
     };
     Side {
         first_line: range.start + 1,
         last_line: range.end,
         content,
+        source,
     }
 }
 

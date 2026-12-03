@@ -21,14 +21,36 @@ export interface DocumentStatus {
 }
 
 export interface OpenedDocument extends DocumentInfo {
+  kind: "markdown";
   preview: PreviewLayout;
   watchError: string | null;
+}
+
+export interface HtmlDocument {
+  kind: "html";
+  id: number;
+  name: string;
+  path: string;
+}
+
+export interface DocumentTab {
+  id: number;
+  name: string;
+  path: string;
+  dirty: boolean;
+}
+
+export interface DocumentSelection {
+  document: OpenedDocument | HtmlDocument | null;
+  tabs: DocumentTab[];
+  errors?: string[];
 }
 
 export interface ComparisonSide {
   firstLine: number;
   lastLine: number;
   content: string;
+    source?: string;
 }
 
 export interface ConflictView {
@@ -75,8 +97,24 @@ export interface TextEdit {
   insert: string;
 }
 
-export function openMarkdown() {
-  return invoke<OpenedDocument | null>("open_markdown");
+export function openDocument() {
+  return invoke<DocumentSelection | null>("open_document");
+}
+
+export function openDroppedDocument(sequence: number) {
+  return invoke<DocumentSelection>("open_dropped_document", { sequence });
+}
+
+export function setDocumentTabMode(multiple: boolean) {
+  return invoke<DocumentTab[]>("set_document_tab_mode", { multiple });
+}
+
+export function selectDocumentTab(id: number) {
+  return invoke<DocumentSelection>("activate_document_tab", { id });
+}
+
+export function closeDocumentTab(id: number, discard = false) {
+  return invoke<DocumentSelection | null>("close_document_tab", { id, discard });
 }
 
 export function readSource({ id, version }: DocumentInfo) {

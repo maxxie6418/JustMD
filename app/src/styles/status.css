@@ -173,13 +173,24 @@
 .comparison-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 100%; }
 .comparison-columns > section { min-width: 0; padding: 16px 20px; }
 .comparison-columns > section + section { border-inline-start: 1px solid var(--border); }
-.comparison-columns h3 { margin: 0 0 12px; font-size: 13px; }
+.comparison-columns h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px; margin: 0 0 12px; font-size: 13px; }
 .comparison-columns h4 { margin: 0 0 5px; color: var(--muted-foreground); font-size: 11px; font-weight: 500; }
-.comparison-block { margin-bottom: 12px; padding: 9px 10px; border-inline-start: 2px solid var(--primary); border-radius: 5px; background: #eff6ff; }
-#comparison-disk .comparison-block { border-inline-start-color: #059669; background: #ecfdf5; }
+.comparison-block { margin-bottom: 12px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 5px; background: var(--card, var(--background)); }
 .comparison-block pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.55 var(--mono-font); }
 .comparison-block .markdown-preview { font-size: 13px; overflow-wrap: anywhere; }
 .comparison-block .markdown-preview > :last-child { margin-block-end: 0; }
+.comparison-mark-current { --mark-bg: #ffceca; --mark-text: #791d24; --mark-line: #a82c32; }
+.comparison-mark-disk { --mark-bg: #a8ebbd; --mark-text: #13472a; --mark-line: #207842; }
+[data-theme="dark"] .comparison-mark-current { --mark-bg: #653238; --mark-text: #ffdad6; --mark-line: #ffaca7; }
+[data-theme="dark"] .comparison-mark-disk { --mark-bg: #244e34; --mark-text: #d1f7dd; --mark-line: #88e6a8; }
+.comparison-legend { padding: 2px 5px; border-radius: 4px; color: var(--mark-text); background: var(--mark-bg); font-size: 11px; font-weight: 600; }
+.comparison-mark { border-radius: 2px; background: var(--mark-bg); color: var(--mark-text); text-decoration-color: var(--mark-line); text-decoration-thickness: 1.5px; }
+.comparison-mark-current.comparison-mark { text-decoration-line: line-through; }
+.comparison-mark-disk.comparison-mark { text-decoration-line: underline; text-underline-offset: 2px; }
+.comparison-mark[data-line-break]::before { content: "↵"; }
+.comparison-source { margin-block-start: 10px; padding-block-start: 7px; border-top: 1px solid var(--border); }
+.comparison-source summary { cursor: pointer; color: var(--primary); font-size: 12px; }
+.comparison-source pre { margin-block-start: 7px; }
 .conflict-actions { justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--border); border-bottom: 0; background: #fafafa; }
 .conflict-actions p { margin: 0; color: var(--muted-foreground); }
 .conflict-actions > div { display: flex; gap: 6px; margin-inline-start: auto; }

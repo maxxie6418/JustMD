@@ -1,15 +1,16 @@
-import { baseKeymap, toggleMark } from "prosemirror-commands";
+import { baseKeymap, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { history, redo, undo } from "prosemirror-history";
 import { inputRules, textblockTypeInputRule, undoInputRule, wrappingInputRule } from "prosemirror-inputrules";
 import { keymap } from "prosemirror-keymap";
 import type { Node as PMNode } from "prosemirror-model";
-import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
+import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import { EditorState, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import type { InstantLayout, InstantPage, InstantPiece, TextEdit } from "../../bridge/documents";
 import { estimateHeight, ViewportSections } from "../viewport/sections";
 import { lineBreaks, makeReferences, MarkdownPage, schema } from "./markdown";
 import { editLink } from "./link-editor";
+import type { Formatting } from "../formatting";
 import "prosemirror-view/style/prosemirror.css";
 
 interface Retained {
@@ -25,6 +26,7 @@ export class InstantView {
   private readonly documents = new Map<number, Retained>();
   private readonly views = new Map<number, EditorView>();
   private editable = true;
+  private lastFocused = 0;
 
   constructor(
     root: HTMLElement,
@@ -48,6 +50,7 @@ export class InstantView {
 
   suspend(): void { this.viewport.suspend(); }
   resume(): void { this.viewport.resume(); }
+  remeasureText(): void { this.viewport.remeasureText(); }
 
   isComposing(): boolean {
     return [...this.views.values()].some((view) => view.composing);
@@ -79,6 +82,48 @@ export class InstantView {
   focusVisible(line: number, atEnd: boolean): void {
     const index = atEnd ? this.pages.length - 1 : this.viewport.visibleIndex();
     this.focus(index, atEnd, line);
+  }
+
+  async showHeading(line: number, title: string): Promise<void> {
+    await this.showLine(line, false);
+    const index = this.pages.findIndex(({ lastLine }) => lastLine >= line);
+    const view = this.views.get(index);
+    const page = this.documents.get(index);
+    if (!view || !page) return;
+    let heading: HTMLElement | undefined;
+    let distance = Infinity;
+    view.state.doc.forEach((node, offset, nodeIndex) => {
+      const dom = view.nodeDOM(offset);
+      if (!(dom instanceof HTMLElement)) return;
+      const candidates = dom.matches("h1,h2,h3,h4,h5,h6") ? [dom] : [...dom.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6")];
+      for (const candidate of candidates) {
+        if (candidate.textContent.replace(/\s+/g, " ").trim() !== title) continue;
+        const candidateDistance = Math.abs(page.model.lineAt(nodeIndex, this.pages[index].firstLine) - line);
+        if (candidateDistance >= distance) continue;
+        heading = candidate;
+        distance = candidateDistance;
+      }
+    });
+    heading?.scrollIntoView({ block: "start", inline: "nearest" });
+  }
+
+  format(command: Formatting): void {
+    if (!this.editable || command === "strike" || command === "task" || command === "mermaid" || command === "table") return;
+    const view = this.views.get(this.lastFocused) ?? this.views.get(this.viewport.visibleIndex());
+    if (!view || view.composing) return;
+    view.focus();
+    if (command === "link") { editLink(view); return; }
+    const { nodes, marks } = schema;
+    const actions = {
+      undo, redo,
+      bold: toggleMark(marks.strong), italic: toggleMark(marks.em), inlineCode: toggleMark(marks.code),
+      heading1: setBlockType(nodes.heading, { level: 1 }),
+      heading2: setBlockType(nodes.heading, { level: 2 }),
+      heading3: setBlockType(nodes.heading, { level: 3 }),
+      bullet: wrapInList(nodes.bullet_list), ordered: wrapInList(nodes.ordered_list),
+      quote: wrapIn(nodes.blockquote), code: setBlockType(nodes.code_block),
+    };
+    actions[command](view.state, view.dispatch, view);
   }
 
   private focus(index: number, end: boolean, line: number): void {
@@ -133,7 +178,7 @@ export class InstantView {
         return false;
       },
       handleDOMEvents: {
-        focus: () => { page.preserve = true; return false; },
+        focus: () => { this.lastFocused = index; page.preserve = true; return false; },
         blur: () => { queueMicrotask(() => this.viewport.release(index)); return false; },
         compositionend: () => {
           requestAnimationFrame(() => {

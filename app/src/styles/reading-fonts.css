@@ -1,0 +1,53 @@
+/* Restricted faces let the Chinese and Latin choices coexist in one paragraph. */
+@font-face {
+  font-family: "JustMD System Latin";
+  src: local("Segoe UI"), local(".AppleSystemUIFont"), local("Arial"), local("Liberation Sans");
+  unicode-range: U+0000-024F, U+1E00-1EFF;
+}
+
+@font-face {
+  font-family: "JustMD System Latin";
+  src: local("Segoe UI Bold"), local("Arial Bold"), local("Liberation Sans Bold");
+  font-weight: 700;
+  unicode-range: U+0000-024F, U+1E00-1EFF;
+}
+
+@font-face {
+  font-family: "JustMD Noto Latin";
+  src: url("/fonts/noto-sans.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0000-024F, U+1E00-1EFF;
+}
+
+@font-face {
+  font-family: "JustMD Noto SC";
+  src: url("/fonts/noto-sans-sc.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+2E80-303F, U+3100-312F, U+31A0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE10-FE1F, U+FE30-FE4F, U+FF00-FFEF, U+20000-323AF;
+}
+
+@font-face {
+  font-family: "JustMD WenKai Latin";
+  src: url("/fonts/lxgw-wenkai-lite.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+0000-024F, U+1E00-1EFF;
+}
+
+@font-face {
+  font-family: "JustMD WenKai CJK";
+  src: url("/fonts/lxgw-wenkai-lite.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+2E80-303F, U+3100-312F, U+31A0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE10-FE1F, U+FE30-FE4F, U+FF00-FFEF, U+20000-323AF;
+}
+
+.markdown-preview { font-family: var(--document-font-family, inherit); }
+
+.settings-panel:has(.reading-font-controls) {
+  max-height: calc(100dvh - var(--title-height) - 12px);
+  overflow: auto;
+}
+
+.settings-panel .reading-font-controls { display: grid; }
+.reading-font-controls select { max-width: 150px; min-width: 114px; color: inherit; background: var(--background); border: 1px solid var(--border); border-radius: 4px; padding: 3px 5px; font: inherit; }

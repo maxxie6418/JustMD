@@ -82,6 +82,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
 }
 
 #reading-canvas:focus { outline: none; }
+#reading-canvas[data-file-hover] { box-shadow: inset 0 0 0 2px var(--primary); }
 
 .welcome {
   display: grid;

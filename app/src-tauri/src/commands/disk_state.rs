@@ -77,6 +77,12 @@ impl DiskState {
 pub struct ActiveWatch(Mutex<Option<(PathBuf, RecommendedWatcher)>>);
 
 impl ActiveWatch {
+    pub fn clear(&self) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = None;
+        }
+    }
+
     pub fn bind(&self, app: AppHandle, path: &Path) -> Result<(), String> {
         let parent = path.parent().ok_or("无法定位监听目录。")?;
         let mut slot = self.0.lock().map_err(|_| "源文件监听不可用。")?;

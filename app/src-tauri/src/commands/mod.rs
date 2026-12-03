@@ -1,7 +1,11 @@
 mod disk_state;
 mod documents;
+mod offline_html;
+mod workspace;
 
 pub use documents::*;
+pub use offline_html::*;
+pub use workspace::*;
 
 #[derive(serde::Serialize)]
 pub struct DocumentCoreStatus {

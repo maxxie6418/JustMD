@@ -50,7 +50,9 @@ export class ViewportSections {
         else this.release(index);
       }
     }, { root: canvas, rootMargin: `${overscan}px 0px` });
-    this.resize = new ResizeObserver(() => this.updateWidth());
+    this.resize = new ResizeObserver(() => requestAnimationFrame(() => {
+      if (this.running) this.updateWidth();
+    }));
     this.resume();
   }
 
@@ -76,6 +78,20 @@ export class ViewportSections {
     const viewport = this.canvas.getBoundingClientRect();
     const { bottom } = last.element.getBoundingClientRect();
     return bottom > viewport.top && bottom <= viewport.bottom + 1;
+  }
+
+  remeasureText(): void {
+    const anchor = this.running && !this.root.hidden && this.canvas.scrollTop > 0 && this.slots.length
+      ? this.element(this.visibleIndex()) : undefined;
+    const top = anchor?.getBoundingClientRect().top;
+    const atEnd = this.endVisible();
+    for (const [index, slot] of this.slots.entries()) {
+      slot.height = undefined;
+      slot.measuredWidth = undefined;
+      if (!slot.mounted) this.reserve(index);
+    }
+    if (atEnd) this.canvas.scrollTop = this.canvas.scrollHeight;
+    else if (anchor && top !== undefined) this.canvas.scrollTop += anchor.getBoundingClientRect().top - top;
   }
 
   async scrollTo(index: number, fraction: number, atEnd: boolean): Promise<MountedSection | undefined> {

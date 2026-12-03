@@ -1,16 +1,25 @@
 import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getDocumentCoreStatus } from "./bridge/document-core";
 import {
-  compareExternal, ignoreExternal, openMarkdown, openPreviewLink, readDiskStatus, readInstantLayout, readInstantPage, readPreview,
-  readPreviewChunk, readSource, reloadExternal, saveConflictCopy, saveDocument, submitEdits,
+  closeDocumentTab, compareExternal, ignoreExternal, openDroppedDocument, openDocument, openPreviewLink, readDiskStatus,
+  readInstantLayout, readInstantPage, readPreview, readPreviewChunk, readSource, reloadExternal, saveConflictCopy,
+  saveDocument, selectDocumentTab, setDocumentTabMode, submitEdits,
 } from "./bridge/documents";
-import type { DocumentInfo, DocumentStatus, InstantPage, OpenedDocument, PreviewLayout, TextEdit } from "./bridge/documents";
+import type { DocumentInfo, DocumentSelection, DocumentStatus, DocumentTab, HtmlDocument, InstantPage, OpenedDocument, PreviewLayout, TextEdit } from "./bridge/documents";
 import { PreviewView } from "./editor/preview/preview";
 import type { SourceEditor } from "./editor/source/source-editor";
 import type { InstantView } from "./editor/wysiwyg/instant";
 import { ConflictDialog } from "./features/status/conflict-dialog";
 import type { ConflictMode } from "./features/status/conflict-dialog";
 import { Notices, setNoticeDot } from "./features/status/notices";
+import { OutlineRail, type Anchor } from "./features/outline";
+import { Workbench } from "./features/workbench";
+import { bindReadingFonts } from "./features/reading-fonts";
+import { DocumentTabs } from "./features/document-tabs";
+import { OfflineHtml } from "./features/offline-html";
+import { WorkspaceTree, chooseWorkspace, openWorkspaceFile } from "./features/workspace";
 
 type EditMode = "instant" | "source";
 type Mode = "preview" | EditMode;
@@ -24,6 +33,7 @@ function button(id: string): HTMLButtonElement {
 }
 
 const openButton = button("open-file");
+const folderButton = button("open-folder");
 const saveButton = button("save-file");
 const previewButton = button("preview-mode");
 const editButton = button("edit-mode");
@@ -39,8 +49,10 @@ const saveState = element("save-state");
 const preview = new PreviewView(previewElement, canvas);
 const notices = new Notices(element("info-notices"), element("keep-notices") as HTMLInputElement);
 const dialog = new ConflictDialog();
+const appWindow = getCurrentWindow();
 
 let current: DocumentInfo | undefined;
+let currentHtml: HtmlDocument | undefined;
 let source: SourceEditor | undefined;
 let sourceVersion: number | undefined;
 let instant: InstantView | undefined;
@@ -57,6 +69,36 @@ let editFailure = false;
 let lastReadError = "";
 const pending: TextEdit[][] = [];
 let committing: Promise<boolean> | undefined;
+let outlineTimer: number | undefined;
+let outlineLayout: { version: number; layout: PreviewLayout } | undefined;
+let outlineFrame = 0;
+let pendingAnchor: { doc: DocumentInfo; anchor: Anchor; mode: Mode } | undefined;
+let jumping = false;
+let multipleDocuments = false;
+const documentModeKey = "justmd.documentOpenMode";
+const documentViews = new Map<string, { mode: Mode; line: number; atEnd: boolean; failedVersion?: number }>();
+
+const outline = new OutlineRail(jumpToAnchor, (value) => workbench.setOutline(value));
+const workspace = new WorkspaceTree(chooseWorkspaceDocument);
+const tabs = new DocumentTabs(switchDocumentTab, closeTab);
+const htmlReader = new OfflineHtml(reportError);
+const documentModeButtons = document.querySelectorAll<HTMLButtonElement>("button[data-document-mode]");
+const workbench = new Workbench({
+  outline: (value, shown) => outline.setVisibility(value, shown),
+  format: (command) => {
+    if (busy || dialog.element.open) return;
+    if (mode === "source") source?.format(command);
+    if (mode === "instant") instant?.format(command);
+  },
+  widthChanged: updateStatus,
+});
+bindReadingFonts(() => {
+  preview.remeasureText();
+  instant?.remeasureText();
+});
+const documentModeReady = localStorage.getItem(documentModeKey) === "tabs"
+  ? setDocumentTabMode(true).then((list) => showDocumentOpenMode(true, list)).catch(reportError)
+  : Promise.resolve();
 
 function reportError(error: unknown): void {
   const message = String(error);
@@ -74,9 +116,10 @@ function updateStatus(): void {
   if (!doc) return;
   const { characters, conflict } = doc.status;
   const dirty = isDirty(doc);
+  tabs.markDirty(doc.id, dirty);
   const encoding = doc.format.bom ? "UTF-8 BOM" : "UTF-8";
   const format = { none: "", lf: "LF", crlf: "CRLF", cr: "CR", mixed: "混合换行" }[doc.format.lineEnding];
-  const width = Math.round(Math.min(canvas.clientWidth, 808) - 48);
+  const width = workbench.documentWidth();
   element("status-capsule").hidden = false;
   element("document-status").textContent = characters.toLocaleString("zh-CN") + " 字";
   element("document-details").textContent = [
@@ -88,7 +131,7 @@ function updateStatus(): void {
   element("external-notice").hidden = !conflict || conflict.ignored;
   setNoticeDot(element("external-dot"), dirty ? "important" : "warning");
 
-  saveState.hidden = false;
+  element("save-indicator").hidden = false;
   saveState.dataset.level = editFailure || failedVersion === doc.version ? "important" : conflict ? "warning" : "";
   const text = editFailure ? "编辑尚未同步"
     : conflict ? "自动保存已暂停"
@@ -98,11 +141,13 @@ function updateStatus(): void {
     : "已保存";
   if (saveState.textContent !== text) saveState.textContent = text;
   saveState.title = [encoding, format].filter(Boolean).join(" · ");
+  element("save-indicator").title = text + " · " + saveState.title;
   dialog.update(doc);
 }
 
 function useStatus(doc: DocumentInfo, status: DocumentStatus): void {
   if (current !== doc || status.sequence < doc.status.sequence) return;
+  if (doc.version !== status.version) scheduleOutline(doc);
   doc.status = status;
   doc.version = status.version;
   updateStatus();
@@ -121,6 +166,7 @@ function showMode(next: Mode): void {
   sourceButton.setAttribute("aria-pressed", String(next === "source"));
   if (next === "preview") preview.resume();
   if (next === "instant") instant?.resume();
+  workbench.setDocument(next, Boolean(current));
   updateStatus();
 }
 
@@ -128,6 +174,40 @@ function renderPreview(doc: DocumentInfo, layout: PreviewLayout): void {
   const snapshot = { ...doc };
   previewVersion = snapshot.version;
   preview.render(layout, (chunk) => readPreviewChunk(snapshot, chunk));
+}
+
+function scheduleOutline(doc: DocumentInfo): void {
+  clearTimeout(outlineTimer);
+  outlineTimer = window.setTimeout(async () => {
+    if (current !== doc || pending.length) return;
+    const version = doc.version;
+    try {
+      const layout = await readPreview({ ...doc, version });
+      if (current !== doc || doc.version !== version) return;
+      outlineLayout = { version, layout };
+      outline.setAnchors(layout.anchors);
+      outline.showLine(currentPosition().line);
+    } catch (error) {
+      if (current === doc && doc.version === version && !pending.length) reportError(error);
+    }
+  }, 170);
+}
+
+function jumpToAnchor(anchor: Anchor): void {
+  if (!current || busy || instant?.isComposing()) return;
+  pendingAnchor = { doc: current, mode, anchor };
+  if (jumping) return;
+  jumping = true;
+  void (async () => {
+    while (pendingAnchor) {
+      const { doc, mode: view, anchor: selected } = pendingAnchor;
+      pendingAnchor = undefined;
+      if (current !== doc || mode !== view || busy) continue;
+      if (view === "preview") await preview.showAnchor(selected.id);
+      else if (view === "instant") await instant?.showHeading(selected.line, selected.title);
+      else source?.showLine(selected.line, true, false);
+    }
+  })().catch(reportError).finally(() => { jumping = false; });
 }
 
 async function commitEdits(doc: DocumentInfo): Promise<boolean> {
@@ -171,17 +251,18 @@ function queueEdits(edits: TextEdit[]): void {
 async function runAction(action: () => Promise<void>): Promise<void> {
   if (busy || instant?.isComposing()) return;
   busy = true;
-  openButton.disabled = previewButton.disabled = editButton.disabled = instantButton.disabled = sourceButton.disabled = true;
+  folderButton.disabled = openButton.disabled = previewButton.disabled = editButton.disabled = instantButton.disabled = sourceButton.disabled = true;
   source?.setEditable(false);
   instant?.setEditable(false);
   updateStatus();
   try {
+    await documentModeReady;
     if (await flushEdits()) await action();
   } catch (error) {
     reportError(error);
   } finally {
     busy = false;
-    openButton.disabled = previewButton.disabled = editButton.disabled = instantButton.disabled = sourceButton.disabled = false;
+    folderButton.disabled = openButton.disabled = previewButton.disabled = editButton.disabled = instantButton.disabled = sourceButton.disabled = false;
     source?.setEditable(true);
     instant?.setEditable(true);
     updateStatus();
@@ -246,42 +327,201 @@ async function mountInstant(doc: DocumentInfo, line: number, atEnd: boolean): Pr
   });
 }
 
-async function showDocument(result: OpenedDocument, next: Mode, line = 1): Promise<void> {
+function releaseDocumentEditors(): void {
   source?.destroy();
   source = undefined;
   sourceVersion = undefined;
   instant?.suspend();
   instant = undefined;
   instantVersion = undefined;
+}
+
+async function showDocument(result: OpenedDocument, next: Mode, line = 1, atEnd = false): Promise<void> {
+  releaseDocumentEditors();
   const { preview: layout, watchError, ...info } = result;
   current = info;
-  failedVersion = undefined;
+  failedVersion = documentViews.get(info.path)?.failedVersion;
   editFailure = false;
   lastReadError = "";
-  filename.hidden = false;
-  filename.textContent = info.name;
-  filename.title = info.path;
-  document.title = info.name + " — JustMD";
+  clearTimeout(outlineTimer);
+  outlineLayout = { version: info.version, layout };
+  outline.setAnchors(layout.anchors, true);
+  workspace.setActive(info.path);
+  showFileName(info);
+  canvas.hidden = false;
+  element("html-state").hidden = true;
   element("welcome").hidden = true;
   element("view-modes").hidden = false;
   showMode("preview");
   renderPreview(info, layout);
-  if (next === "source") await mountSource(info, line);
-  else if (next === "instant") await mountInstant(info, line, false);
+  if (next !== "preview") preferredEditor = next;
+  if (next === "source") await mountSource(info, line, atEnd);
+  else if (next === "instant") await mountInstant(info, line, atEnd);
   else {
-    await preview.showLine(line, false);
+    await preview.showLine(line, atEnd);
     canvas.focus({ preventScroll: true });
   }
   if (watchError) notices.show("源文件监听未启动", watchError, true);
 }
 
-function chooseFile(): void {
+async function beforeDocumentSwitch(): Promise<void> {
+  if (saveFlight) await saveFlight;
+  const doc = current;
+  if (!doc) return;
+  if (multipleDocuments && isDirty(doc) && !doc.status.conflict && failedVersion !== doc.version) {
+    await saveOnce(doc, false);
+  }
+  documentViews.set(doc.path, { mode, ...currentPosition(), failedVersion });
+}
+
+function clearMarkdownCanvas(): void {
+  current = undefined;
+  clearTimeout(outlineTimer);
+  clearTimeout(refreshTimer);
+  clearTimeout(saveTimer);
+  pendingAnchor = undefined;
+  outlineLayout = undefined;
+  previewVersion = undefined;
+  releaseDocumentEditors();
+  preview.clear();
+  instantElement.replaceChildren();
+  outline.setAnchors([], true);
+  showMode("preview");
+  for (const id of ["view-modes", "save-indicator", "status-capsule", "external-notice"]) element(id).hidden = true;
+  canvas.scrollTop = 0;
+}
+
+function showFileName(file: { name: string; path: string }): void {
+  filename.hidden = false;
+  filename.textContent = file.name;
+  filename.title = file.path;
+  document.title = file.name + " — JustMD";
+}
+
+function showEmptyDocument(): void {
+  clearMarkdownCanvas();
+  workspace.setActive("");
+  filename.hidden = true;
+  filename.textContent = filename.title = "";
+  document.title = "JustMD";
+  element("welcome").hidden = false;
+  element("html-state").hidden = true;
+  canvas.hidden = false;
+  canvas.focus({ preventScroll: true });
+}
+
+async function showHtmlDocument(file: HtmlDocument): Promise<void> {
+  clearMarkdownCanvas();
+  currentHtml = file;
+  showFileName(file);
+  workspace.setActive(file.path);
+  element("html-state").hidden = false;
+  canvas.hidden = true;
+  await htmlReader.show(file.id);
+}
+
+function activeDocumentId(): number | undefined {
+  return current?.id ?? currentHtml?.id;
+}
+
+async function activateDocument(selection: DocumentSelection, reopen = false): Promise<void> {
+  const result = selection.document;
+  tabs.render(selection.tabs, result?.id);
+  if (selection.errors?.length) notices.show("部分文件无法打开", selection.errors.join("\n"), true);
+  if (currentHtml && result?.id === currentHtml.id && !reopen) return;
+  if (currentHtml) {
+    await htmlReader.hide();
+    currentHtml = undefined;
+  }
+  if (!result) {
+    showEmptyDocument();
+    return;
+  }
+  if (result.kind === "html") {
+    await showHtmlDocument(result);
+    return;
+  }
+  if (result.id === current?.id) {
+    useStatus(current, result.status);
+    workspace.setActive(current.path);
+  } else {
+    const previous = documentViews.get(result.path);
+    await showDocument(result, previous?.mode ?? "preview", previous?.line, previous?.atEnd);
+  }
+  scheduleDiskRefresh();
+}
+
+function showDocumentOpenMode(multiple: boolean, list: DocumentTab[]): void {
+  multipleDocuments = multiple;
+  document.documentElement.dataset.documentMode = multiple ? "tabs" : "single";
+  for (const control of documentModeButtons) {
+    control.setAttribute("aria-pressed", String((control.dataset.documentMode === "tabs") === multiple));
+  }
+  tabs.render(list, activeDocumentId());
+}
+
+function switchDocumentTab(id: number): void {
+  if (id === activeDocumentId() || document.querySelector("dialog[open]")) return;
   void runAction(async () => {
-    const result = await openMarkdown();
+    await beforeDocumentSwitch();
+    await activateDocument(await selectDocumentTab(id));
+  });
+}
+
+function closeTab(id: number): void {
+  if (document.querySelector("dialog[open]")) return;
+  void runAction(async () => {
+    if (id === current?.id) await beforeDocumentSwitch();
+    let result = await closeDocumentTab(id);
+    if (!result && await tabs.confirmDiscard(id)) result = await closeDocumentTab(id, true);
+    if (result) await activateDocument(result);
+  });
+}
+
+function chooseFile(): void {
+  workbench.closeMenus();
+  void runAction(async () => {
+    await beforeDocumentSwitch();
+    const result = await openDocument();
     if (!result) return;
-    if (result.id === current?.id) useStatus(current, result.status);
-    else await showDocument(result, "preview");
-    scheduleDiskRefresh();
+    workbench.collapseWorkspace();
+    await activateDocument(result, true);
+  });
+}
+
+function openDroppedFile(sequence: number): void {
+  if (busy || instant?.isComposing() || document.querySelector("dialog[open]")) {
+    notices.show("当前操作尚未结束", "请完成操作后重新拖入文件。");
+    return;
+  }
+  workbench.closeMenus();
+  void runAction(async () => {
+    await beforeDocumentSwitch();
+    const result = await openDroppedDocument(sequence);
+    await activateDocument(result, true);
+  });
+}
+
+function chooseFolder(): void {
+  workbench.closeMenus();
+  void runAction(async () => {
+    await beforeDocumentSwitch();
+    const listing = await chooseWorkspace();
+    if (!listing) return;
+    workspace.load(listing);
+    workbench.setWorkspace();
+    const active = current ?? currentHtml;
+    if (active) workspace.setActive(active.path);
+    else if (listing.files.length) await activateDocument(await openWorkspaceFile(listing.generation, 0));
+    if (!listing.files.length) notices.show("此文件夹没有可阅读的文档", listing.path, true);
+    if (listing.skippedDirectories) notices.show("部分文件夹无法读取", `已跳过 ${listing.skippedDirectories} 项。`, true);
+  });
+}
+
+function chooseWorkspaceDocument(generation: number, index: number): void {
+  void runAction(async () => {
+    await beforeDocumentSwitch();
+    await activateDocument(await openWorkspaceFile(generation, index), true);
   });
 }
 
@@ -299,9 +539,14 @@ function switchMode(next: Mode): void {
     } else if (next === "instant") {
       await mountInstant(doc, line, atEnd);
     } else {
-      const layout = previewVersion !== doc.version ? await readPreview(doc) : undefined;
+      const cached = outlineLayout?.version === doc.version ? outlineLayout.layout : undefined;
+      const layout = previewVersion !== doc.version ? cached ?? await readPreview(doc) : undefined;
       showMode(next);
-      if (layout) renderPreview(doc, layout);
+      if (layout) {
+        renderPreview(doc, layout);
+        outlineLayout = { version: doc.version, layout };
+        outline.setAnchors(layout.anchors);
+      }
       await preview.showLine(line, atEnd);
       canvas.focus({ preventScroll: true });
     }
@@ -456,7 +701,20 @@ function saveCopy(): void {
 }
 
 openButton.addEventListener("click", chooseFile);
-saveButton.addEventListener("click", () => { void requestSave(true); });
+folderButton.addEventListener("click", chooseFolder);
+for (const control of documentModeButtons) {
+  control.addEventListener("click", () => {
+    const multiple = control.dataset.documentMode === "tabs";
+    void runAction(async () => {
+      if (multiple === multipleDocuments) return;
+      const list = await setDocumentTabMode(multiple);
+      showDocumentOpenMode(multiple, list);
+      localStorage.setItem(documentModeKey, multiple ? "tabs" : "single");
+    });
+  });
+}
+button("change-folder").addEventListener("click", chooseFolder);
+saveButton.addEventListener("click", () => { workbench.closeMenus(); void requestSave(true); });
 previewButton.addEventListener("click", () => switchMode("preview"));
 editButton.addEventListener("click", () => switchMode(preferredEditor));
 instantButton.addEventListener("click", () => switchMode("instant"));
@@ -473,6 +731,47 @@ button("conflict-copy").addEventListener("click", saveCopy);
 window.addEventListener("focus", scheduleDiskRefresh);
 window.addEventListener("resize", updateStatus);
 void listen("document-disk-changed", scheduleDiskRefresh).catch(reportError);
+void listen<number>("document-drop-hover", ({ payload }) => {
+  canvas.toggleAttribute("data-file-hover", payload === 1 || (multipleDocuments && payload > 1));
+}).catch(reportError);
+void listen<number>("document-drop-ready", ({ payload }) => openDroppedFile(payload)).catch(reportError);
+void listen<string>("document-drop-rejected", ({ payload }) => notices.show("无法打开拖入的文件", payload)).catch(reportError);
+canvas.addEventListener("scroll", () => {
+  if (outlineFrame || !current) return;
+  outlineFrame = requestAnimationFrame(() => {
+    outlineFrame = 0;
+    if (current) outline.showLine(currentPosition().line);
+  });
+}, { passive: true });
+
+const maximize = button("win-max");
+async function updateWindowState(): Promise<void> {
+  const expanded = await appWindow.isMaximized();
+  maximize.dataset.maximized = String(expanded);
+  maximize.title = expanded ? "还原窗口" : "最大化";
+  maximize.setAttribute("aria-label", maximize.title);
+}
+maximize.addEventListener("click", () => { void appWindow.toggleMaximize().then(updateWindowState).catch(reportError); });
+button("win-min").addEventListener("click", () => { void appWindow.minimize().catch(reportError); });
+button("win-close").addEventListener("click", () => {
+  void (async () => {
+    if (busy || instant?.isComposing() || !await flushEdits()) return;
+    if (saveFlight) await saveFlight;
+    if (current && isDirty(current) && !current.status.conflict) await requestSave(false);
+    await appWindow.close();
+  })().catch(reportError);
+});
+void appWindow.onResized(() => { void updateWindowState().catch(reportError); }).catch(reportError);
+void updateWindowState().catch(reportError);
+const closeReview = element("close-review") as HTMLDialogElement;
+void listen("document-close-review", () => {
+  if (closeReview.open) return;
+  closeReview.returnValue = "";
+  closeReview.showModal();
+}).catch(reportError);
+closeReview.addEventListener("close", () => {
+  if (closeReview.returnValue === "discard") void invoke("discard_and_close").catch(reportError);
+});
 
 const gutters = element("instant-gutters") as HTMLInputElement;
 gutters.checked = localStorage.getItem("justmd.instantGutters") !== "no";
@@ -489,7 +788,24 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     if (document.querySelector("dialog[open]")) return;
     if (key === "s") void requestSave(true);
+    else if (event.shiftKey) chooseFolder();
     else chooseFile();
+  } else if (multipleDocuments && (key === "tab" || (key === "w" && !event.shiftKey))) {
+    const active = activeDocumentId();
+    if (active === undefined) return;
+    if (document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    if (key === "w") closeTab(active);
+    else {
+      const id = tabs.adjacent(active, event.shiftKey);
+      if (id !== undefined) switchDocumentTab(id);
+    }
+  } else if (key === "\\" || key === "e" || key === "/") {
+    if (event.shiftKey || document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    if (key === "\\") workbench.toggleWorkspace();
+    else if (key === "e") switchMode(mode === "preview" ? preferredEditor : "preview");
+    else switchMode((mode === "preview" ? preferredEditor : mode) === "instant" ? "source" : "instant");
   } else if (current && mode === "preview" && event.key === "End" && !event.shiftKey) {
     event.preventDefault();
     void preview.showLine(1, true);
@@ -525,7 +841,7 @@ dialog.element.addEventListener("click", (event) => {
 
 const coreStatus = element("core-status");
 void getDocumentCoreStatus().then(() => {
-  coreStatus.textContent = "打开 Markdown 文件开始阅读。";
+  coreStatus.textContent = "打开文档开始阅读。";
 }).catch((error: unknown) => {
   coreStatus.textContent = "无法连接文档内核。";
   reportError(error);

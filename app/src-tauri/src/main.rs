@@ -3,27 +3,50 @@
 mod commands;
 
 fn main() {
-    tauri::Builder::default()
+    let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        commands::document_core_status,
+        commands::open_document,
+        commands::open_dropped_document,
+        commands::open_workspace,
+        commands::open_workspace_document,
+        commands::show_offline_html,
+        commands::position_offline_html,
+        commands::hide_offline_html,
+        commands::set_document_tab_mode,
+        commands::activate_document_tab,
+        commands::close_document_tab,
+        commands::discard_and_close,
+        commands::document_source,
+        commands::document_preview,
+        commands::preview_chunk,
+        commands::instant_layout,
+        commands::instant_page,
+        commands::apply_source_edits,
+        commands::document_disk_status,
+        commands::ignore_external_change,
+        commands::compare_external_change,
+        commands::reload_external_change,
+        commands::save_document,
+        commands::save_conflict_copy,
+        commands::open_preview_link,
+    ];
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(commands::DocumentsState::default())
-        .invoke_handler(tauri::generate_handler![
-            commands::document_core_status,
-            commands::open_markdown,
-            commands::document_source,
-            commands::document_preview,
-            commands::preview_chunk,
-            commands::instant_layout,
-            commands::instant_page,
-            commands::apply_source_edits,
-            commands::document_disk_status,
-            commands::ignore_external_change,
-            commands::compare_external_change,
-            commands::reload_external_change,
-            commands::save_document,
-            commands::save_conflict_copy,
-            commands::open_preview_link,
-        ])
+        .manage(commands::WorkspaceState::default())
+        .on_window_event(commands::confirm_unsaved_close)
+        .on_window_event(commands::route_document_drop)
+        .invoke_handler(move |invoke| {
+            if invoke.message.webview().label() != "main" {
+                invoke.resolver.reject("此阅读视图没有应用命令权限。");
+                return true;
+            }
+            commands(invoke)
+        });
+    #[cfg(windows)]
+    let builder = builder.manage(commands::OfflineHtmlState::default());
+    builder
         .run(tauri::generate_context!())
         .expect("failed to run JustMD");
 }

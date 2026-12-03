@@ -1,4 +1,5 @@
 import type { ComparisonSide, ConflictView, DocumentInfo } from "../../bridge/documents";
+import { compareText, markText, projectText } from "./comparison-marks";
 import { setNoticeDot } from "./notices";
 
 export type ConflictMode = "detail" | "save" | "reload";
@@ -26,9 +27,16 @@ export class ConflictDialog {
     const diskPanel = byId("comparison-disk");
     currentPanel.replaceChildren();
     diskPanel.replaceChildren();
+    const showMarks = !compared.sourceIssue && compared.segments.length > 0;
+    byId("comparison-legend-current").hidden = !showMarks;
+    byId("comparison-legend-disk").hidden = !showMarks;
+    const deadline = performance.now() + 120;
     for (const segment of compared.segments) {
-      currentPanel.append(renderSide(segment.current, readable));
-      diskPanel.append(renderSide(segment.disk, readable));
+      const current = renderSide(segment.current, readable);
+      const disk = renderSide(segment.disk, readable);
+      if (showMarks) markDifference(segment, current, disk, readable, deadline);
+      currentPanel.append(current.block);
+      diskPanel.append(disk.block);
     }
     if (compared.sourceIssue) diskPanel.prepend(paragraph(compared.sourceIssue));
     if (!compared.segments.length) {
@@ -88,18 +96,60 @@ function paragraph(text: string): HTMLParagraphElement {
   return node;
 }
 
-function renderSide(side: ComparisonSide, readable: boolean): HTMLElement {
+function renderSide(side: ComparisonSide, readable: boolean): { block: HTMLElement; content: HTMLElement } {
   const block = document.createElement("div");
   block.className = "comparison-block";
   const heading = document.createElement("h4");
   heading.textContent = side.lastLine < side.firstLine ? "无对应行" : `第 ${side.firstLine}–${side.lastLine} 行`;
   const content = document.createElement(readable ? "div" : "pre");
-  if (readable && side.content) {
+  if (readable) {
     content.className = "markdown-preview";
     content.innerHTML = side.content;
   } else {
-    content.textContent = side.content || "无对应内容";
+    content.textContent = side.content;
   }
-  block.append(heading, content);
-  return block;
+  block.append(heading, side.content ? content : paragraph("此版本无对应内容"));
+  return { block, content };
+}
+
+function markDifference(
+  segment: { current: ComparisonSide; disk: ComparisonSide },
+  current: { block: HTMLElement; content: HTMLElement },
+  disk: { block: HTMLElement; content: HTMLElement },
+  readable: boolean,
+  deadline: number,
+): void {
+  const left = projectText(current.content, readable);
+  const right = projectText(disk.content, readable);
+  const structureChanged = readable && structure(current.content) !== structure(disk.content);
+  const marks = compareText(left.text, right.text, deadline);
+  const leftVisible = markText(left.runs, marks.current, "current", !readable);
+  const rightVisible = markText(right.runs, marks.disk, "disk", !readable);
+  const visible = leftVisible || rightVisible;
+  const oldSource = segment.current.source;
+  const newSource = segment.disk.source;
+  if (!readable || oldSource === undefined || newSource === undefined || oldSource === newSource || (visible && !structureChanged)) return;
+
+  const sourceMarks = compareText(oldSource, newSource, deadline);
+  for (const side of ["current", "disk"] as const) {
+    const text = side === "current" ? oldSource : newSource;
+    if (!text) continue;
+    const details = document.createElement("details");
+    details.className = "comparison-source";
+    details.open = !visible;
+    const summary = document.createElement("summary");
+    summary.textContent = "Markdown 源文差异";
+    const pre = document.createElement("pre");
+    pre.textContent = text;
+    markText(projectText(pre, false).runs, sourceMarks[side], side, true);
+    details.append(summary, pre);
+    (side === "current" ? current.block : disk.block).append(details);
+  }
+}
+
+function structure(content: HTMLElement): string {
+  return Array.from(content.querySelectorAll("*"), (element) => {
+    const attributes = Array.from(element.attributes, ({ name, value }) => [name, value]).filter(([name]) => name !== "id");
+    return JSON.stringify([element.tagName, attributes]);
+  }).join("\n");
 }

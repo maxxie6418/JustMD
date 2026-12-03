@@ -6,6 +6,7 @@
     "lib": ["ES2022", "DOM", "ESNext.Disposable"],
     "types": ["vite/client"],
     "strict": true,
+    "skipLibCheck": true,
     "verbatimModuleSyntax": true,
     "noEmit": true
   },

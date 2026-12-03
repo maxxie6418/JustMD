@@ -1,0 +1,230 @@
+import { baseKeymap, toggleMark } from "prosemirror-commands";
+import { history, redo, undo } from "prosemirror-history";
+import { inputRules, textblockTypeInputRule, undoInputRule, wrappingInputRule } from "prosemirror-inputrules";
+import { keymap } from "prosemirror-keymap";
+import type { Node as PMNode } from "prosemirror-model";
+import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
+import { EditorState, Selection } from "prosemirror-state";
+import { EditorView } from "prosemirror-view";
+import type { InstantLayout, InstantPage, InstantPiece, TextEdit } from "../../bridge/documents";
+import { estimateHeight, ViewportSections } from "../viewport/sections";
+import { lineBreaks, makeReferences, MarkdownPage, schema } from "./markdown";
+import { editLink } from "./link-editor";
+import "prosemirror-view/style/prosemirror.css";
+
+interface Retained {
+  model: MarkdownPage;
+  state: EditorState;
+  preserve: boolean;
+}
+
+export class InstantView {
+  private readonly viewport: ViewportSections;
+  private readonly pages: InstantPage[];
+  private readonly references: ReturnType<typeof makeReferences>;
+  private readonly documents = new Map<number, Retained>();
+  private readonly views = new Map<number, EditorView>();
+  private editable = true;
+
+  constructor(
+    root: HTMLElement,
+    private readonly canvas: HTMLElement,
+    layout: InstantLayout,
+    private readonly fetchPage: (page: InstantPage) => Promise<InstantPiece[]>,
+    private readonly onEdit: (edits: TextEdit[]) => void,
+    private readonly onError: (message: string) => void,
+  ) {
+    this.pages = layout.pages.map((page) => ({ ...page }));
+    this.references = makeReferences(layout.references);
+    this.viewport = new ViewportSections(root, canvas, this.pages.length, "instant-chunk",
+      (index, width) => estimateHeight(this.pages[index].lastLine - this.pages[index].firstLine + 1, width),
+      (index) => this.load(index));
+  }
+
+  setEditable(editable: boolean): void {
+    this.editable = editable;
+    for (const view of this.views.values()) view.setProps({ editable: () => this.editable });
+  }
+
+  suspend(): void { this.viewport.suspend(); }
+  resume(): void { this.viewport.resume(); }
+
+  isComposing(): boolean {
+    return [...this.views.values()].some((view) => view.composing);
+  }
+
+  visibleLine(): number {
+    const index = this.viewport.visibleIndex();
+    const { firstLine, lastLine } = this.pages[index];
+    const rect = this.viewport.element(index).getBoundingClientRect();
+    const top = this.canvas.getBoundingClientRect().top;
+    const fraction = Math.max(0, Math.min(1, (top - rect.top) / Math.max(rect.height, 1)));
+    return firstLine + Math.round(fraction * (lastLine - firstLine));
+  }
+
+  atEnd(): boolean {
+    return this.viewport.endVisible();
+  }
+
+  async showLine(line: number, atEnd: boolean, focus = false): Promise<void> {
+    const match = this.pages.findIndex(({ lastLine }) => lastLine >= line);
+    const index = atEnd || match < 0 ? this.pages.length - 1 : match;
+    const { firstLine, lastLine } = this.pages[index];
+    const fraction = Math.max(0, Math.min(1, (line - firstLine) / Math.max(1, lastLine - firstLine)));
+    await this.viewport.scrollTo(index, fraction, atEnd);
+    if (line === 1 && !atEnd) this.canvas.scrollTop = 0;
+    if (focus) this.focus(index, atEnd, line);
+  }
+
+  focusVisible(line: number, atEnd: boolean): void {
+    const index = atEnd ? this.pages.length - 1 : this.viewport.visibleIndex();
+    this.focus(index, atEnd, line);
+  }
+
+  private focus(index: number, end: boolean, line: number): void {
+    const view = this.views.get(index);
+    const page = this.documents.get(index);
+    if (!view || !page || !this.editable) return;
+    let selection = end ? Selection.atEnd(view.state.doc) : Selection.atStart(view.state.doc);
+    if (!end) {
+      view.state.doc.forEach((node, offset, nodeIndex) => {
+        if (node.type === schema.nodes.protected_block || page.model.lineAt(nodeIndex, this.pages[index].firstLine) > line) return;
+        selection = Selection.near(view.state.doc.resolve(offset + 1), 1);
+      });
+    }
+    view.dispatch(view.state.tr.setSelection(selection));
+    view.focus();
+  }
+
+  private async load(index: number) {
+    let page = this.documents.get(index);
+    if (!page) {
+      const pieces = await this.fetchPage(this.pages[index]);
+      const model = new MarkdownPage(pieces, this.references);
+      page = { model, state: EditorState.create({ doc: model.doc, plugins: this.plugins(index) }), preserve: false };
+    }
+    const document = page;
+    return (element: HTMLElement) => this.mount(index, element, document);
+  }
+
+  private mount(index: number, parent: HTMLElement, page: Retained) {
+    this.documents.set(index, page);
+    const writeBack = (doc: PMNode): boolean => {
+      const edit = page.model.update(doc, this.pages[index].firstLine);
+      if (edit === null) {
+        this.onError("此区块可在源码模式中编辑。");
+        return false;
+      }
+      if (edit) {
+        page.preserve = true;
+        this.shiftLines(index, lineBreaks(edit.insert) - (edit.to.line - edit.from.line));
+        this.onEdit([edit]);
+      }
+      return true;
+    };
+    const view = new EditorView(parent, {
+      state: page.state,
+      editable: () => this.editable,
+      attributes: { "aria-label": "Markdown 即时编辑", spellcheck: "false" },
+      nodeViews: { protected_block: protectedBlock },
+      handleClick(_view, _pos, event) {
+        const link = (event.target as Element | null)?.closest("a[href]");
+        if (link) event.preventDefault();
+        return false;
+      },
+      handleDOMEvents: {
+        focus: () => { page.preserve = true; return false; },
+        blur: () => { queueMicrotask(() => this.viewport.release(index)); return false; },
+        compositionend: () => {
+          requestAnimationFrame(() => {
+            if (view.isDestroyed || view.composing) return;
+            writeBack(view.state.doc);
+            this.viewport.release(index);
+          });
+          return false;
+        },
+      },
+      dispatchTransaction: (transaction) => {
+        const next = view.state.apply(transaction);
+        if (!view.composing && !view.state.doc.eq(next.doc) && !writeBack(next.doc)) {
+          view.updateState(view.state);
+          return;
+        }
+        page.state = next;
+        view.updateState(next);
+      },
+    });
+    this.views.set(index, view);
+    return {
+      pinned: () => view.hasFocus() || view.composing,
+      destroy: () => {
+        view.destroy();
+        this.views.delete(index);
+        if (!page.preserve) this.documents.delete(index);
+      },
+    };
+  }
+
+  private plugins(index: number) {
+    const nodes = schema.nodes;
+    return [
+      inputRules({ rules: [
+        textblockTypeInputRule(/^(#{1,6}) $/, nodes.heading, (match) => ({ level: match[1].length })),
+        wrappingInputRule(/^\s*> $/, nodes.blockquote),
+        wrappingInputRule(/^\s*[-+*] $/, nodes.bullet_list),
+      ] }),
+      keymap({
+        "Mod-z": undo,
+        "Shift-Mod-z": redo,
+        "Mod-y": redo,
+        "Mod-b": toggleMark(schema.marks.strong),
+        "Mod-i": toggleMark(schema.marks.em),
+        "Mod-k": (_state, _dispatch, view) => !!view && editLink(view),
+        Backspace: undoInputRule,
+        Enter: splitListItem(nodes.list_item),
+        Tab: sinkListItem(nodes.list_item),
+        "Shift-Tab": liftListItem(nodes.list_item),
+        "Mod-Home": () => { void this.showLine(1, false, true); return true; },
+        "Mod-End": () => { void this.showLine(this.pages.at(-1)!.lastLine, true, true); return true; },
+        ArrowDown: (state) => state.selection.empty && state.selection.head === Selection.atEnd(state.doc).head && this.movePage(index + 1, false),
+        ArrowUp: (state) => state.selection.empty && state.selection.head === Selection.atStart(state.doc).head && this.movePage(index - 1, true),
+      }),
+      keymap(baseKeymap),
+      history(),
+    ];
+  }
+
+  private movePage(index: number, end: boolean): boolean {
+    const page = this.pages[index];
+    if (!page) return false;
+    void this.viewport.scrollTo(index, end ? 1 : 0, false).then(() => this.focus(index, end, page.firstLine));
+    return true;
+  }
+
+  private shiftLines(index: number, delta: number): void {
+    if (!delta) return;
+    this.pages[index].lastLine += delta;
+    if (this.pages[index].endLine !== null) this.pages[index].endLine! += delta;
+    for (const page of this.pages.slice(index + 1)) {
+      page.firstLine += delta;
+      page.lastLine += delta;
+      if (page.endLine !== null) page.endLine += delta;
+    }
+  }
+}
+
+function protectedBlock(node: PMNode) {
+  const template = document.createElement("template");
+  template.innerHTML = node.attrs.html;
+  const table = node.attrs.table ? template.content.querySelector("table") : null;
+  const dom = table ?? document.createElement("div");
+  dom.contentEditable = "false";
+  dom.className = "instant-readonly";
+  dom.hidden = node.attrs.hidden;
+  dom.title = "在源码模式中编辑此区块";
+  if (!table) {
+    if (node.attrs.html) dom.append(template.content);
+    else dom.textContent = node.attrs.raw;
+  }
+  return { dom };
+}

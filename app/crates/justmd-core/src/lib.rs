@@ -1,3 +1,5 @@
+pub mod comparison;
+pub mod disk;
 pub mod document;
 mod markdown;
 pub mod storage;

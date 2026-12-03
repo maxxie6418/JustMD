@@ -63,12 +63,17 @@ export class SourceEditor {
     return this.view.state.doc.lineAt(this.view.lineBlockAtHeight(height).from).number;
   }
 
-  showLine(line: number, placeCursor: boolean): void {
+  isEndVisible(viewportBottom: number): boolean {
+    const lastLine = this.view.lineBlockAt(this.view.state.doc.length);
+    return this.view.documentTop + lastLine.bottom <= viewportBottom + 3;
+  }
+
+  showLine(line: number, placeCursor: boolean, atEnd: boolean): void {
     const doc = this.view.state.doc;
-    const position = doc.line(Math.min(Math.max(1, line), doc.lines)).from;
+    const position = atEnd ? doc.length : doc.line(Math.min(Math.max(1, line), doc.lines)).from;
     this.view.dispatch({
-      selection: placeCursor ? { anchor: position } : undefined,
-      effects: EditorView.scrollIntoView(position, { y: "start", yMargin: 28 }),
+      selection: placeCursor || atEnd ? { anchor: position } : undefined,
+      effects: EditorView.scrollIntoView(position, { y: atEnd ? "end" : "start", yMargin: 28 }),
     });
     this.view.requestMeasure();
   }

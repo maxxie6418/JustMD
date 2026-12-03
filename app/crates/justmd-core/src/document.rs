@@ -2,7 +2,9 @@ use std::{ops::Range, path::PathBuf};
 
 use ropey::Rope;
 
-pub use crate::markdown::{Block, BlockKind, Heading, PreviewAnchor, PreviewChunk};
+pub use crate::markdown::{
+    Block, BlockKind, Heading, InstantLayout, InstantPiece, PreviewAnchor, PreviewChunk,
+};
 use crate::{
     markdown::MarkdownIndex,
     storage::{DocumentFormat, LoadedMarkdown},
@@ -33,6 +35,7 @@ pub struct DocumentSession {
     pub path: PathBuf,
     pub format: DocumentFormat,
     version: u64,
+    characters: usize,
     text: Rope,
     markdown: MarkdownIndex,
 }
@@ -43,6 +46,7 @@ impl DocumentSession {
             path,
             format: file.format,
             version: 0,
+            characters: file.text.chars().filter(|ch| !ch.is_whitespace()).count(),
             text: Rope::from_str(&file.text),
             markdown: MarkdownIndex::parse(&file.text),
         }
@@ -50,6 +54,23 @@ impl DocumentSession {
 
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    pub fn characters(&self) -> usize {
+        self.characters
+    }
+
+    pub fn save_buffer(&self) -> crate::disk::SaveBuffer {
+        crate::disk::SaveBuffer {
+            text: self.text.clone(),
+            bom: self.format.bom,
+        }
+    }
+
+    pub fn replace_from_disk(&mut self, file: LoadedMarkdown) {
+        let version = self.version + 1;
+        *self = Self::new(self.path.clone(), file);
+        self.version = version;
     }
 
     pub fn text(&self) -> String {
@@ -72,13 +93,30 @@ impl DocumentSession {
     pub fn preview_layout(&self) -> PreviewLayout {
         PreviewLayout {
             chunks: self.markdown.preview_chunks(&self.text),
-            anchors: self.markdown.anchors(),
+            anchors: self.markdown.anchors(&self.text),
             first_html: self.render_chunk(0).unwrap_or_default(),
         }
     }
 
     pub fn render_chunk(&self, chunk: usize) -> Option<String> {
         self.markdown.render(&self.text, chunk)
+    }
+
+    pub fn instant_layout(&self) -> InstantLayout {
+        self.markdown.instant_layout(&self.text)
+    }
+
+    pub fn instant_pieces(
+        &self,
+        first_line: usize,
+        end_line: Option<usize>,
+    ) -> Option<Vec<InstantPiece>> {
+        let from = self.line_byte_offset(first_line)?;
+        let to = match end_line {
+            Some(line) => self.line_byte_offset(line)?,
+            None => self.text.len_bytes(),
+        };
+        (from <= to).then(|| self.markdown.instant_pieces(&self.text, from..to))
     }
 
     pub fn apply_edits(&mut self, version: u64, edits: Vec<TextEdit>) -> Result<u64, String> {
@@ -127,7 +165,7 @@ impl DocumentSession {
                     edit.insert.len() as isize - removed as isize
                 })
                 .sum();
-            self.markdown.local_edit(span, delta)
+            self.markdown.local_edit(span, delta, self.text.len_bytes())
         } else {
             None
         };
@@ -154,6 +192,13 @@ impl DocumentSession {
                     adjusted_boundary = true;
                 }
             }
+            self.characters -= self
+                .text
+                .slice(edit.chars.clone())
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .count();
+            self.characters += edit.insert.chars().filter(|ch| !ch.is_whitespace()).count();
             self.text.remove(edit.chars);
             self.text.insert(start, &edit.insert);
         }
@@ -255,6 +300,15 @@ mod tests {
     }
 
     #[test]
+    fn editing_at_an_adjacent_block_reclassifies_both_blocks() {
+        let mut document = open("paragraph\n# heading\n");
+        document.apply_edits(0, vec![edit(2, 0, 0, "x")]).unwrap();
+        assert!(document.headings().is_empty());
+        assert_eq!(document.blocks().len(), 1);
+        assert!(document.render_chunk(0).unwrap().contains("x# heading"));
+    }
+
+    #[test]
     fn preview_keeps_link_references_and_escapes_raw_html() {
         let text = format!(
             "# 标题\n\n[外链][REF]\n\n<script>alert(1)</script>\n\n[无效](javascript:alert)\n\n{}\n\n[ref]: https://example.org/path\n",
@@ -271,5 +325,65 @@ mod tests {
         assert!(preview.first_html.contains("id=\"标题\""));
         assert!(preview.first_html.contains("&lt;script&gt;"));
         assert!(!preview.first_html.contains("href=\"javascript:"));
+    }
+
+    #[test]
+    fn a_table_inside_a_list_does_not_protect_the_list_text() {
+        let source = "1. 第一项\n\n2. 第二项\n\n   | 表头 | 值 |\n   | :--- | ---: |\n   | ~~甲~~ | 乙 |\n\n   表后说明\n\n3. 第三项\n";
+        let document = open(source);
+        let pieces = document.instant_pieces(1, None).unwrap();
+        assert_eq!(pieces[0].kind, crate::markdown::InstantKind::Editable);
+        assert_eq!(pieces[0].nested_tables, 1);
+        assert_eq!(pieces[0].raw, source);
+        let html = pieces[0].html.as_deref().unwrap();
+        assert!(html.contains("<table>"));
+        assert!(html.contains("<p>表后说明</p>"));
+    }
+
+    #[test]
+    fn instant_pages_keep_metadata_tables_reference_definitions_and_exact_ranges() {
+        let text = format!(
+            "\u{feff}---\r\ntitle: 私有 😀\r\n---\r\n\r\n# 标题\r\n\r\n| A | B |\r\n| --- | --- |\r\n| 甲 | 乙 |\r\n\r\n{}\r\n[ref]: https://example.org\r\n",
+            "长段落\r\n\r\n".repeat(700)
+        );
+        let mut document = open(&text);
+        let layout = document.instant_layout();
+        assert!(layout.pages.len() > 1);
+        assert_eq!(layout.references[0].label, "ref");
+        let pieces: Vec<_> = layout
+            .pages
+            .iter()
+            .flat_map(|page| {
+                document
+                    .instant_pieces(page.first_line, page.end_line)
+                    .unwrap()
+            })
+            .collect();
+        let raw: String = pieces.iter().map(|piece| piece.raw.as_str()).collect();
+        assert_eq!(
+            raw,
+            text.trim_start_matches('\u{feff}').replace("\r\n", "\n")
+        );
+        assert!(
+            pieces
+                .iter()
+                .any(|piece| piece.kind == crate::markdown::InstantKind::Readonly
+                    && piece.raw.contains("| 甲 | 乙 |"))
+        );
+        assert!(
+            pieces
+                .iter()
+                .filter(|piece| piece.kind == crate::markdown::InstantKind::Hidden)
+                .count()
+                >= 2
+        );
+        document
+            .apply_edits(0, vec![edit(5, 2, 4, "新标题")])
+            .unwrap();
+        let anchors = document.preview_layout().anchors;
+        assert_eq!(
+            (&*anchors[0].title, anchors[0].level, anchors[0].line),
+            ("新标题", 1, 5)
+        );
     }
 }

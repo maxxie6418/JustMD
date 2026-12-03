@@ -6,20 +6,31 @@
     <title>JustMD</title>
     <link rel="icon" type="image/png" href="./src-tauri/icons/icon.png?no-inline" />
     <link rel="stylesheet" href="/src/styles/reader.css" />
+    <link rel="stylesheet" href="/src/styles/status.css" />
   </head>
   <body>
     <header class="reader-bar">
       <button id="open-file" type="button" aria-keyshortcuts="Control+O Meta+O">打开文件</button>
+      <button id="save-file" type="button" aria-keyshortcuts="Control+S Meta+S" disabled>保存</button>
+      <details class="reader-settings">
+        <summary>设置</summary>
+        <label><input id="keep-notices" type="checkbox" />持续保留仅提示信息</label>
+        <label><input id="instant-gutters" type="checkbox" checked />即时模式显示语法提示</label>
+      </details>
       <span id="file-name" class="file-name" hidden></span>
+      <span id="save-state" class="save-state" role="status" hidden></span>
       <div id="view-modes" class="view-modes" role="group" aria-label="文档模式" hidden>
         <button id="preview-mode" type="button" aria-pressed="true">预览</button>
-        <button id="source-mode" type="button" aria-pressed="false">源码</button>
+        <button id="edit-mode" type="button" aria-pressed="false">编辑</button>
+        <details id="editor-modes" class="editor-modes">
+          <summary aria-label="选择编辑模式" title="选择编辑模式">⋯</summary>
+          <div class="editor-mode-menu" role="group" aria-label="编辑子模式">
+            <button id="instant-mode" type="button" aria-pressed="false">即时模式</button>
+            <button id="source-mode" type="button" aria-pressed="false">源码模式</button>
+          </div>
+        </details>
       </div>
     </header>
-    <div id="file-notice" class="file-notice" hidden>
-      <span id="file-error" role="alert"></span>
-      <button id="dismiss-error" type="button">关闭</button>
-    </div>
     <main id="reading-canvas" tabindex="0" aria-label="阅读画布">
       <div id="welcome" class="welcome">
         <img class="welcome-logo" src="./src-tauri/icons/icon.png?no-inline" width="56" height="56" alt="" />
@@ -27,9 +38,56 @@
         <p id="core-status" role="status">正在连接文档内核…</p>
       </div>
       <article id="preview" class="document-column markdown-preview" aria-label="Markdown 预览" hidden></article>
+      <div id="instant" class="document-column markdown-preview" aria-label="Markdown 即时编辑画布" data-gutters="true" hidden></div>
       <div id="source" class="document-column" hidden></div>
     </main>
-    <footer id="document-status" class="document-status" hidden></footer>
+    <div class="status-dock">
+      <div id="status-capsule" class="capsule-info" hidden>
+        <button id="document-status" class="dock-pill" type="button" aria-describedby="document-details"></button>
+        <span id="document-details" class="document-details" role="tooltip"></span>
+      </div>
+      <div class="notice-stack">
+        <div id="info-notices" class="info-notices" aria-label="仅提示信息" aria-live="polite"></div>
+        <div id="external-notice" class="dock-pill external-notice" role="group" aria-label="源文件更新" hidden>
+          <span id="external-dot" class="notice-dot" role="img"></span>
+          <span>源文件已更新</span>
+          <button id="external-update" class="notice-primary" type="button">更新</button>
+          <button id="external-ignore" type="button">忽略</button>
+          <button id="external-detail" type="button" aria-haspopup="dialog">查看详情</button>
+        </div>
+      </div>
+    </div>
+    <dialog id="conflict-dialog" class="conflict-dialog" aria-labelledby="conflict-title">
+      <header class="conflict-header">
+        <span id="conflict-dot" class="notice-dot" role="img"></span>
+        <h2 id="conflict-title">外部应用已修改当前文档</h2>
+        <span id="conflict-file" class="conflict-file"></span>
+        <span class="paused-badge">自动保存已暂停</span>
+        <button id="conflict-close" type="button" aria-label="关闭对比">×</button>
+      </header>
+      <div id="conflict-refresh-row" class="conflict-refresh-row" hidden>
+        <span role="status">源文件再次更新，请刷新对比。</span>
+        <button id="conflict-refresh" type="button">刷新对比</button>
+      </div>
+      <div id="comparison-scroll" class="comparison-scroll">
+        <div class="comparison-columns">
+          <section><h3>当前显示</h3><div id="comparison-current"></div></section>
+          <section><h3>源文件版本</h3><div id="comparison-disk"></div></section>
+        </div>
+      </div>
+      <footer class="conflict-actions">
+        <p id="conflict-message" role="status"></p>
+        <div id="conflict-review-actions">
+          <button id="conflict-ignore" type="button">忽略</button>
+          <button id="conflict-reload" class="notice-primary" type="button">更新内容显示</button>
+        </div>
+        <div id="conflict-save-actions" hidden>
+          <button id="conflict-discard" type="button">抛弃当前</button>
+          <button id="conflict-overwrite" class="conflict-overwrite" type="button">覆盖更新</button>
+          <button id="conflict-copy" type="button">另存为</button>
+        </div>
+      </footer>
+    </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

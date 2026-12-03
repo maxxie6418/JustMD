@@ -100,6 +100,25 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
 .welcome p { margin: 10px 0 0; color: var(--muted-foreground); font-size: 14px; }
 
 .document-column { width: min(100%, 808px); margin-inline: auto; padding: 28px 24px 50px; }
+.preview-chunk, .instant-chunk { display: flow-root; }
+.instant-chunk .ProseMirror { min-height: 25px; outline: none; overflow-wrap: anywhere; }
+.instant-readonly { cursor: default; white-space: normal; }
+.instant-chunk :is(ol, ul)[data-tight] > li > p { margin: 0; }
+#instant[data-gutters="true"] :is(h1, h2, h3, h4, h5, h6, blockquote) { position: relative; }
+#instant[data-gutters="true"] :is(h1, h2, h3, h4, h5, h6, blockquote):hover::before {
+  position: absolute;
+  right: calc(100% + 5px);
+  width: 17px;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--muted-foreground);
+  font: 9px/1.7 var(--mono-font);
+  text-align: end;
+}
+#instant[data-gutters="true"] h1:hover::before { content: "#"; }
+#instant[data-gutters="true"] h2:hover::before { content: "##"; }
+#instant[data-gutters="true"] :is(h3, h4, h5, h6):hover::before { content: "###"; }
+#instant[data-gutters="true"] blockquote:hover::before { content: ">"; }
 .markdown-preview { font-size: 15px; line-height: 1.75; }
 .markdown-preview h1, .markdown-preview h2, .markdown-preview h3 { line-height: 1.35; scroll-margin-top: 24px; }
 .markdown-preview h1 { margin: 0 0 18px; font-size: 29px; padding-bottom: 9px; border-bottom: 1px solid var(--border); }

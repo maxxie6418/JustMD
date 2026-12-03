@@ -1,0 +1,200 @@
+export interface MountedSection {
+  destroy(): void;
+  pinned?(): boolean;
+}
+
+type Attach = (element: HTMLElement) => MountedSection;
+
+interface Slot {
+  element: HTMLElement;
+  near: boolean;
+  forced: boolean;
+  height?: number;
+  measuredWidth?: number;
+  job?: Promise<MountedSection | undefined>;
+  mounted?: MountedSection;
+}
+
+const overscan = 440;
+
+export class ViewportSections {
+  private readonly slots: Slot[];
+  private readonly intersection: IntersectionObserver;
+  private readonly resize: ResizeObserver;
+  private width = 0;
+  private running = false;
+
+  constructor(
+    private readonly root: HTMLElement,
+    private readonly canvas: HTMLElement,
+    count: number,
+    className: string,
+    private readonly estimate: (index: number, width: number) => number,
+    private readonly load: (index: number) => Promise<Attach>,
+  ) {
+    const fragment = document.createDocumentFragment();
+    this.slots = Array.from({ length: count }, (_, index) => {
+      const element = document.createElement("section");
+      element.className = className;
+      element.dataset.chunk = String(index);
+      fragment.append(element);
+      return { element, near: false, forced: false };
+    });
+    root.replaceChildren(fragment);
+    this.intersection = new IntersectionObserver((entries) => {
+      if (!this.running) return;
+      for (const entry of entries) {
+        const index = Number((entry.target as HTMLElement).dataset.chunk);
+        this.slots[index].near = entry.isIntersecting;
+        if (entry.isIntersecting) void this.ensure(index, false);
+        else this.release(index);
+      }
+    }, { root: canvas, rootMargin: `${overscan}px 0px` });
+    this.resize = new ResizeObserver(() => this.updateWidth());
+    this.resume();
+  }
+
+  element(index: number): HTMLElement {
+    return this.slots[index].element;
+  }
+
+  visibleIndex(): number {
+    const viewport = this.canvas.getBoundingClientRect();
+    let first = 0;
+    let last = this.slots.length - 1;
+    while (first < last) {
+      const middle = (first + last) >> 1;
+      if (this.element(middle).getBoundingClientRect().bottom <= viewport.top) first = middle + 1;
+      else last = middle;
+    }
+    return first;
+  }
+
+  endVisible(): boolean {
+    const last = this.slots.at(-1);
+    if (!last?.mounted || this.canvas.scrollTop <= 0) return false;
+    const viewport = this.canvas.getBoundingClientRect();
+    const { bottom } = last.element.getBoundingClientRect();
+    return bottom > viewport.top && bottom <= viewport.bottom + 1;
+  }
+
+  async scrollTo(index: number, fraction: number, atEnd: boolean): Promise<MountedSection | undefined> {
+    const mounted = await this.ensure(index);
+    if (!this.running || this.root.hidden) return undefined;
+    if (atEnd) {
+      this.canvas.scrollTop = this.canvas.scrollHeight;
+    } else {
+      const rect = this.element(index).getBoundingClientRect();
+      this.canvas.scrollTop += rect.top - this.canvas.getBoundingClientRect().top + fraction * rect.height - 24;
+    }
+    return mounted;
+  }
+
+  ensure(index: number, force = true): Promise<MountedSection | undefined> {
+    const slot = this.slots[index];
+    if (!slot || !this.running) return Promise.resolve(undefined);
+    slot.forced ||= force;
+    if (force) requestAnimationFrame(() => {
+      if (!slot.job) {
+        slot.forced = false;
+        this.release(index);
+      }
+    });
+    if (slot.mounted) return Promise.resolve(slot.mounted);
+    if (slot.job) return slot.job;
+
+    const job = this.load(index).then((attach) => {
+      if (!this.running || (!slot.near && !slot.forced)) return undefined;
+      const atBottom = this.atBottom();
+      slot.element.replaceChildren();
+      slot.mounted = attach(slot.element);
+      slot.element.style.removeProperty("min-height");
+      if (atBottom) this.canvas.scrollTop = this.canvas.scrollHeight;
+      return slot.mounted;
+    }).catch(() => {
+      if (!this.running || (!slot.near && !slot.forced)) return undefined;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "此段加载失败，重试";
+      retry.addEventListener("click", () => void this.ensure(index), { once: true });
+      slot.element.replaceChildren(retry);
+      return undefined;
+    }).finally(() => {
+      slot.job = undefined;
+      requestAnimationFrame(() => {
+        slot.forced = false;
+        this.release(index);
+      });
+    });
+    slot.job = job;
+    return job;
+  }
+
+  release(index: number): void {
+    const slot = this.slots[index];
+    if (slot.near || slot.forced || slot.mounted?.pinned?.() || this.inBuffer(slot)) return;
+    this.unmount(index);
+  }
+
+  suspend(): void {
+    this.running = false;
+    this.intersection.disconnect();
+    this.resize.disconnect();
+    for (const [index, slot] of this.slots.entries()) {
+      slot.near = slot.forced = false;
+      this.unmount(index);
+    }
+  }
+
+  resume(): void {
+    if (this.running) return;
+    this.running = true;
+    this.updateWidth();
+    this.resize.observe(this.root);
+    for (const slot of this.slots) this.intersection.observe(slot.element);
+  }
+
+  private atBottom(): boolean {
+    const { scrollHeight, scrollTop, clientHeight } = this.canvas;
+    return scrollTop > 0 && scrollHeight - scrollTop - clientHeight <= 2;
+  }
+
+  private inBuffer(slot: Slot): boolean {
+    if (!this.running || this.root.hidden) return false;
+    const viewport = this.canvas.getBoundingClientRect();
+    const rect = slot.element.getBoundingClientRect();
+    return rect.bottom > viewport.top - overscan && rect.top < viewport.bottom + overscan;
+  }
+
+  private unmount(index: number): void {
+    const slot = this.slots[index];
+    if (slot.mounted) {
+      const height = slot.element.getBoundingClientRect().height;
+      if (height > 0) {
+        slot.height = height;
+        slot.measuredWidth = this.width;
+      }
+      slot.mounted.destroy();
+      slot.mounted = undefined;
+    }
+    slot.element.replaceChildren();
+    this.reserve(index);
+  }
+
+  private updateWidth(): void {
+    const width = this.root.clientWidth;
+    if (width && this.width === width) return;
+    this.width = width || this.width || 808;
+    for (const [index, slot] of this.slots.entries()) if (!slot.mounted) this.reserve(index);
+  }
+
+  private reserve(index: number): void {
+    const slot = this.slots[index];
+    const height = slot.measuredWidth === this.width ? slot.height : undefined;
+    slot.element.style.minHeight = `${height ?? this.estimate(index, this.width)}px`;
+  }
+}
+
+export function estimateHeight(lines: number, width: number): number {
+  return Math.max(28, lines * 23 * Math.max(1, 650 / Math.max(120, width - 48)));
+}

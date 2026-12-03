@@ -5,16 +5,63 @@ export interface DocumentInfo {
   version: number;
   name: string;
   path: string;
+  status: DocumentStatus;
   format: {
     bom: boolean;
     lineEnding: "none" | "lf" | "crlf" | "cr" | "mixed";
   };
 }
 
+export interface DocumentStatus {
+  version: number;
+  savedVersion: number;
+  characters: number;
+  sequence: number;
+  conflict: { token: number; ignored: boolean } | null;
+}
+
+export interface OpenedDocument extends DocumentInfo {
+  preview: PreviewLayout;
+  watchError: string | null;
+}
+
+export interface ComparisonSide {
+  firstLine: number;
+  lastLine: number;
+  content: string;
+}
+
+export interface ConflictView {
+  status: DocumentStatus;
+  comparison: {
+    segments: { current: ComparisonSide; disk: ComparisonSide }[];
+    sourceIssue: string | null;
+    formatChanged: boolean;
+  } | null;
+}
+
 export interface PreviewLayout {
   chunks: { firstLine: number; lastLine: number }[];
-  anchors: { id: string; chunk: number }[];
+  anchors: { id: string; chunk: number; line: number; level: number; title: string }[];
   firstHtml: string;
+}
+
+export interface InstantPage {
+  firstLine: number;
+  endLine: number | null;
+  lastLine: number;
+}
+
+export interface InstantPiece {
+  kind: "editable" | "readonly" | "hidden" | "space";
+  raw: string;
+  html: string | null;
+  nestedTables: number;
+}
+
+export interface InstantLayout {
+  pages: InstantPage[];
+  references: { label: string; href: string; title: string }[];
 }
 
 export interface TextPoint {
@@ -29,7 +76,7 @@ export interface TextEdit {
 }
 
 export function openMarkdown() {
-  return invoke<(DocumentInfo & { preview: PreviewLayout }) | null>("open_markdown");
+  return invoke<OpenedDocument | null>("open_markdown");
 }
 
 export function readSource({ id, version }: DocumentInfo) {
@@ -40,12 +87,47 @@ export function readPreview({ id, version }: DocumentInfo) {
   return invoke<PreviewLayout>("document_preview", { id, version });
 }
 
+export function readInstantLayout({ id, version }: DocumentInfo) {
+  return invoke<InstantLayout>("instant_layout", { id, version });
+}
+
+export function readInstantPage({ id, version }: DocumentInfo, { firstLine, endLine }: InstantPage) {
+  return invoke<InstantPiece[]>("instant_page", { id, version, firstLine, endLine });
+}
+
 export function readPreviewChunk({ id, version }: DocumentInfo, chunk: number) {
   return invoke<string>("preview_chunk", { id, version, chunk });
 }
 
 export function submitEdits({ id, version }: DocumentInfo, edits: TextEdit[]) {
-  return invoke<number>("apply_source_edits", { id, version, edits });
+  return invoke<DocumentStatus>("apply_source_edits", { id, version, edits });
+}
+
+export function readDiskStatus(id: number) {
+  return invoke<DocumentStatus>("document_disk_status", { id });
+}
+
+export function saveDocument({ id, version }: DocumentInfo, overwrite?: number) {
+  return invoke<{
+    status: DocumentStatus;
+    outcome: "saved" | "unchanged" | "conflict" | "versionChanged" | "staleComparison";
+  }>("save_document", { id, version, overwrite });
+}
+
+export function compareExternal(id: number, readable: boolean) {
+  return invoke<ConflictView>("compare_external_change", { id, readable });
+}
+
+export function ignoreExternal(id: number, token: number) {
+  return invoke<DocumentStatus>("ignore_external_change", { id, token });
+}
+
+export function reloadExternal(id: number, version: number, token: number) {
+  return invoke<{ status: DocumentStatus; document: OpenedDocument | null }>("reload_external_change", { id, version, token });
+}
+
+export function saveConflictCopy({ id, version }: DocumentInfo) {
+  return invoke<string | null>("save_conflict_copy", { id, version });
 }
 
 export function openPreviewLink(url: string) {

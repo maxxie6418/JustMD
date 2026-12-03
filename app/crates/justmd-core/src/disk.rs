@@ -1,0 +1,251 @@
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::Path,
+    time::SystemTime,
+};
+
+use ropey::Rope;
+use tempfile::{Builder, NamedTempFile};
+
+use crate::storage::{LoadedMarkdown, decode_markdown};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiskStamp {
+    modified: Option<SystemTime>,
+    contents: Option<blake3::Hash>,
+}
+
+impl DiskStamp {
+    pub fn matches_contents(self, other: Self) -> bool {
+        self.contents == other.contents
+    }
+
+    fn missing() -> Self {
+        Self {
+            modified: None,
+            contents: None,
+        }
+    }
+}
+
+pub struct DiskSnapshot {
+    pub stamp: DiskStamp,
+    bytes: Option<Vec<u8>>,
+}
+
+impl DiskSnapshot {
+    pub fn read(path: &Path) -> io::Result<Self> {
+        for _ in 0..3 {
+            let mut file = match File::open(path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(Self {
+                        stamp: DiskStamp::missing(),
+                        bytes: None,
+                    });
+                }
+                Err(error) => return Err(error),
+            };
+            let before = file.metadata()?;
+            if !before.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "目标不是普通文件",
+                ));
+            }
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            let after = fs::metadata(path);
+            match after {
+                Ok(after)
+                    if after.len() == bytes.len() as u64
+                        && after.modified().ok() == before.modified().ok()
+                        && after.is_file() =>
+                {
+                    let stamp = DiskStamp {
+                        modified: after.modified().ok(),
+                        contents: Some(blake3::hash(&bytes)),
+                    };
+                    return Ok(Self {
+                        stamp,
+                        bytes: Some(bytes),
+                    });
+                }
+                Ok(_) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::Interrupted, "源文件仍在变化"))
+    }
+
+    pub fn markdown(&self) -> Result<LoadedMarkdown, String> {
+        let bytes = self.bytes.as_ref().ok_or("源文件已不存在。")?;
+        decode_markdown(bytes.clone())
+    }
+
+    pub fn exists(&self) -> bool {
+        self.bytes.is_some()
+    }
+}
+
+pub struct SaveBuffer {
+    pub(crate) text: Rope,
+    pub(crate) bom: bool,
+}
+
+pub enum CheckedWrite {
+    Written(DiskStamp),
+    Changed(DiskSnapshot),
+}
+
+pub fn write_checked(
+    path: &Path,
+    expected: DiskStamp,
+    buffer: &SaveBuffer,
+) -> io::Result<CheckedWrite> {
+    let (temp, hash) = stage(path, buffer)?;
+    // Hash the latest source after staging so a slow write cannot use an old comparison.
+    let latest = DiskSnapshot::read(path)?;
+    if !latest.stamp.matches_contents(expected) {
+        return Ok(CheckedWrite::Changed(latest));
+    }
+    if latest.exists() {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_file() || metadata.permissions().readonly() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "源文件为只读或已更换类型",
+            ));
+        }
+        temp.as_file().set_permissions(metadata.permissions())?;
+    }
+    let modified = temp
+        .as_file()
+        .metadata()
+        .ok()
+        .and_then(|metadata| metadata.modified().ok());
+    // Close the writer before publishing so Windows readers can open the new file immediately.
+    let staged = temp.into_temp_path();
+    if latest.exists() {
+        staged.persist(path).map_err(|error| error.error)?;
+    } else {
+        staged
+            .persist_noclobber(path)
+            .map_err(|error| error.error)?;
+    }
+    Ok(CheckedWrite::Written(DiskStamp {
+        modified,
+        contents: Some(hash),
+    }))
+}
+
+pub fn write_copy(path: &Path, buffer: &SaveBuffer) -> io::Result<()> {
+    let (temp, _) = stage(path, buffer)?;
+    temp.into_temp_path()
+        .persist_noclobber(path)
+        .map_err(|error| error.error)
+}
+
+fn stage(path: &Path, buffer: &SaveBuffer) -> io::Result<(NamedTempFile, blake3::Hash)> {
+    let folder = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "无法确定文件所在目录"))?;
+    let mut temp = Builder::new()
+        .prefix(".justmd-")
+        .suffix(".tmp")
+        .tempfile_in(folder)?;
+    let mut hash = blake3::Hasher::new();
+    if buffer.bom {
+        let bom = b"\xEF\xBB\xBF";
+        temp.write_all(bom)?;
+        hash.update(bom);
+    }
+    for chunk in buffer.text.chunks() {
+        temp.write_all(chunk.as_bytes())?;
+        hash.update(chunk.as_bytes());
+    }
+    temp.as_file().sync_all()?;
+    Ok((temp, hash.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{DocumentSession, TextEdit, TextPoint};
+
+    fn edited(path: &Path, snapshot: &DiskSnapshot) -> DocumentSession {
+        let mut document = DocumentSession::new(path.to_owned(), snapshot.markdown().unwrap());
+        document
+            .apply_edits(
+                0,
+                vec![TextEdit {
+                    from: TextPoint { line: 2, column: 0 },
+                    to: TextPoint { line: 2, column: 0 },
+                    insert: "编辑😀\n".into(),
+                }],
+            )
+            .unwrap();
+        document
+    }
+
+    #[test]
+    fn saving_and_copying_preserve_bom_and_original_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        for (index, (bom, break_text)) in [(true, "\r\n"), (false, "\n")].into_iter().enumerate() {
+            let path = dir.path().join(format!("source-{index}.md"));
+            let prefix = if bom { "\u{feff}" } else { "" };
+            fs::write(&path, format!("{prefix}# 文件{break_text}正文{break_text}")).unwrap();
+            let before = DiskSnapshot::read(&path).unwrap();
+            let document = edited(&path, &before);
+            let buffer = document.save_buffer();
+            let CheckedWrite::Written(stamp) = write_checked(&path, before.stamp, &buffer).unwrap()
+            else {
+                panic!("unexpected conflict");
+            };
+            let expected = format!("{prefix}# 文件{break_text}编辑😀{break_text}正文{break_text}");
+            assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+            assert!(
+                DiskSnapshot::read(&path)
+                    .unwrap()
+                    .stamp
+                    .matches_contents(stamp)
+            );
+            let copy = dir.path().join(format!("copy-{index}.md"));
+            write_copy(&copy, &buffer).unwrap();
+            assert_eq!(fs::read(&copy).unwrap(), expected.as_bytes());
+            assert_eq!(
+                write_copy(&copy, &buffer).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+        }
+    }
+
+    #[test]
+    fn a_stale_write_or_io_failure_preserves_both_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.md");
+        fs::write(&path, "# 文件\n正文\n").unwrap();
+        let before = DiskSnapshot::read(&path).unwrap();
+        let edited = edited(&path, &before);
+        let buffer = edited.save_buffer();
+        let external = "# 已被外部修改\n正文\n";
+        fs::write(&path, external).unwrap();
+        let CheckedWrite::Changed(latest) = write_checked(&path, before.stamp, &buffer).unwrap()
+        else {
+            panic!("unexpected overwrite");
+        };
+        assert_eq!(latest.markdown().unwrap().text, external);
+        let original_permissions = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = original_permissions.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        let result = write_checked(&path, latest.stamp, &buffer);
+        fs::set_permissions(&path, original_permissions).unwrap();
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::PermissionDenied));
+        assert_eq!(fs::read_to_string(&path).unwrap(), external);
+        assert!(edited.text().contains("编辑😀"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}

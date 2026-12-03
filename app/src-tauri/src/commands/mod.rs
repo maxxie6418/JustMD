@@ -1,3 +1,4 @@
+mod disk_state;
 mod documents;
 
 pub use documents::*;

@@ -4,7 +4,7 @@ use pulldown_cmark::{BrokenLink, Event, Options, Parser, Tag, TagEnd, html};
 use ropey::Rope;
 use unicase::UniCase;
 
-const PREVIEW_CHUNK_BYTES: usize = 12 * 1024;
+const PREVIEW_CHUNK_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BlockKind {
@@ -17,6 +17,47 @@ pub enum BlockKind {
 pub struct Block {
     pub bytes: Range<usize>,
     pub kind: BlockKind,
+    instant: InstantKind,
+    nested_tables: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstantKind {
+    Editable,
+    Readonly,
+    Hidden,
+    Space,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstantPiece {
+    pub kind: InstantKind,
+    pub raw: String,
+    pub html: Option<String>,
+    pub nested_tables: usize,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstantPage {
+    pub first_line: usize,
+    pub end_line: Option<usize>,
+    pub last_line: usize,
+}
+
+#[derive(serde::Serialize)]
+pub struct InstantReference {
+    pub label: String,
+    pub href: String,
+    pub title: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct InstantLayout {
+    pub pages: Vec<InstantPage>,
+    pub references: Vec<InstantReference>,
 }
 
 #[derive(Debug)]
@@ -38,6 +79,9 @@ pub struct PreviewChunk {
 pub struct PreviewAnchor {
     pub id: String,
     pub chunk: usize,
+    pub line: usize,
+    pub level: u8,
+    pub title: String,
 }
 
 struct Reference {
@@ -86,14 +130,20 @@ impl MarkdownIndex {
         }
     }
 
-    pub fn local_edit(&self, span: Range<usize>, delta: isize) -> Option<LocalEdit> {
+    pub fn local_edit(
+        &self,
+        span: Range<usize>,
+        delta: isize,
+        document_end: usize,
+    ) -> Option<LocalEdit> {
         let block = self
             .blocks
             .partition_point(|block| block.bytes.start < span.start)
             .checked_sub(1)?;
         let selected = &self.blocks[block];
-        (selected.kind != BlockKind::Other && span.end <= selected.bytes.end)
-            .then_some(LocalEdit { block, delta })
+        let inside = span.end < selected.bytes.end
+            || (span.end == selected.bytes.end && selected.bytes.end == document_end);
+        (selected.kind != BlockKind::Other && inside).then_some(LocalEdit { block, delta })
     }
 
     pub fn update_block(&mut self, text: &Rope, edit: LocalEdit) -> bool {
@@ -142,11 +192,14 @@ impl MarkdownIndex {
             .collect()
     }
 
-    pub fn anchors(&self) -> Vec<PreviewAnchor> {
+    pub fn anchors(&self, text: &Rope) -> Vec<PreviewAnchor> {
         self.headings
             .iter()
             .map(|heading| PreviewAnchor {
                 id: heading.id.clone(),
+                line: text.byte_to_line(heading.byte) + 1,
+                level: heading.level,
+                title: heading.text.clone(),
                 chunk: self
                     .chunks
                     .partition_point(|chunk| chunk.end <= heading.byte),
@@ -156,6 +209,78 @@ impl MarkdownIndex {
 
     pub fn render(&self, text: &Rope, chunk: usize) -> Option<String> {
         let bytes = self.chunks.get(chunk)?.clone();
+        Some(self.render_range(text, bytes))
+    }
+
+    pub fn instant_layout(&self, text: &Rope) -> InstantLayout {
+        let mut starts = vec![1];
+        for chunk in self.chunks.iter().skip(1) {
+            let line = text.byte_to_line(chunk.start) + 1;
+            if starts.last() != Some(&line) {
+                starts.push(line);
+            }
+        }
+        let pages = starts
+            .iter()
+            .enumerate()
+            .map(|(index, &first_line)| {
+                let end_line = starts.get(index + 1).copied();
+                InstantPage {
+                    first_line,
+                    end_line,
+                    last_line: end_line.map_or(text.len_lines(), |line| line - 1),
+                }
+            })
+            .collect();
+        let references = self
+            .references
+            .iter()
+            .map(|(label, reference)| InstantReference {
+                label: label.to_string(),
+                href: reference.destination.clone(),
+                title: reference.title.clone(),
+            })
+            .collect();
+        InstantLayout { pages, references }
+    }
+
+    pub fn instant_pieces(&self, text: &Rope, range: Range<usize>) -> Vec<InstantPiece> {
+        let mut pieces = Vec::new();
+        let mut position = range.start;
+        let first = self
+            .blocks
+            .partition_point(|block| block.bytes.end <= range.start);
+        for block in self.blocks[first..]
+            .iter()
+            .take_while(|block| block.bytes.start < range.end)
+        {
+            let start = block.bytes.start.max(range.start);
+            let end = block.bytes.end.min(range.end);
+            if position < start {
+                pieces.push(trivia(text, position..start));
+            }
+            let kind = if (start..end) == block.bytes {
+                block.instant
+            } else {
+                InstantKind::Readonly
+            };
+            let html = (kind == InstantKind::Readonly || block.nested_tables > 0)
+                .then(|| self.render_range(text, start..end));
+            pieces.push(InstantPiece {
+                kind,
+                raw: normalized(text, start..end),
+                html,
+                nested_tables: block.nested_tables,
+            });
+            position = end;
+        }
+        if position < range.end {
+            pieces.push(trivia(text, position..range.end));
+        }
+        pieces
+    }
+
+    fn render_range(&self, text: &Rope, bytes: Range<usize>) -> String {
         let source = text.byte_slice(bytes.clone()).to_string();
         let mut headings = self.headings[self
             .headings
@@ -208,7 +333,29 @@ impl MarkdownIndex {
             });
         let mut result = String::new();
         html::push_html(&mut result, events);
-        Some(result)
+        result
+    }
+}
+
+fn normalized(text: &Rope, range: Range<usize>) -> String {
+    text.byte_slice(range)
+        .to_string()
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
+
+fn trivia(text: &Rope, range: Range<usize>) -> InstantPiece {
+    let raw = normalized(text, range);
+    let kind = if raw.trim().is_empty() {
+        InstantKind::Space
+    } else {
+        InstantKind::Hidden
+    };
+    InstantPiece {
+        kind,
+        raw,
+        html: None,
+        nested_tables: 0,
     }
 }
 
@@ -242,7 +389,8 @@ fn slice_parser<'a>(
 
 fn scan<'a>(events: impl Iterator<Item = (Event<'a>, Range<usize>)>) -> (Vec<Block>, Vec<Heading>) {
     let mut depth = 0;
-    let mut blocks = Vec::new();
+    let mut in_table = false;
+    let mut blocks = Vec::<Block>::new();
     let mut headings = Vec::new();
     let mut heading = None::<Heading>;
     for (event, bytes) in events {
@@ -262,11 +410,35 @@ fn scan<'a>(events: impl Iterator<Item = (Event<'a>, Range<usize>)>) -> (Vec<Blo
                     _ => BlockKind::Other,
                 };
                 if depth == 0 {
-                    blocks.push(Block { bytes, kind });
+                    let instant = match tag {
+                        Tag::Paragraph
+                        | Tag::Heading { .. }
+                        | Tag::BlockQuote(_)
+                        | Tag::List(_)
+                        | Tag::CodeBlock(_) => InstantKind::Editable,
+                        Tag::MetadataBlock(_) => InstantKind::Hidden,
+                        _ => InstantKind::Readonly,
+                    };
+                    blocks.push(Block {
+                        bytes,
+                        kind,
+                        instant,
+                        nested_tables: 0,
+                    });
+                } else if let Some(block) = blocks.last_mut() {
+                    if matches!(tag, Tag::Table(_)) {
+                        block.nested_tables += 1;
+                    } else if !in_table && matches!(tag, Tag::HtmlBlock | Tag::Strikethrough) {
+                        block.instant = InstantKind::Readonly;
+                    }
                 }
+                in_table |= matches!(tag, Tag::Table(_));
                 depth += 1;
             }
             Event::End(tag) => {
+                if tag == TagEnd::Table {
+                    in_table = false;
+                }
                 if matches!(tag, TagEnd::Heading(_))
                     && let Some(heading) = heading.take()
                 {
@@ -280,9 +452,20 @@ fn scan<'a>(events: impl Iterator<Item = (Event<'a>, Range<usize>)>) -> (Vec<Blo
             Event::SoftBreak | Event::HardBreak if heading.is_some() => {
                 heading.as_mut().unwrap().text.push(' ');
             }
+            Event::Html(_) | Event::InlineHtml(_) | Event::TaskListMarker(_)
+                if depth > 0 && !in_table =>
+            {
+                if let Some(block) = blocks.last_mut()
+                    && block.instant == InstantKind::Editable
+                {
+                    block.instant = InstantKind::Readonly;
+                }
+            }
             _ if depth == 0 => blocks.push(Block {
                 bytes,
                 kind: BlockKind::Other,
+                instant: InstantKind::Readonly,
+                nested_tables: 0,
             }),
             _ => (),
         }

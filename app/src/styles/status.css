@@ -58,6 +58,18 @@
   font: inherit;
 }
 .instant-link-editor form > div { display: flex; justify-content: flex-end; gap: 6px; }
+.app-update-dialog form > div { flex-wrap: wrap; }
+#app-update-notes {
+  max-height: min(35vh, 220px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+#app-update-progress {
+  width: 100%;
+  margin-block: 2px 12px;
+  accent-color: var(--primary);
+}
 .save-state { flex: none; margin-inline-start: auto; color: var(--muted-foreground); font-size: 12px; }
 .save-state[data-level="important"] { color: #b91c1c; }
 .save-state[data-level="warning"] { color: #92400e; }

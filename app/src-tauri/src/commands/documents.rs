@@ -69,6 +69,30 @@ struct OpenDocuments {
     tabs: Option<Vec<PathBuf>>,
 }
 
+impl OpenDocuments {
+    fn sessions(&self) -> impl Iterator<Item = &ActiveDocument> {
+        self.active.iter().chain(self.inactive.values())
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl DocumentsState {
+    pub(super) fn install_when_documents_are_safe(
+        &self,
+        install: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _disk = self.disk_io.lock().map_err(|_| "磁盘操作暂不可用。")?;
+        let documents = self.documents.lock().map_err(|_| "文档会话暂不可用。")?;
+        if documents.sessions().any(ActiveDocument::has_conflict) {
+            return Err("仍有文档存在外部修改冲突。请先处理冲突，再安装更新。".into());
+        }
+        if documents.sessions().any(ActiveDocument::dirty) {
+            return Err("仍有文档包含未保存的修改。请先保存文档，再安装更新。".into());
+        }
+        install()
+    }
+}
+
 enum TabClose {
     NeedsConfirmation,
     Closed { active_changed: bool },
@@ -358,13 +382,10 @@ pub fn confirm_unsaved_close(window: &Window, event: &tauri::WindowEvent) {
         return;
     };
     let state = window.state::<DocumentsState>();
-    let unsaved = state.documents.lock().is_ok_and(|documents| {
-        documents
-            .active
-            .iter()
-            .chain(documents.inactive.values())
-            .any(ActiveDocument::dirty)
-    });
+    let unsaved = state
+        .documents
+        .lock()
+        .is_ok_and(|documents| documents.sessions().any(ActiveDocument::dirty));
     if !unsaved {
         return;
     }

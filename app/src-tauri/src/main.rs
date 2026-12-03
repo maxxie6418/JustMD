@@ -29,6 +29,12 @@ fn main() {
         commands::save_document,
         commands::save_conflict_copy,
         commands::open_preview_link,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        commands::check_app_update,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        commands::download_app_update,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        commands::install_app_update,
     ];
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -46,7 +52,14 @@ fn main() {
         });
     #[cfg(windows)]
     let builder = builder.manage(commands::OfflineHtmlState::default());
-    builder
-        .run(tauri::generate_context!())
-        .expect("failed to run JustMD");
+    let context = tauri::generate_context!();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let builder = if commands::updates_configured(context.config()) {
+        builder
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .manage(commands::AppUpdates::default())
+    } else {
+        builder
+    };
+    builder.run(context).expect("failed to run JustMD");
 }

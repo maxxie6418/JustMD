@@ -1,12 +1,13 @@
 {
   "name": "justmd",
-  "version": "0.4.101",
+  "version": "0.6.34",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build --no-bundle",
     "package:windows": "tauri build --target x86_64-pc-windows-msvc --bundles nsis && node scripts/collect-windows-installer.mjs",
+    "package:windows:release": "tauri build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked && node scripts/collect-windows-installer.mjs --updater",
     "dev:frontend": "vite",
     "build:frontend": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit"

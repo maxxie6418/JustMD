@@ -19,6 +19,7 @@ import { Workbench } from "./features/workbench";
 import { bindReadingFonts } from "./features/reading-fonts";
 import { DocumentTabs } from "./features/document-tabs";
 import { OfflineHtml } from "./features/offline-html";
+import { bindAppUpdates } from "./features/app-updates";
 import { WorkspaceTree, chooseWorkspace, openWorkspaceFile } from "./features/workspace";
 
 type EditMode = "instant" | "source";
@@ -603,6 +604,17 @@ async function requestSave(manual: boolean): Promise<void> {
   }
 }
 
+async function installAppUpdate(): Promise<void> {
+  if (busy || instant?.isComposing() || !await flushEdits()) {
+    throw new Error("请先完成当前编辑，再安装更新。");
+  }
+  if (saveFlight) await saveFlight;
+  if (current && isDirty(current) && !current.status.conflict && failedVersion !== current.version) {
+    await requestSave(false);
+  }
+  await invoke("install_app_update");
+}
+
 async function refreshDiskState(): Promise<void> {
   const doc = current;
   if (!doc) return;
@@ -840,8 +852,9 @@ dialog.element.addEventListener("click", (event) => {
 });
 
 const coreStatus = element("core-status");
-void getDocumentCoreStatus().then(() => {
+void getDocumentCoreStatus().then(({ version, app_updates }) => {
   coreStatus.textContent = "打开文档开始阅读。";
+  if (app_updates) bindAppUpdates(version, () => workbench.closeMenus(), installAppUpdate);
 }).catch((error: unknown) => {
   coreStatus.textContent = "无法连接文档内核。";
   reportError(error);

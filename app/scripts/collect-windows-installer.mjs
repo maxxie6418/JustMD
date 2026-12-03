@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, rename, rm } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,16 +15,34 @@ const metadata = execFileSync("cargo", ["metadata", "--offline", "--no-deps", "-
 const { target_directory: targetDir } = JSON.parse(metadata);
 
 const fileName = `${productName}_${version}_x64-setup.exe`;
-const source = join(targetDir, "x86_64-pc-windows-msvc", "release", "bundle", "nsis", fileName);
-const destination = join(releaseDir, fileName);
-const temporaryFile = join(releaseDir, `.${fileName}.${randomUUID()}.tmp`);
+const bundleDir = join(targetDir, "x86_64-pc-windows-msvc", "release", "bundle", "nsis");
+const includeUpdater = process.argv.includes("--updater");
 
 await mkdir(releaseDir, { recursive: true });
-try {
-  await copyFile(source, temporaryFile);
-  await rename(temporaryFile, destination);
-} finally {
-  await rm(temporaryFile, { force: true });
+await collectArtifact(fileName, (destination) => copyFile(join(bundleDir, fileName), destination));
+
+if (includeUpdater) {
+  const signatureName = `${fileName}.sig`;
+  const signature = (await readFile(join(bundleDir, signatureName), "utf8")).trim();
+  if (!signature) throw new Error("安装包签名为空。");
+  const { plugins: { updater } } = JSON.parse(await readFile(join(appDir, "src-tauri", "tauri.release.conf.json"), "utf8"));
+  const url = new URL(`../../download/v${version}/${encodeURIComponent(fileName)}`, updater.endpoints[0]);
+  const manifest = {
+    version,
+    platforms: { "windows-x86_64": { signature, url: url.href } },
+  };
+  await collectArtifact(signatureName, (destination) => copyFile(join(bundleDir, signatureName), destination));
+  await collectArtifact("latest.json", (destination) => writeFile(destination, `${JSON.stringify(manifest, null, 2)}\n`));
 }
 
-console.log(`安装包已归集至 ${destination}`);
+async function collectArtifact(name, write) {
+  const destination = join(releaseDir, name);
+  const temporaryFile = join(releaseDir, `.${name}.${randomUUID()}.tmp`);
+  try {
+    await write(temporaryFile);
+    await rename(temporaryFile, destination);
+  } finally {
+    await rm(temporaryFile, { force: true });
+  }
+  console.log(`已归集 ${destination}`);
+}

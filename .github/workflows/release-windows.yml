@@ -1,0 +1,50 @@
+name: Windows release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: justmd-windows-release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install build dependencies
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup target add x86_64-pc-windows-msvc
+          npm ci --no-audit --no-fund
+      - name: Check and test
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo fmt --all --check
+          cargo test --locked -p justmd-core
+          npm run typecheck
+      - name: Build signed Windows x64 installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.JUSTMD_UPDATER_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.JUSTMD_UPDATER_KEY_PASSWORD }}
+        run: npm run package:windows:release
+      - name: Publish update and installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/publish-windows-release.ps1 -Repository $env:GITHUB_REPOSITORY -Commit $env:GITHUB_SHA

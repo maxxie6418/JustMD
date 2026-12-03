@@ -75,6 +75,7 @@
               </select>
             </label>
           </fieldset>
+          <button id="check-app-update" type="button" aria-haspopup="dialog" hidden>检查更新</button>
         </div>
       </details>
       <span id="file-name" class="file-name" data-tauri-drag-region hidden></span>
@@ -218,6 +219,19 @@
       <form method="dialog"><div>
         <button type="submit" value="cancel" autofocus>继续编辑</button>
         <button type="submit" value="discard">丢弃并关闭</button>
+      </div></form>
+    </dialog>
+    <dialog id="app-update" class="instant-link-editor app-update-dialog" aria-labelledby="app-update-title">
+      <h2 id="app-update-title">JustMD 更新</h2>
+      <p id="app-update-version"></p>
+      <p id="app-update-status" role="status"></p>
+      <p id="app-update-notes" hidden></p>
+      <progress id="app-update-progress" aria-label="安装包下载进度" hidden></progress>
+      <form method="dialog"><div>
+        <button id="app-update-recheck" type="button">重新检查</button>
+        <button id="app-update-download" class="notice-primary" type="button" hidden>下载更新</button>
+        <button id="app-update-install" class="notice-primary" type="button" hidden>安装并重启</button>
+        <button id="app-update-close" type="submit" autofocus>关闭</button>
       </div></form>
     </dialog>
     <script type="module" src="/src/main.ts"></script>

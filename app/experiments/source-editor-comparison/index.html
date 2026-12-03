@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Markdown 编辑对比 · JustMD</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="instant-editing.css">
+  <script defer src="vendor/codemirror.js"></script>
+  <script defer src="vendor/lexical.js"></script>
+  <script defer src="comparison-samples.js"></script>
+  <script defer src="comparison-table.js"></script>
+  <script defer src="comparison-metrics.js"></script>
+  <script defer src="vendor/prosemirror.js"></script>
+  <script defer src="instant-editing.js"></script>
+  <script defer src="instant-lexical.js"></script>
+  <script defer src="comparison.js"></script>
+</head>
+<body>
+  <main class="layout">
+    <header class="page-header">
+      <div>
+        <div class="brand">JustMD</div>
+        <h1>Markdown 编辑对比</h1>
+      </div>
+      <p>四种实现共用样本，结果在下方汇总。</p>
+    </header>
+
+    <section class="controls" aria-label="对比设置">
+      <div class="control-group">
+        <span id="source-label" class="control-label">源码</span>
+        <div class="segments" role="group" aria-labelledby="source-label">
+          <button type="button" data-engine="textarea" data-view="source" aria-pressed="true">原型 textarea</button>
+          <button type="button" data-engine="codemirror" data-view="source" aria-pressed="false">CodeMirror 6</button>
+        </div>
+      </div>
+      <div class="control-group">
+        <span id="instant-label" class="control-label">即时</span>
+        <div class="segments" role="group" aria-labelledby="instant-label">
+          <button type="button" data-engine="textarea" data-view="instant" aria-pressed="false">ProseMirror</button>
+          <button type="button" data-engine="codemirror" data-view="instant" aria-pressed="false">Lexical</button>
+        </div>
+      </div>
+      <div class="control-group">
+        <span id="sample-label" class="control-label">样本</span>
+        <div class="segments" role="group" aria-labelledby="sample-label">
+          <button type="button" data-sample="normal" aria-pressed="true">普通文档</button>
+          <button type="button" data-sample="medium" aria-pressed="false">5 MB</button>
+          <button type="button" data-sample="long" aria-pressed="false">10 MB 长文档</button>
+        </div>
+      </div>
+      <div class="control-group">
+        <span id="width-label" class="control-label">正文宽度</span>
+        <div class="segments width-segments" role="group" aria-labelledby="width-label">
+          <button type="button" data-width="480" aria-label="窄，480 像素" aria-pressed="false">窄</button>
+          <button type="button" data-width="760" aria-label="标准，760 像素" aria-pressed="true">标准</button>
+          <button type="button" data-width="1040" aria-label="宽，1040 像素" aria-pressed="false">宽</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="workbench" aria-label="编辑工作区">
+      <header class="bench-header">
+        <div class="bench-context">
+          <strong id="active-engine">原型 textarea</strong>
+          <span id="sample-size"></span>
+          <span id="block-count" hidden></span>
+        </div>
+        <div class="bench-actions">
+          <button type="button" id="to-top">文首</button>
+          <button type="button" id="to-bottom">文末</button>
+          <button type="button" id="open-table">编辑表格</button>
+          <button type="button" id="reset-sample">恢复当前样本</button>
+        </div>
+      </header>
+      <div id="inline-toolbar" role="group" aria-label="即时编辑工具" hidden>
+        <button type="button" id="inline-table">定位表格</button>
+        <button type="button" data-format="heading">二级标题</button>
+        <button type="button" data-format="bold">加粗</button>
+        <button type="button" data-format="list">项目列表</button>
+        <button type="button" data-format="row">下方插入行</button>
+        <button type="button" data-format="column">右侧插入列</button>
+        <span id="mode-note">两种即时编辑采用相同的视口分块和行内表格。</span>
+      </div>
+      <div id="canvas" class="canvas" aria-busy="true">
+        <div class="paper">
+          <div id="editor-host" class="editor-host"></div>
+        </div>
+      </div>
+      <p id="load-status" class="load-status" role="status">正在载入样本…</p>
+    </section>
+    <section class="metrics" aria-labelledby="metrics-heading">
+      <header class="metrics-header">
+        <h2 id="metrics-heading">测试结果总表</h2>
+        <p id="results-status"></p>
+        <div class="results-actions">
+          <button type="button" id="clear-results" class="ghost-button">清空测试数据</button>
+          <button type="button" id="export-results" class="ghost-button">导出 CSV</button>
+        </div>
+      </header>
+      <div class="metrics-scroll">
+        <table id="metrics">
+          <thead>
+            <tr class="metric-groups">
+              <th scope="col" rowspan="2">实现</th>
+              <th scope="colgroup" colspan="4" class="sample-boundary">普通文档</th>
+              <th scope="colgroup" colspan="4" class="sample-boundary">5 MB</th>
+              <th scope="colgroup" colspan="4" class="sample-boundary">10 MB</th>
+            </tr>
+            <tr>
+              <th class="sample-boundary" scope="col">载入</th><th scope="col">输入</th><th scope="col">滚动 P95</th><th scope="col">表格</th>
+              <th class="sample-boundary" scope="col">载入</th><th scope="col">输入</th><th scope="col">滚动 P95</th><th scope="col">表格</th>
+              <th class="sample-boundary" scope="col">载入</th><th scope="col">输入</th><th scope="col">滚动 P95</th><th scope="col">表格</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="metric-help">总表显示最近一次，悬停查看测量范围。CSV 包含逐次读数。输入和表格计时到下一次绘制机会。</p>
+    </section>
+  </main>
+  <dialog id="table-dialog" class="table-dialog" aria-labelledby="table-title">
+    <header class="dialog-header">
+      <div>
+        <h2 id="table-title">交互表格</h2>
+        <p>拖动手柄调序，拖表头右缘调宽。两种编辑器共用这套表格，改动写回当前源码。</p>
+      </div>
+      <button type="button" id="close-table" class="ghost-button">取消</button>
+    </header>
+    <div class="table-tools">
+      <button type="button" class="ghost-button" data-table-add="row">＋ 添加行</button>
+      <button type="button" class="ghost-button" data-table-add="column">＋ 添加列</button>
+    </div>
+    <p id="table-status" role="status" hidden></p>
+    <div id="comparison-table" class="comparison-table"></div>
+    <footer class="dialog-footer">
+      <button type="button" id="apply-table" class="primary-button">应用并返回源码</button>
+    </footer>
+  </dialog>
+</body>
+</html>

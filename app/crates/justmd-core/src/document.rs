@@ -1,0 +1,275 @@
+use std::{ops::Range, path::PathBuf};
+
+use ropey::Rope;
+
+pub use crate::markdown::{Block, BlockKind, Heading, PreviewAnchor, PreviewChunk};
+use crate::{
+    markdown::MarkdownIndex,
+    storage::{DocumentFormat, LoadedMarkdown},
+};
+
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct TextPoint {
+    pub line: usize,
+    pub column: usize,
+}
+
+#[derive(serde::Deserialize)]
+pub struct TextEdit {
+    pub from: TextPoint,
+    pub to: TextPoint,
+    pub insert: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewLayout {
+    pub chunks: Vec<PreviewChunk>,
+    pub anchors: Vec<PreviewAnchor>,
+    pub first_html: String,
+}
+
+pub struct DocumentSession {
+    pub path: PathBuf,
+    pub format: DocumentFormat,
+    version: u64,
+    text: Rope,
+    markdown: MarkdownIndex,
+}
+
+impl DocumentSession {
+    pub fn new(path: PathBuf, file: LoadedMarkdown) -> Self {
+        Self {
+            path,
+            format: file.format,
+            version: 0,
+            text: Rope::from_str(&file.text),
+            markdown: MarkdownIndex::parse(&file.text),
+        }
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn text(&self) -> String {
+        self.text.to_string()
+    }
+
+    pub fn line_byte_offset(&self, line: usize) -> Option<usize> {
+        let index = line.checked_sub(1)?;
+        (index < self.text.len_lines()).then(|| self.text.line_to_byte(index))
+    }
+
+    pub fn blocks(&self) -> &[Block] {
+        &self.markdown.blocks
+    }
+
+    pub fn headings(&self) -> &[Heading] {
+        &self.markdown.headings
+    }
+
+    pub fn preview_layout(&self) -> PreviewLayout {
+        PreviewLayout {
+            chunks: self.markdown.preview_chunks(&self.text),
+            anchors: self.markdown.anchors(),
+            first_html: self.render_chunk(0).unwrap_or_default(),
+        }
+    }
+
+    pub fn render_chunk(&self, chunk: usize) -> Option<String> {
+        self.markdown.render(&self.text, chunk)
+    }
+
+    pub fn apply_edits(&mut self, version: u64, edits: Vec<TextEdit>) -> Result<u64, String> {
+        if self.version != version {
+            return Err("文档版本已更新，无法提交当前修改。".into());
+        }
+
+        let mut prepared = Vec::with_capacity(edits.len());
+        let mut previous_end = 0;
+        for edit in edits {
+            if edit.insert.contains('\r') {
+                return Err("编辑补丁须使用 LF 分行。".into());
+            }
+            let start = self.point_to_char(edit.from).ok_or("修改起点无效。")?;
+            let end = self.point_to_char(edit.to).ok_or("修改终点无效。")?;
+            if start > end || start < previous_end {
+                return Err("修改范围重叠或顺序无效。".into());
+            }
+            previous_end = end;
+            if start != end || !edit.insert.is_empty() {
+                let insert = edit
+                    .insert
+                    .replace('\n', self.format.inserted_line_ending());
+                prepared.push(PreparedEdit {
+                    chars: start..end,
+                    insert,
+                    single_line: edit.from.line == edit.to.line,
+                });
+            }
+        }
+        let (Some(first), Some(last)) = (prepared.first(), prepared.last()) else {
+            return Ok(version);
+        };
+
+        let span =
+            self.text.char_to_byte(first.chars.start)..self.text.char_to_byte(last.chars.end);
+        let can_update_locally = prepared
+            .iter()
+            .all(|edit| edit.single_line && !edit.insert.contains(['\r', '\n']));
+        let local_edit = if can_update_locally {
+            let delta = prepared
+                .iter()
+                .map(|edit| {
+                    let removed = self.text.char_to_byte(edit.chars.end)
+                        - self.text.char_to_byte(edit.chars.start);
+                    edit.insert.len() as isize - removed as isize
+                })
+                .sum();
+            self.markdown.local_edit(span, delta)
+        } else {
+            None
+        };
+
+        let mut adjusted_boundary = false;
+        for mut edit in prepared.into_iter().rev() {
+            let start = edit.chars.start;
+            let left_cr = start
+                .checked_sub(1)
+                .and_then(|index| self.text.get_char(index))
+                == Some('\r');
+            let right_lf = self.text.get_char(edit.chars.end) == Some('\n');
+            // At a splice, an existing standalone CR and a new adjacent LF were two logical lines.
+            if edit.insert.is_empty() && left_cr && right_lf {
+                edit.insert.push('\r');
+                adjusted_boundary = true;
+            } else {
+                if left_cr && edit.insert.starts_with('\n') {
+                    edit.insert.insert(0, '\r');
+                    adjusted_boundary = true;
+                }
+                if right_lf && edit.insert.ends_with('\r') {
+                    edit.insert.push('\r');
+                    adjusted_boundary = true;
+                }
+            }
+            self.text.remove(edit.chars);
+            self.text.insert(start, &edit.insert);
+        }
+        if adjusted_boundary
+            || !local_edit.is_some_and(|edit| self.markdown.update_block(&self.text, edit))
+        {
+            self.markdown = MarkdownIndex::parse(&self.text.to_string());
+        }
+        self.version += 1;
+        Ok(self.version)
+    }
+
+    fn point_to_char(&self, point: TextPoint) -> Option<usize> {
+        let index = point.line.checked_sub(1)?;
+        let line = self.text.get_line(index)?;
+        let length = line.len_chars();
+        let content_length = match line.get_char(length.saturating_sub(1)) {
+            Some('\n') if length > 1 && line.get_char(length - 2) == Some('\r') => length - 2,
+            Some('\r' | '\n') => length - 1,
+            _ => length,
+        };
+        let content = line.slice(..content_length);
+        let ch = content.try_utf16_cu_to_char(point.column).ok()?;
+        (content.char_to_utf16_cu(ch) == point.column).then(|| self.text.line_to_char(index) + ch)
+    }
+}
+
+struct PreparedEdit {
+    chars: Range<usize>,
+    insert: String,
+    single_line: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::decode_markdown;
+
+    fn open(text: &str) -> DocumentSession {
+        DocumentSession::new(
+            "sample.markdown".into(),
+            decode_markdown(text.as_bytes().to_vec()).unwrap(),
+        )
+    }
+
+    fn edit(line: usize, from: usize, to: usize, insert: &str) -> TextEdit {
+        TextEdit {
+            from: TextPoint { line, column: from },
+            to: TextPoint { line, column: to },
+            insert: insert.into(),
+        }
+    }
+
+    #[test]
+    fn utf16_patches_preserve_crlf_and_update_indexes() {
+        let mut document = open("\u{feff}# 甲😀乙\r\n\r\n段落。\r\n\r\n## 后续\r\n");
+        let suffix = document.headings()[1].byte;
+        assert_eq!(document.line_byte_offset(3), Some("# 甲😀乙\r\n\r\n".len()));
+        assert_eq!(document.blocks()[0].kind, BlockKind::Heading);
+        assert!(
+            document
+                .apply_edits(0, vec![edit(1, 4, 5, "无效")])
+                .is_err()
+        );
+        assert!(
+            document
+                .apply_edits(0, vec![edit(1, 3, 5, "ok"), edit(20, 0, 0, "无效")])
+                .is_err()
+        );
+        assert_eq!(document.version(), 0);
+        assert_eq!(
+            document.apply_edits(0, vec![edit(1, 3, 5, "ok")]).unwrap(),
+            1
+        );
+        assert_eq!(document.headings()[0].text, "甲ok乙");
+        assert_eq!(document.headings()[1].byte, suffix - 2);
+        assert!(
+            document
+                .apply_edits(0, vec![edit(3, 0, 0, "旧补丁")])
+                .is_err()
+        );
+        document
+            .apply_edits(1, vec![edit(3, 2, 2, "\n下一行")])
+            .unwrap();
+        assert_eq!(
+            document.text(),
+            "# 甲ok乙\r\n\r\n段落\r\n下一行。\r\n\r\n## 后续\r\n"
+        );
+        assert!(document.format.bom);
+        assert!(document.render_chunk(0).unwrap().contains("甲ok乙"));
+    }
+
+    #[test]
+    fn mixed_separators_remain_distinct_at_an_edit_boundary() {
+        let mut document = open("一\n二\r删除\n三");
+        document.apply_edits(0, vec![edit(3, 0, 2, "")]).unwrap();
+        assert_eq!(document.text(), "一\n二\r\r\n三");
+        assert_eq!(document.line_byte_offset(4), Some("一\n二\r\r\n".len()));
+    }
+
+    #[test]
+    fn preview_keeps_link_references_and_escapes_raw_html() {
+        let text = format!(
+            "# 标题\n\n[外链][REF]\n\n<script>alert(1)</script>\n\n[无效](javascript:alert)\n\n{}\n\n[ref]: https://example.org/path\n",
+            "长段落\n\n".repeat(1_500)
+        );
+        let document = open(&text);
+        let preview = document.preview_layout();
+        assert!(preview.chunks.len() > 1);
+        assert!(
+            preview
+                .first_html
+                .contains("href=\"https://example.org/path\"")
+        );
+        assert!(preview.first_html.contains("id=\"标题\""));
+        assert!(preview.first_html.contains("&lt;script&gt;"));
+        assert!(!preview.first_html.contains("href=\"javascript:"));
+    }
+}

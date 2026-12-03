@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64" role="img" aria-label="JustMD — 大写 J 字标">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#24252B"/>
+  <path d="M14.5 21.5h6.1v12.8a6.8 6.8 0 0 1-12.2 4.1" fill="none" stroke="#FFF"
+        stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="25.5" cy="40.1" r="2" fill="#FFF"/>
+  <g fill="none" stroke="#FFF" stroke-width="3.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M32 41V29.7m0 3a3 3 0 0 1 6 0V41m0-8.3a3 3 0 0 1 6 0V41 M57.5 21.5V41"/>
+    <ellipse cx="52.8" cy="35.4" rx="4.7" ry="5.6"/>
+  </g>
+</svg>

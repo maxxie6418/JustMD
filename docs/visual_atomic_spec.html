@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JustMD — 视觉原子规范清单（Design Tokens & Atomic Specs）</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+    .ghost-bar {
+      display: block;
+      height: 2px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--muted-foreground, #71717a) 28%, transparent);
+    }
+    .ghost-bar.is-near-2 { width: 13px; background: color-mix(in srgb, var(--foreground, #18181b) 38%, transparent); }
+    .ghost-bar.is-near-1 { width: 16px; background: color-mix(in srgb, var(--foreground, #18181b) 56%, transparent); }
+    .ghost-bar.is-hover  { width: 22px; height: 3px; background: var(--foreground, #18181b); }
+    .ghost-bar.is-active { width: 20px; height: 2.5px; background: var(--primary, #2563eb); }
+    .paper-preview-sheet {
+      background: var(--paper-sheet, var(--content, #ffffff));
+      border: 1px solid var(--border, #e2e4e9);
+      border-radius: 6px;
+      box-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.04),
+        0 8px 24px -6px rgba(0, 0, 0, 0.07),
+        0 2px 0 0 color-mix(in srgb, var(--border, #e4e4e7) 85%, transparent);
+    }
+  </style>
+</head>
+<body class="bg-[var(--background,#ffffff)] text-[var(--foreground,#18181b)] antialiased">
+  <div id="spec-root" class="min-h-screen bg-[var(--background,#f8fafc)] text-[var(--foreground,#18181b)] transition-colors duration-150">
+
+    <!-- Sticky Header -->
+    <header class="sticky top-0 z-30 border-b border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] px-6 py-3">
+      <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <span class="w-2.5 h-2.5 rounded-full bg-[var(--primary,#2563eb)]"></span>
+          <div>
+            <h1 class="text-sm font-semibold tracking-tight">JustMD — 视觉原子规范清单（Atomic Design Spec）</h1>
+            <p class="text-xs text-[var(--muted-foreground,#71717a)]">定义颜色语义 Token、字号排版、圆角阴影、毛玻璃层级、无边框标签、纸张厚度与磁吸刻度原子规则</p>
+          </div>
+        </div>
+        <div class="inline-flex rounded-lg p-0.5 bg-[var(--secondary,#f1f3f5)] border border-[var(--border,#e4e4e7)] text-xs">
+          <button data-theme="auto" class="spec-theme-btn px-3 py-1 rounded-md font-medium">极简白</button>
+          <button data-theme="paper" class="spec-theme-btn px-3 py-1 rounded-md font-medium">暖纸护眼</button>
+          <button data-theme="dark" class="spec-theme-btn px-3 py-1 rounded-md font-medium">夜间深色</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="max-w-6xl mx-auto px-6 py-8 space-y-10 text-xs">
+
+      <!-- 1. Color Semantics & Theme Tokens -->
+      <section class="space-y-4">
+        <div class="flex items-baseline justify-between border-b border-[var(--border,#e4e4e7)] pb-2">
+          <h2 class="text-base font-semibold">01 · 基础颜色语义令牌（Semantic Color Tokens）</h2>
+          <span class="font-mono text-[var(--muted-foreground,#71717a)]">禁止硬编码色值，统一走 CSS 变量 + color-mix()</span>
+        </div>
+        <div id="token-grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3"></div>
+      </section>
+
+      <!-- 2. Tag Palette (Borderless Eye-friendly Pills) -->
+      <section class="space-y-4">
+        <div class="flex items-baseline justify-between border-b border-[var(--border,#e4e4e7)] pb-2">
+          <h2 class="text-base font-semibold">02 · 表格属性无边框柔色标签（Borderless Tag Tokens）</h2>
+          <span class="font-mono text-[var(--muted-foreground,#71717a)]">rounded-[5px] · 0px 边框 · 暗色降饱和防刺眼</span>
+        </div>
+        <div class="rounded-xl border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] p-5 space-y-4">
+          <div id="tag-preview-row" class="flex flex-wrap items-center gap-3"></div>
+          <div class="grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs font-mono text-[var(--muted-foreground,#71717a)]" id="tag-token-codes"></div>
+        </div>
+      </section>
+
+      <!-- 3. Typography & Custom Style Variables -->
+      <section class="space-y-4">
+        <div class="flex items-baseline justify-between border-b border-[var(--border,#e4e4e7)] pb-2">
+          <h2 class="text-base font-semibold">03 · 排版尺度与自定义修饰原子（Typography & Doc Style Atoms）</h2>
+          <span class="font-mono text-[var(--muted-foreground,#71717a)]">最小可交互文本 ≥ 12px · 标题/正文/下划线支持透明变量调节</span>
+        </div>
+        <div class="rounded-xl border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] p-5 overflow-x-auto">
+          <table class="w-full border-collapse text-left">
+            <thead>
+              <tr class="border-b border-[var(--border,#e4e4e7)] text-[var(--muted-foreground,#71717a)]">
+                <th class="py-2 pr-4 font-medium">层级 / 元素</th>
+                <th class="py-2 pr-4 font-medium">默认字号 / 字重</th>
+                <th class="py-2 pr-4 font-medium">可选修饰原子（样式编辑器覆盖）</th>
+                <th class="py-2 font-medium">实时效果样本</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[var(--border,#eceef1)]">
+              <tr>
+                <td class="py-3 pr-4 font-mono">H1 主标题</td>
+                <td class="py-3 pr-4 font-mono">28px / 700</td>
+                <td class="py-3 pr-4 font-mono text-[var(--muted-foreground,#71717a)]">--doc-h1-size · -bar-w · -ul-w · -alpha</td>
+                <td class="py-3 font-bold text-xl">极简阅读主标题示例</td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-4 font-mono">H2 二级节标题</td>
+                <td class="py-3 pr-4 font-mono">20px / 600</td>
+                <td class="py-3 pr-4 font-mono text-[var(--muted-foreground,#71717a)]">左侧色条(1–8px) · 半透明底线</td>
+                <td class="py-3 font-semibold text-base pl-3 border-l-4 border-[var(--primary,#2563eb)]">启用左侧竖线装饰示例</td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-4 font-mono">H3 三级小标题</td>
+                <td class="py-3 pr-4 font-mono">16px / 600</td>
+                <td class="py-3 pr-4 font-mono text-[var(--muted-foreground,#71717a)]">颜色/透明度/底线独立开关</td>
+                <td class="py-3 font-semibold text-sm opacity-80">80% 透明度低噪小标题</td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-4 font-mono">Body 正文 / 列表</td>
+                <td class="py-3 pr-4 font-mono">14px / 1.72 LH</td>
+                <td class="py-3 pr-4 font-mono text-[var(--muted-foreground,#71717a)]">--doc-body-size (13–18px) · -alpha (60–100%)</td>
+                <td class="py-3 text-sm leading-relaxed">行高 1.72 兼顾扫描速度与舒适度</td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-4 font-mono">Link / Underline</td>
+                <td class="py-3 pr-4 font-mono">1.5px 下划线 · 3px 偏移</td>
+                <td class="py-3 pr-4 font-mono text-[var(--muted-foreground,#71717a)]">--doc-link-ul-alpha (0–100%) · --doc-ul-alpha</td>
+                <td class="py-3 text-sm"><span class="underline underline-offset-4 decoration-[var(--primary,#2563eb)]">半透明下划线样式示例</span></td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-4 font-mono">UI Micro Labels</td>
+                <td class="py-3 pr-4 font-mono">12px (text-xs)</td>
+                <td class="py-3 pr-4 font-mono text-[var(--muted-foreground,#71717a)]">全局强制 ≥ 12px（状态 / 菜单 / 表格 / 提示）</td>
+                <td class="py-3 text-xs text-[var(--muted-foreground,#71717a)]">12px 标准界面微标签</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 4. Spatial Geometry, Glass, Paper Sheet & Whisper Ghost Rail -->
+      <section class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <!-- Radii & Elevation & Paper Mode -->
+        <div class="space-y-3">
+          <h2 class="text-base font-semibold border-b border-[var(--border,#e4e4e7)] pb-2">04 · 空间层级、连续纸张边框与磨砂规范</h2>
+          <div class="rounded-xl border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] p-5 space-y-4">
+            <div class="grid grid-cols-2 gap-3">
+              <div class="rounded-lg border border-[var(--border,#e4e4e7)] p-3 bg-[var(--background,#ffffff)] space-y-1">
+                <div class="font-medium">顶部标题栏 & 侧栏</div>
+                <div class="font-mono text-[var(--muted-foreground,#71717a)]">高 40px · 侧栏 180–460px 可拖拽</div>
+                <div class="text-[var(--muted-foreground,#71717a)]">侧栏开关推送顶栏、底胶囊与画布安全区</div>
+              </div>
+              <div class="rounded-lg border border-[var(--border,#e4e4e7)] p-3 bg-[var(--background,#ffffff)] space-y-1">
+                <div class="font-medium">安全留白约束</div>
+                <div class="font-mono text-[var(--muted-foreground,#71717a)]">左: sidebar+16px · 右: 恒定 56px</div>
+                <div class="text-[var(--muted-foreground,#71717a)]">右侧大纲展开/固定采用浮层叠加，绝不推挤正文</div>
+              </div>
+            </div>
+
+            <div class="p-4 rounded-xl bg-[var(--paper-desk,#f3f4f6)] border border-[var(--border,#e4e4e7)]">
+              <div class="paper-preview-sheet p-4 space-y-1.5">
+                <div class="font-medium">连续纸张模式（Paper Sheet Mode）</div>
+                <div class="text-[var(--muted-foreground,#71717a)]">保留当前主题色系，仅用 `--paper-desk` 桌面衬底 + 1px 细边框 + 底缘叠层阴影打造无分页长卷纸张质感。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Whisper Ghost Rail + Focus + Table Handles -->
+        <div class="space-y-3">
+          <h2 class="text-base font-semibold border-b border-[var(--border,#e4e4e7)] pb-2">05 · 零感磁吸大纲、静默状态与悬停句柄</h2>
+          <div class="rounded-xl border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] p-5 space-y-4">
+            <div class="flex items-center justify-between p-3 rounded-lg bg-[var(--content,#ffffff)] border border-[var(--border,#eceef1)]">
+              <div class="space-y-1">
+                <div class="font-medium">零感磁吸轨（Whisper Ghost Rail）</div>
+                <div class="text-[var(--muted-foreground,#71717a)]">无边框裸刻痕 · 邻近磁吸放大 · 单显浮层 tight 间距 (right: 34px) · 点击全展移开自动退回</div>
+              </div>
+              <div class="flex flex-col items-end gap-1.5 pl-4 shrink-0">
+                <span class="ghost-bar w-3"></span>
+                <span class="ghost-bar is-near-2"></span>
+                <span class="ghost-bar is-near-1"></span>
+                <span class="ghost-bar is-hover"></span>
+                <span class="ghost-bar is-active"></span>
+                <span class="ghost-bar w-2"></span>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
+              <div class="p-3 rounded-lg border border-[var(--border,#e4e4e7)] space-y-1.5">
+                <div class="font-medium">保存状态与底部提示</div>
+                <div class="flex items-center gap-1.5 text-[var(--muted-foreground,#71717a)]">
+                  <span>右上角</span><span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-[#16a34a]"></span>已保存
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="inline-flex h-[26px] items-center px-2.5 rounded-full border border-[var(--border,#e4e4e7)] shadow-sm font-mono">1,420 字</span>
+                  <span class="inline-flex h-[26px] items-center gap-1.5 px-2.5 rounded-full border border-[var(--border,#e4e4e7)] shadow-sm"><span role="img" aria-label="普通" title="重要程度：普通" class="w-1.5 h-1.5 rounded-full bg-[#8190a3]"></span>已复制</span>
+                </div>
+              </div>
+              <div class="p-3 rounded-lg border border-[var(--border,#e4e4e7)] space-y-1.5">
+                <div class="font-medium">零占位表格交互控件</div>
+                <div class="flex items-center gap-2 text-[var(--muted-foreground,#71717a)]">
+                  <span>悬停显现行/列拖拽句柄</span>
+                  <span>·</span>
+                  <span>右/下边缘悬停增列/行</span>
+                </div>
+                <div class="text-[var(--muted-foreground,#71717a)]">空闲 `opacity: 0` 零占位 · 表格外框与预览态一致</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. Component State Matrix -->
+      <section class="space-y-4">
+        <div class="flex items-baseline justify-between border-b border-[var(--border,#e4e4e7)] pb-2">
+          <h2 class="text-base font-semibold">06 · 关键组件交互态规范矩阵</h2>
+          <span class="font-mono text-[var(--muted-foreground,#71717a)]">覆盖常态 / 悬停 / 编辑 / 专注模式</span>
+        </div>
+        <div class="rounded-xl border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] overflow-x-auto">
+          <table class="w-full border-collapse text-left">
+            <thead>
+              <tr class="border-b border-[var(--border,#e4e4e7)] bg-[var(--sidebar,#f8f9fa)] text-[var(--muted-foreground,#71717a)]">
+                <th class="px-4 py-2.5 font-medium">组件</th>
+                <th class="px-4 py-2.5 font-medium">静态/阅读态</th>
+                <th class="px-4 py-2.5 font-medium">交互/展开态</th>
+                <th class="px-4 py-2.5 font-medium">专注模式约束</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[var(--border,#eceef1)]">
+              <tr>
+                <td class="px-4 py-2.5 font-medium">顶部标题栏 (`40px`)</td>
+                <td class="px-4 py-2.5 text-[var(--muted-foreground,#71717a)]">左轻菜单 + 右「保存态｜预览编辑｜专注｜窗控」</td>
+                <td class="px-4 py-2.5">「设置」以左上方正下方浮层弹出（非居中遮罩）</td>
+                <td class="px-4 py-2.5">隐藏，鼠标贴顶悬停时以 `position: absolute` 滑下，不推挤正文</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-2.5 font-medium">编辑工具栏 Dock</td>
+                <td class="px-4 py-2.5 text-[var(--muted-foreground,#71717a)]">预览态自动隐藏</td>
+                <td class="px-4 py-2.5">可切换「顶部吸顶（被文档树右推）」或「底部浮动胶囊」</td>
+                <td class="px-4 py-2.5">专注胶囊中开启后仅允许固定在底部，隐藏切换顶部按钮</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-2.5 font-medium">右侧大纲轨</td>
+                <td class="px-4 py-2.5 text-[var(--muted-foreground,#71717a)]">零框裸磁吸刻痕，按住上下拖动平滑跳转</td>
+                <td class="px-4 py-2.5">悬停紧邻单显（无框）；轻点展开全部、移开退回；固定则常驻（均不推挤正文）</td>
+                <td class="px-4 py-2.5">默认隐藏，可在右上角专注胶囊下拉按需开启</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-2.5 font-medium">提示信息</td>
+                <td class="px-4 py-2.5 text-[var(--muted-foreground,#71717a)]">位于字数胶囊右侧，间距 8px，共用 26px 高度、圆角、底色、边框和阴影。毛玻璃随全局视觉效果设置，默认关闭。首字前显示 6px 色点，灰蓝为普通，琥珀为需留意，红色为重要。</td>
+                <td class="px-4 py-2.5">源文件更新提示在底部，仅提示向上叠放，超出可用高度时滚动。每条仅提示默认展示 4 秒，可单独关闭，悬停或聚焦时暂停，也可在设置中开启持续保留。长说明和截断标题从标题上沿向上展开，键盘聚焦和触屏点按也可查看。</td>
+                <td class="px-4 py-2.5">待处理的源文件更新提示随专注模式的「状态胶囊」开关显示。</td>
+              </tr>
+              <tr id="default-modal-size" class="scroll-mt-20">
+                <td class="px-4 py-2.5 font-medium">主题样式编辑器</td>
+                <td class="px-4 py-2.5 text-[var(--muted-foreground,#71717a)]">通过「设置 → 自定义样式」呼出</td>
+                <td class="px-4 py-2.5">居中三栏布局。此窗口定义默认弹窗尺寸：宽 94vw、高 84vh，上限 72rem × 780px，窄屏保留两侧边距。</td>
+                <td class="px-4 py-2.5">采用草稿隔离机制：点击「保存并应用」后才同步主文档</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-2.5 font-medium">外部变更冲突提示</td>
+                <td class="px-4 py-2.5 text-[var(--muted-foreground,#71717a)]">源文件更新用琥珀点，同时有未保存编辑时升为红点。提示条与详情窗口使用同一级别，色点可悬停查看等级文字，也提供读屏标签。</td>
+                <td class="px-4 py-2.5">「更新」使用浅底主色文字，「忽略」「查看详情」使用次要文字，悬停时显示底色，键盘聚焦时显示轮廓。「查看详情」打开默认尺寸的对比窗口，宽屏并排、窄屏上下排列。外部版本再次更新时，在窗口标题下方显示「刷新对比」提示。</td>
+                <td class="px-4 py-2.5">保留相同防误覆盖保护，仅在用户主动点选操作时变更视图或写盘</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 7. Unified Whisper Motion Specification -->
+      <section class="space-y-4">
+        <div class="flex items-baseline justify-between border-b border-[var(--border,#e4e4e7)] pb-2">
+          <h2 class="text-base font-semibold">07 · 统一微动效原子规范（Whisper Motion Language）</h2>
+          <span class="font-mono text-[var(--muted-foreground,#71717a)]">全站统一 `cubic-bezier(0.22, 1, 0.36, 1)` · 无弹跳过冲 · 支持减弱动效</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="rounded-xl border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] p-4 space-y-1.5">
+            <div class="font-medium">统一缓动曲线（Easing）</div>
+            <div class="font-mono text-[var(--primary,#2563eb)]">cubic-bezier(0.22, 1, 0.36, 1)</div>
+            <div class="text-[var(--muted-foreground,#71717a)] leading-relaxed">柔和减速入位（Decelerate），禁用弹性回弹（Spring/Bounce），保持平静克制的纸张质感。</div>
+          </div>
+          <div class="rounded-xl border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] p-4 space-y-1.5">
+            <div class="font-medium">时长与位移克制上限</div>
+            <div class="font-mono text-[var(--foreground,#18181b)]">120ms 微交互 · 150–180ms 浮层/滑出</div>
+            <div class="text-[var(--muted-foreground,#71717a)] leading-relaxed">位移 ≤ `4px–6px`，缩放 ≥ `0.985`，点击轻按 `scale(0.985)`；绝不喧宾夺主。</div>
+          </div>
+          <div class="rounded-xl border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] p-4 space-y-1.5">
+            <div class="font-medium">覆盖范围 & 性能降级</div>
+            <div class="font-mono text-[var(--foreground,#18181b)]">prefers-reduced-motion: reduce</div>
+            <div class="text-[var(--muted-foreground,#71717a)] leading-relaxed">覆盖下拉浮层、Dock 显隐、大纲滑动、切文微渐显、表格悬停句柄与三栏模态窗；系统减弱动画时自动 0ms 降级。</div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    const THEMES = {
+      auto: {
+        '--background': '#f8fafc',
+        '--content': '#ffffff',
+        '--paper-desk': '#f1f3f6',
+        '--paper-sheet': '#ffffff',
+        '--card': '#ffffff',
+        '--sidebar': '#f4f5f7',
+        '--border': '#e4e4e7',
+        '--foreground': '#18181b',
+        '--muted-foreground': '#71717a',
+        '--primary': '#2563eb',
+        '--secondary': '#f1f5f9',
+        '--tag-0-bg': '#e8f0fe', '--tag-0-fg': '#1e40af',
+        '--tag-1-bg': '#e6f4ea', '--tag-1-fg': '#166534',
+        '--tag-2-bg': '#fef3c7', '--tag-2-fg': '#92400e',
+        '--tag-3-bg': '#f3e8ff', '--tag-3-fg': '#6b21a8',
+        '--tag-4-bg': '#ffe4e6', '--tag-4-fg': '#9f1239'
+      },
+      paper: {
+        '--background': '#f5f0e6',
+        '--content': '#faf7f0',
+        '--paper-desk': '#efe8d7',
+        '--paper-sheet': '#faf7f0',
+        '--card': '#faf7f0',
+        '--sidebar': '#f3ede1',
+        '--border': '#e5dec9',
+        '--foreground': '#2c2720',
+        '--muted-foreground': '#7a7062',
+        '--primary': '#b45309',
+        '--secondary': '#efe8d8',
+        '--tag-0-bg': '#e8f0fe', '--tag-0-fg': '#1e40af',
+        '--tag-1-bg': '#e6f4ea', '--tag-1-fg': '#166534',
+        '--tag-2-bg': '#fef3c7', '--tag-2-fg': '#92400e',
+        '--tag-3-bg': '#f3e8ff', '--tag-3-fg': '#6b21a8',
+        '--tag-4-bg': '#ffe4e6', '--tag-4-fg': '#9f1239'
+      },
+      dark: {
+        '--background': '#111215',
+        '--content': '#141517',
+        '--paper-desk': '#0e0f12',
+        '--paper-sheet': '#18191d',
+        '--card': '#1c1d21',
+        '--sidebar': '#18191c',
+        '--border': '#2a2c32',
+        '--foreground': '#e4e4e7',
+        '--muted-foreground': '#9ca3af',
+        '--primary': '#3b82f6',
+        '--secondary': '#23252b',
+        '--tag-0-bg': '#222b3a', '--tag-0-fg': '#93b4e8',
+        '--tag-1-bg': '#1b2d26', '--tag-1-fg': '#7ecba9',
+        '--tag-2-bg': '#2e261a', '--tag-2-fg': '#d9b578',
+        '--tag-3-bg': '#282136', '--tag-3-fg': '#b8a5e3',
+        '--tag-4-bg': '#321f27', '--tag-4-fg': '#e096a9'
+      }
+    };
+
+    const TOKEN_META = [
+      ['--background', '窗口底层背景'],
+      ['--content', '正文画布底色'],
+      ['--sidebar', '左侧文档树 / 顶栏'],
+      ['--card', '浮层与下拉卡片'],
+      ['--border', '细线分割与边框'],
+      ['--foreground', '主要文字前景色'],
+      ['--muted-foreground', '次要说明 / 图标色'],
+      ['--primary', '主强调 / 激活指示'],
+      ['--paper-desk', '纸张模式外部衬底'],
+      ['--paper-sheet', '纸张模式页面底色'],
+      ['--secondary', '行内代码 / 开关底槽']
+    ];
+
+    const root = document.getElementById('spec-root');
+    const tokenGrid = document.getElementById('token-grid');
+    const tagPreviewRow = document.getElementById('tag-preview-row');
+    const tagTokenCodes = document.getElementById('tag-token-codes');
+
+    function renderSpecTheme(key) {
+      const t = THEMES[key];
+      Object.entries(t).forEach(([k, v]) => root.style.setProperty(k, v));
+
+      document.querySelectorAll('.spec-theme-btn').forEach(btn => {
+        const active = btn.dataset.theme === key;
+        btn.className = `spec-theme-btn px-3 py-1 rounded-md font-medium transition-all ${
+          active ? 'bg-[var(--card,#ffffff)] text-[var(--foreground,#18181b)] shadow-xs' : 'text-[var(--muted-foreground,#71717a)]'
+        }`;
+      });
+
+      tokenGrid.innerHTML = TOKEN_META.map(([token, desc]) => `
+        <div class="rounded-xl border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] p-3 flex items-center gap-3">
+          <div class="w-9 h-9 rounded-lg border border-[var(--border,#e4e4e7)] shrink-0" style="background:${t[token]};"></div>
+          <div class="min-w-0">
+            <div class="font-mono font-medium truncate">${token}</div>
+            <div class="text-[var(--muted-foreground,#71717a)] truncate">${desc}</div>
+            <div class="font-mono text-[var(--muted-foreground,#71717a)]">${t[token]}</div>
+          </div>
+        </div>
+      `).join('');
+
+      const sampleTags = ['进行中', '已完成', '架构', 'Tauri', '阻塞确认'];
+      tagPreviewRow.innerHTML = sampleTags.map((label, i) => `
+        <span class="inline-flex items-center px-2.5 py-0.5 rounded-[5px] text-xs font-medium" style="background:${t[`--tag-${i}-bg`]};color:${t[`--tag-${i}-fg`]};">${label}</span>
+      `).join('');
+
+      tagTokenCodes.innerHTML = sampleTags.map((_, i) => `
+        <div class="p-2 rounded-lg border border-[var(--border,#eceef1)]">
+          <div>--tag-${i}-bg: ${t[`--tag-${i}-bg`]}</div>
+          <div>--tag-${i}-fg: ${t[`--tag-${i}-fg`]}</div>
+        </div>
+      `).join('');
+    }
+
+    document.querySelectorAll('.spec-theme-btn').forEach(btn => {
+      btn.onclick = () => renderSpecTheme(btn.dataset.theme);
+    });
+    renderSpecTheme('auto');
+  </script>
+</body>
+</html>

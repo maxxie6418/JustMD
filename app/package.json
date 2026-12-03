@@ -1,0 +1,27 @@
+{
+  "name": "justmd",
+  "version": "0.1.62",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build --no-bundle",
+    "package:windows": "tauri build --target x86_64-pc-windows-msvc --bundles nsis && node scripts/collect-windows-installer.mjs",
+    "dev:frontend": "vite",
+    "build:frontend": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-markdown": "6.5.3",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
+    "@tauri-apps/api": "2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  }
+}

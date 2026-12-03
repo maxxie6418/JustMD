@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JustMD</title>
+    <link rel="icon" type="image/png" href="./src-tauri/icons/icon.png?no-inline" />
+    <link rel="stylesheet" href="/src/styles/reader.css" />
+  </head>
+  <body>
+    <header class="reader-bar">
+      <button id="open-file" type="button" aria-keyshortcuts="Control+O Meta+O">打开文件</button>
+      <span id="file-name" class="file-name" hidden></span>
+      <div id="view-modes" class="view-modes" role="group" aria-label="文档模式" hidden>
+        <button id="preview-mode" type="button" aria-pressed="true">预览</button>
+        <button id="source-mode" type="button" aria-pressed="false">源码</button>
+      </div>
+    </header>
+    <div id="file-notice" class="file-notice" hidden>
+      <span id="file-error" role="alert"></span>
+      <button id="dismiss-error" type="button">关闭</button>
+    </div>
+    <main id="reading-canvas" tabindex="0" aria-label="阅读画布">
+      <div id="welcome" class="welcome">
+        <img class="welcome-logo" src="./src-tauri/icons/icon.png?no-inline" width="56" height="56" alt="" />
+        <h1>JustMD</h1>
+        <p id="core-status" role="status">正在连接文档内核…</p>
+      </div>
+      <article id="preview" class="document-column markdown-preview" aria-label="Markdown 预览" hidden></article>
+      <div id="source" class="document-column" hidden></div>
+    </main>
+    <footer id="document-status" class="document-status" hidden></footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

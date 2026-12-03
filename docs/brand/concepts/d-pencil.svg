@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64" role="img" aria-label="JustMD — 铅笔书写">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#F5C669"/>
+  <g transform="rotate(45 32 31)" fill="#292319">
+    <path d="M25 18h14v24l-6 8a1.25 1.25 0 0 1-2 0l-6-8Z"/>
+    <path d="M25 14.5V12a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2.5Z"/>
+  </g>
+  <path d="M33 47h14" fill="none" stroke="#292319" stroke-width="5" stroke-linecap="round"/>
+</svg>

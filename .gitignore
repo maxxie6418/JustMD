@@ -1,0 +1,6 @@
+/app/dist/
+/app/node_modules/
+/app/src-tauri/gen/
+/app/target/
+/release/*.exe
+/release/*.zip

@@ -1,0 +1,185 @@
+#inline-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+  padding: 6px clamp(10px, 2vw, 20px);
+  background: #fdfefc;
+}
+
+.workbench:has(#inline-toolbar:not([hidden])) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+#inline-toolbar button {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: #294739;
+  background: #fff;
+  min-height: 30px;
+  padding: 3px 9px;
+  font-size: 13px;
+}
+
+#inline-toolbar button:disabled {
+  color: #7f8f86;
+  cursor: default;
+}
+
+#inline-toolbar button:not(:disabled):hover {
+  background: #e5efe7;
+}
+
+#block-count,
+#mode-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#editor-host.is-instant {
+  padding: clamp(14px, 3vw, 28px);
+  font: 15px / 1.72 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+.is-instant .ProseMirror {
+  position: relative;
+  outline: none;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  tab-size: 4;
+}
+
+.is-instant .instant-chunk {
+  display: flow-root;
+}
+
+.is-instant .instant-slot {
+  overflow-anchor: auto;
+}
+
+.is-instant .instant-slot:empty {
+  overflow-anchor: none;
+}
+
+.is-instant p,
+.is-instant ul,
+.is-instant ol,
+.is-instant blockquote,
+.is-instant pre,
+.is-instant .tableWrapper {
+  margin: 0 0 12px;
+}
+
+.is-instant h1,
+.is-instant h2,
+.is-instant h3,
+.is-instant h4,
+.is-instant h5,
+.is-instant h6 {
+  margin: 0 0 12px;
+  padding-top: 10px;
+  line-height: 1.28;
+  color: #24392d;
+}
+
+.is-instant h1 {
+  font-size: clamp(24px, 4vw, 30px);
+}
+
+.is-instant h2 {
+  font-size: 20px;
+}
+
+.is-instant h3 {
+  font-size: 17px;
+}
+
+.is-instant :is(ul, ol) {
+  padding-inline-start: 24px;
+}
+
+.is-instant li > p {
+  margin: 0;
+}
+
+.is-instant blockquote {
+  border-inline-start: 3px solid #9bbba7;
+  padding: 2px 12px;
+  color: #466557;
+}
+
+.is-instant blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.is-instant pre {
+  overflow-x: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #f5f8f5;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+
+.is-instant .tableWrapper {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.is-instant table {
+  width: 100%;
+  margin: 0;
+  table-layout: fixed;
+  border-collapse: collapse;
+  background: #fff;
+  font-size: 13px;
+}
+
+.is-instant table :is(td, th) {
+  position: relative;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  vertical-align: top;
+  text-align: start;
+}
+
+.is-instant table th {
+  font-weight: 650;
+  background: #eef4ee;
+}
+
+.is-instant table p {
+  margin: 0;
+}
+
+.is-instant .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #5b92752b;
+  pointer-events: none;
+}
+
+.is-instant .column-resize-handle {
+  position: absolute;
+  inset: 0 -2px 0 auto;
+  z-index: 1;
+  width: 4px;
+  background-color: #6a99c5;
+  pointer-events: none;
+}
+
+.is-instant .resize-cursor {
+  cursor: col-resize;
+}
+
+.is-instant .ProseMirror-hideselection *::selection {
+  background: transparent;
+}
+
+.is-instant .ProseMirror-hideselection {
+  caret-color: transparent;
+}

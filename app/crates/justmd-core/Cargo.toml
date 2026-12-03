@@ -1,0 +1,11 @@
+[package]
+name = "justmd-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+ropey = { version = "1.6", default-features = false, features = ["cr_lines", "simd"] }
+serde = { version = "1", features = ["derive"] }
+unicase = "2"

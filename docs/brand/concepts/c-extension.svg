@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64" role="img" aria-label="JustMD — .md 扩展名">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#24252B"/>
+  <circle cx="9.5" cy="40" r="2.4" fill="#FFF"/>
+  <g fill="none" stroke="#FFF" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 41V28m0 4a4 4 0 0 1 8 0v9m0-9a4 4 0 0 1 8 0v9 M53 22v19"/>
+    <ellipse cx="47" cy="34.5" rx="6" ry="6.5"/>
+  </g>
+</svg>

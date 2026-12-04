@@ -87,9 +87,9 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
 .welcome {
   display: grid;
   justify-items: center;
-  align-content: start;
+  align-content: safe center;
   min-height: 100%;
-  padding: clamp(42px, 15vh, 108px) 24px 32px;
+  padding: 24px;
   font-size: 14px;
 }
 
@@ -99,25 +99,31 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
   gap: 11px;
 }
 
-.welcome h1 { margin: 0; font-size: 2rem; font-weight: 650; letter-spacing: -0.045em; }
-.welcome-actions, .welcome-recents { width: min(100%, 420px); }
+.welcome h1 { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -0.04em; }
+.welcome-actions, .welcome-recents { width: min(100%, 400px); }
 .welcome-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  margin-block-start: 29px;
+  margin-block-start: 24px;
 }
 .welcome-actions button {
-  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
   border-color: var(--border);
-  border-radius: 8px;
-  font: inherit;
-  font-weight: 600;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 550;
 }
 .welcome-actions .welcome-primary { background: var(--notice-primary-bg); color: var(--primary); }
 .welcome-actions .welcome-primary:hover { background: var(--notice-primary-hover); }
-.welcome-recents { margin-block-start: 30px; }
-.welcome-recents h2 { margin: 0 0 8px; font: inherit; font-weight: 600; }
+.welcome-drop-hint { margin: 10px 0 0; color: var(--muted-foreground); font-size: 12px; text-align: center; }
+#reading-canvas[data-file-hover] .welcome-drop-hint { color: var(--primary); }
+.welcome-recents { margin-block-start: 20px; }
+.welcome-recents h2 { margin: 0 0 7px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
 .welcome-recents ul { list-style: none; margin: 0; padding: 0; border-block-start: 1px solid var(--border); }
 .welcome-recents li { border-block-end: 1px solid var(--border); }
 .welcome-recents button {
@@ -125,11 +131,19 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
   grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
   align-items: center;
   width: 100%;
-  min-height: 40px;
+  min-height: 34px;
   padding-inline: 8px;
   text-align: start;
   gap: 12px;
-  font: inherit;
+  font-size: 13px;
+}
+@media (max-height: 430px) {
+  .welcome { padding: 16px 24px; }
+  .welcome-brand { gap: 5px; }
+  .welcome-logo { width: 42px; height: 42px; }
+  .welcome h1 { font-size: 24px; }
+  .welcome-actions, .welcome-recents { margin-block-start: 14px; }
+  .welcome-drop-hint { margin-block-start: 7px; }
 }
 .recent-document-name, .recent-document-folder { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .recent-document-folder { color: var(--muted-foreground); font-size: 13px; text-align: end; }
@@ -174,7 +188,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
 .markdown-preview h2 { margin: 24px 0 10px; font-size: 22px; }
 .markdown-preview h3 { margin: 20px 0 8px; font-size: 17px; }
 .markdown-preview p, .markdown-preview pre, .markdown-preview ul, .markdown-preview ol { margin: 0 0 16px; }
-.markdown-preview blockquote { border-inline-start: 3px solid var(--border); margin: 0 0 16px; padding-inline-start: 15px; color: var(--muted-foreground); }
+.markdown-preview blockquote { border-inline-start: 3px solid color-mix(in srgb, var(--primary) 85%, transparent); margin: 0 0 20px; padding-inline-start: 15px; color: var(--muted-foreground); }
 .markdown-preview a[href]:not([href=""]) { color: var(--primary); text-underline-offset: 3px; }
 .markdown-preview img { max-width: 100%; }
 .markdown-preview hr { border: 0; border-top: 1px solid var(--border); margin-block: 24px; }

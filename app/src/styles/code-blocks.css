@@ -1,0 +1,15 @@
+.code-block { min-width: 0; margin: 0 0 20px; border: 1px solid var(--border); border-radius: 8px; background: var(--accent); overflow: clip; }
+.code-block-bar { display: flex; align-items: center; gap: 5px; padding: 3px 7px 3px 12px; color: var(--muted-foreground); font: 11px var(--mono-font); border-bottom: 1px solid var(--border); }
+.code-block-bar span { margin-inline-end: auto; }
+.code-block-bar button { padding: 2px 5px; color: var(--muted-foreground); }
+.code-block-bar button:is(:hover, :focus-visible) { color: var(--primary); background: var(--card); }
+.markdown-preview .code-block pre { margin: 0; border: 0; border-radius: 0; }
+.mermaid-diagram {
+  display: grid;
+  place-items: center;
+  min-height: 55px;
+  padding: 18px;
+  background: var(--background);
+}
+.mermaid-diagram svg { display: block; width: auto; height: auto; max-width: 100%; }
+.mermaid-diagram svg[aria-roledescription="flowchart-v2"] .node > rect.basic.label-container { rx: 6px; ry: 6px; }

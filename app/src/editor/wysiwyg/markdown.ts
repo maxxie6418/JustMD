@@ -30,7 +30,10 @@ export const schema = new Schema({
       toDOM: () => ["div", { contenteditable: "false" }],
     },
   }),
-  marks: commonmark.spec.marks.update("link", {
+  marks: commonmark.spec.marks.addToEnd("strike", {
+    parseDOM: [{ tag: "s" }, { tag: "del" }],
+    toDOM: () => ["s", 0],
+  }).update("link", {
     ...commonmark.marks.link.spec,
     parseDOM: [{ tag: "a[href]", getAttrs(node) {
       const href = safeHref(node.getAttribute("href") ?? "");
@@ -42,13 +45,14 @@ export const schema = new Schema({
   }),
 });
 
-const tokenizer = MarkdownIt("commonmark", { html: false }).enable("table");
+const tokenizer = MarkdownIt("commonmark", { html: false }).enable(["table", "strikethrough"]);
 tokenizer.core.ruler.before("inline", "task_items", parseTasks);
 tokenizer.core.ruler.after("text_join", "protected_tables", protectTables);
 
 const parser = new MarkdownParser(schema, tokenizer, {
   ...defaultMarkdownParser.tokens,
   list_item: { block: "list_item", getAttrs: (token) => token.meta },
+  s: { mark: "strike" },
   protected_table: { node: "protected_block", getAttrs: (token) => token.meta },
 });
 
@@ -64,7 +68,7 @@ const serializer = new MarkdownSerializer({
     state.text(lines.map((line) => line.startsWith(prefix) ? line.slice(prefix.length) : line).join("\n"), false);
     state.closeBlock(node);
   },
-}, defaultMarkdownSerializer.marks);
+}, { ...defaultMarkdownSerializer.marks, strike: { open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true } });
 
 function parseTasks(state: StateCore): void {
   const taskLines = (state.env as { taskLines?: number[] }).taskLines;

@@ -4,10 +4,11 @@ use std::{
     sync::Mutex,
 };
 
-use tauri::{Manager, Window, async_runtime};
+use tauri::{Window, async_runtime};
 use tauri_plugin_dialog::DialogExt;
 
 use super::documents::{DocumentSelection, open_path, supports_readable_path};
+use super::window_sessions::window_session;
 
 #[derive(Default)]
 pub struct WorkspaceState(Mutex<Workspace>);
@@ -33,7 +34,8 @@ pub struct WorkspaceListing {
 #[tauri::command]
 pub async fn open_workspace(window: Window) -> Result<Option<WorkspaceListing>, String> {
     async_runtime::spawn_blocking(move || {
-        let state = window.state::<WorkspaceState>();
+        let session = window_session(&window)?;
+        let state = &session.workspace;
         let mut workspace = state.0.try_lock().map_err(|_| "正在打开文件夹。")?;
         let selected = window
             .dialog()
@@ -90,7 +92,8 @@ pub async fn open_workspace_document(
     index: usize,
 ) -> Result<DocumentSelection, String> {
     async_runtime::spawn_blocking(move || {
-        let state = window.state::<WorkspaceState>();
+        let session = window_session(&window)?;
+        let state = &session.workspace;
         let workspace = state.0.lock().map_err(|_| "工作区暂不可用。")?;
         let relative = workspace
             .paths
@@ -131,10 +134,11 @@ fn scan(root: &Path) -> Result<(Vec<PathBuf>, usize), String> {
                 Ok(children) => directories.push(children),
                 Err(_) => skipped += 1,
             }
-        } else if kind.is_file() && supports_readable_path(&path) {
-            if let Ok(relative) = path.strip_prefix(root) {
-                paths.push(relative.to_owned());
-            }
+        } else if kind.is_file()
+            && supports_readable_path(&path)
+            && let Ok(relative) = path.strip_prefix(root)
+        {
+            paths.push(relative.to_owned());
         }
     }
     Ok((paths, skipped))

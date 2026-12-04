@@ -59,6 +59,10 @@ export class SourceEditor {
     ]) });
   }
 
+  isComposing(): boolean {
+    return this.view.composing;
+  }
+
   visibleLine(viewportTop: number): number {
     const height = Math.max(0, viewportTop - this.view.documentTop);
     return this.view.state.doc.lineAt(this.view.lineBlockAtHeight(height).from).number;

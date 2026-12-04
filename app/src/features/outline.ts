@@ -113,7 +113,7 @@ export class OutlineRail {
       button.className = "outline-row";
       button.dataset.anchor = String(index);
       button.setAttribute("aria-label", anchor.title);
-      button.style.setProperty("--tick-width", (anchor.level === 1 ? 16 : anchor.level === 2 ? 12 : 8) + "px");
+      button.style.setProperty("--tick-width", (anchor.level === 1 ? 12 : anchor.level === 2 ? 8 : 5) + "px");
       const title = document.createElement("span");
       title.className = "outline-label";
       title.textContent = anchor.title;
@@ -151,15 +151,17 @@ export class OutlineRail {
     const index = Number(row?.dataset.anchor);
     if (!row || !this.anchors[index]) { this.clearHover(); return; }
     for (const item of this.list.querySelectorAll<HTMLElement>("[data-anchor]")) {
-      item.toggleAttribute("data-near", Math.abs(Number(item.dataset.anchor) - index) <= 1);
+      const distance = Math.abs(Number(item.dataset.anchor) - index);
+      if (distance === 1 || distance === 2) item.dataset.near = String(distance);
+      else item.removeAttribute("data-near");
     }
     this.tooltip.textContent = this.anchors[index].title;
     this.tooltip.style.top = row.getBoundingClientRect().top - this.root.getBoundingClientRect().top + 3 + "px";
-    this.tooltip.hidden = false;
+    this.tooltip.toggleAttribute("data-visible", true);
   }
 
   private clearHover(): void {
-    this.tooltip.hidden = true;
+    this.tooltip.removeAttribute("data-visible");
     for (const row of this.list.querySelectorAll("[data-near]")) row.removeAttribute("data-near");
   }
 

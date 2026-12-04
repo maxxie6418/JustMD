@@ -1,11 +1,13 @@
 import type { PreviewLayout } from "../../bridge/documents";
-import { estimateHeight, ViewportSections } from "../viewport/sections";
+import { estimateHeight, ViewportSections, type ReadingAnchor, type ReadingBlock } from "../viewport/sections";
+import { decoratePreviewCode } from "../code-blocks";
 
 export class PreviewView {
   private layout: PreviewLayout | undefined;
   private viewport: ViewportSections | undefined;
 
-  constructor(private readonly root: HTMLElement, private readonly canvas: HTMLElement) {}
+  constructor(private readonly root: HTMLElement, private readonly canvas: HTMLElement,
+    private readonly notify: (title: string, detail?: string) => void) {}
 
   render(layout: PreviewLayout, loadChunk: (index: number) => Promise<string>): void {
     this.suspend();
@@ -27,7 +29,16 @@ export class PreviewView {
         const html = index === 0 ? layout.firstHtml : await loadChunk(index);
         return (element) => {
           element.innerHTML = html;
-          return { destroy() {} };
+          const destroy = decoratePreviewCode(element, this.notify);
+          for (const node of [...element.childNodes]) {
+            if (node.nodeType !== Node.COMMENT_NODE) continue;
+            const match = /^justmd-line:(\d+)$/.exec(node.nodeValue ?? "");
+            let target = node.nextSibling;
+            while (target?.nodeType === Node.TEXT_NODE && !target.textContent?.trim()) target = target.nextSibling;
+            if (match && target instanceof HTMLElement) target.dataset.mdLine = match[1];
+            node.parentNode?.removeChild(node);
+          }
+          return { destroy };
         };
       });
   }
@@ -42,6 +53,17 @@ export class PreviewView {
   atEnd(): boolean { return this.viewport?.endVisible() ?? false; }
   remeasureText(): void { this.viewport?.remeasureText(); }
 
+  readingAnchor(): ReadingAnchor | undefined {
+    const viewport = this.viewport;
+    return viewport?.readingAnchor(this.readingBlocks(viewport.visibleIndex()));
+  }
+
+  private readingBlocks(index: number): ReadingBlock[] {
+    return [...this.viewport!.element(index).querySelectorAll<HTMLElement>(":scope > [data-md-line]")].map((element) => ({
+      element, line: Number(element.dataset.mdLine),
+    }));
+  }
+
   visibleLine(): number {
     if (!this.layout || !this.viewport) return 1;
     const index = this.viewport.visibleIndex();
@@ -52,9 +74,9 @@ export class PreviewView {
     return firstLine + Math.round(fraction * (lastLine - firstLine));
   }
 
-  async showLine(line: number, atEnd: boolean): Promise<void> {
+  async showLine(line: number, atEnd: boolean, anchor?: ReadingAnchor): Promise<void> {
     const layout = this.layout;
-    if (!layout || !this.viewport || (line === 1 && !atEnd)) {
+    if (!layout || !this.viewport || (line === 1 && !atEnd && !anchor)) {
       this.canvas.scrollTop = 0;
       return;
     }
@@ -63,6 +85,7 @@ export class PreviewView {
     const { firstLine, lastLine } = layout.chunks[index];
     const fraction = Math.max(0, Math.min(1, (line - firstLine) / Math.max(lastLine - firstLine, 1)));
     await this.viewport.scrollTo(index, fraction, atEnd);
+    if (anchor && !atEnd) this.viewport.restoreAnchor(this.readingBlocks(index), anchor);
   }
 
   async showAnchor(id: string): Promise<boolean> {

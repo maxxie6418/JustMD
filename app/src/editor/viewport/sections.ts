@@ -3,6 +3,13 @@ export interface MountedSection {
   pinned?(): boolean;
 }
 
+export interface ReadingAnchor {
+  line: number;
+  offset: number;
+}
+
+export type ReadingBlock = { element: HTMLElement; line: number };
+
 type Attach = (element: HTMLElement) => MountedSection;
 
 interface Slot {
@@ -73,11 +80,24 @@ export class ViewportSections {
   }
 
   endVisible(): boolean {
-    const last = this.slots.at(-1);
-    if (!last?.mounted || this.canvas.scrollTop <= 0) return false;
-    const viewport = this.canvas.getBoundingClientRect();
-    const { bottom } = last.element.getBoundingClientRect();
-    return bottom > viewport.top && bottom <= viewport.bottom + 1;
+    return !!this.slots.at(-1)?.mounted && this.atBottom();
+  }
+
+  readingAnchor(blocks: ReadingBlock[]): ReadingAnchor | undefined {
+    if (!this.canvas.scrollTop) return undefined;
+    const top = this.canvas.getBoundingClientRect().top;
+    for (const { element, line } of blocks) {
+      const rect = element.getBoundingClientRect();
+      if (rect.height && rect.bottom > top) return { line, offset: rect.top - top };
+    }
+  }
+
+  restoreAnchor(blocks: ReadingBlock[], anchor: ReadingAnchor): boolean {
+    const block = blocks.find(({ line }) => line === anchor.line);
+    if (!block) return false;
+    const top = block.element.getBoundingClientRect().top - this.canvas.getBoundingClientRect().top;
+    this.canvas.scrollTop += top - anchor.offset;
+    return true;
   }
 
   remeasureText(): void {

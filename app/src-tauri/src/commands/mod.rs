@@ -2,8 +2,11 @@
 mod app_update;
 mod disk_state;
 mod documents;
+#[cfg(windows)]
+mod export_pdf;
 mod offline_html;
 mod recent_documents;
+mod window_sessions;
 mod workspace;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -11,6 +14,7 @@ pub use app_update::*;
 pub use documents::*;
 pub use offline_html::*;
 pub use recent_documents::*;
+pub use window_sessions::{WindowSessions, release_window_session};
 pub use workspace::*;
 
 #[derive(serde::Serialize)]

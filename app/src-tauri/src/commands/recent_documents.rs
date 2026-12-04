@@ -16,6 +16,8 @@ pub struct RecentDocuments(Mutex<Option<Vec<RecentPath>>>);
 pub(super) struct RecentPath {
     pub path: PathBuf,
     pub key: PathBuf,
+    #[serde(default)]
+    pub draft: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -102,12 +104,16 @@ fn describe(entries: &[RecentPath]) -> Vec<RecentDocument> {
     entries
         .iter()
         .map(|entry| RecentDocument {
-            name: entry
-                .path
-                .file_name()
-                .unwrap_or(entry.path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
+            name: if entry.draft {
+                "未命名草稿".into()
+            } else {
+                entry
+                    .path
+                    .file_name()
+                    .unwrap_or(entry.path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            },
             path: entry.path.to_string_lossy().into_owned(),
         })
         .collect()

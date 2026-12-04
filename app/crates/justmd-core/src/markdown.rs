@@ -287,10 +287,16 @@ impl MarkdownIndex {
             .partition_point(|heading| heading.byte < bytes.start)..]
             .iter()
             .peekable();
+        let mut table_lines = Vec::new();
         let events = slice_parser(&source, &self.references, bytes.start)
             .into_offset_iter()
             .map(|(event, range)| match event {
+                Event::InlineHtml(value) if is_underline(&value) => Event::InlineHtml(value),
                 Event::Html(value) | Event::InlineHtml(value) => Event::Text(value),
+                Event::Start(Tag::Table(alignments)) => {
+                    table_lines.push(text.byte_to_line(bytes.start + range.start) + 1);
+                    Event::Start(Tag::Table(alignments))
+                }
                 Event::Start(Tag::Heading {
                     level,
                     classes,
@@ -333,8 +339,21 @@ impl MarkdownIndex {
             });
         let mut result = String::new();
         html::push_html(&mut result, events);
-        result
+        if table_lines.is_empty() {
+            return result;
+        }
+        let mut pieces = result.split("<table>");
+        let mut tagged = pieces.next().unwrap_or_default().to_string();
+        for (line, piece) in table_lines.into_iter().zip(pieces) {
+            use std::fmt::Write as _;
+            let _ = write!(tagged, "<table data-table-line=\"{line}\">{piece}");
+        }
+        tagged
     }
+}
+
+fn is_underline(value: &str) -> bool {
+    value.eq_ignore_ascii_case("<u>") || value.eq_ignore_ascii_case("</u>")
 }
 
 fn normalized(text: &Rope, range: Range<usize>) -> String {
@@ -428,7 +447,7 @@ fn scan<'a>(events: impl Iterator<Item = (Event<'a>, Range<usize>)>) -> (Vec<Blo
                 } else if let Some(block) = blocks.last_mut() {
                     if matches!(tag, Tag::Table(_)) {
                         block.nested_tables += 1;
-                    } else if !in_table && matches!(tag, Tag::HtmlBlock | Tag::Strikethrough) {
+                    } else if !in_table && matches!(tag, Tag::HtmlBlock) {
                         block.instant = InstantKind::Readonly;
                     }
                 }
@@ -452,9 +471,8 @@ fn scan<'a>(events: impl Iterator<Item = (Event<'a>, Range<usize>)>) -> (Vec<Blo
             Event::SoftBreak | Event::HardBreak if heading.is_some() => {
                 heading.as_mut().unwrap().text.push(' ');
             }
-            Event::Html(_) | Event::InlineHtml(_) | Event::TaskListMarker(_)
-                if depth > 0 && !in_table =>
-            {
+            Event::InlineHtml(value) if is_underline(&value) => {}
+            Event::Html(_) | Event::InlineHtml(_) if depth > 0 && !in_table => {
                 if let Some(block) = blocks.last_mut()
                     && block.instant == InstantKind::Editable
                 {

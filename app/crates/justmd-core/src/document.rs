@@ -336,7 +336,7 @@ mod tests {
         assert_eq!(pieces[0].nested_tables, 1);
         assert_eq!(pieces[0].raw, source);
         let html = pieces[0].html.as_deref().unwrap();
-        assert!(html.contains("<table>"));
+        assert!(html.contains("<table data-table-line=\"5\">"));
         assert!(html.contains("<p>表后说明</p>"));
     }
 

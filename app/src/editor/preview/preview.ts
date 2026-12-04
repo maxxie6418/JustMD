@@ -1,5 +1,7 @@
 import type { PreviewLayout } from "../../bridge/documents";
 import { estimateHeight, ViewportSections } from "../viewport/sections";
+import { decorateCode } from "../blocks";
+import { decorateTables, type TableActions } from "../tables";
 
 export class PreviewView {
   private layout: PreviewLayout | undefined;
@@ -7,7 +9,7 @@ export class PreviewView {
 
   constructor(private readonly root: HTMLElement, private readonly canvas: HTMLElement) {}
 
-  render(layout: PreviewLayout, loadChunk: (index: number) => Promise<string>): void {
+  render(layout: PreviewLayout, loadChunk: (index: number) => Promise<string>, tables: TableActions, notice: (message: string, detail?: string) => void): void {
     this.suspend();
     this.layout = layout;
     this.viewport = undefined;
@@ -27,7 +29,9 @@ export class PreviewView {
         const html = index === 0 ? layout.firstHtml : await loadChunk(index);
         return (element) => {
           element.innerHTML = html;
-          return { destroy() {} };
+          const destroyCode = decorateCode(element, notice);
+          const destroyTables = decorateTables(element, tables);
+          return { destroy() { destroyCode(); destroyTables(); } };
         };
       });
   }

@@ -1,0 +1,36 @@
+.markdown-preview .code-card { margin: 0 0 16px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--card); }
+.code-card[data-diagram] { container-type: inline-size; }
+.code-card figcaption { display: flex; justify-content: end; align-items: center; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--border); color: var(--muted-foreground); background: var(--sidebar); font: 12px/16px var(--mono-font); user-select: none; }
+[data-theme="white"] .code-card figcaption { background: #f4f5f7; }
+.code-card figcaption span:first-child { flex: 1; }
+.code-card figcaption .diagram-toggle { border-color: var(--border); background: var(--background); color: var(--foreground); }
+.code-card figcaption .diagram-toggle:hover { background: var(--accent); }
+.code-card figcaption button { padding: 2px 7px; }
+.markdown-preview .code-card pre { margin: 0; border: 0; border-radius: 0; background: transparent; }
+[data-theme="dark"] .mermaid-graphic { --diagram-accent: #3b82f6; --diagram-secondary: #23252b; }
+[data-theme="paper"] .mermaid-graphic { --diagram-secondary: #efe8d8; }
+.mermaid-graphic { display: grid; place-items: center; min-height: max(80px, min(212px, calc(27.206cqw + 23.3px))); padding: 16px; background: var(--card); color: var(--muted-foreground); }
+.mermaid-graphic > svg { display: block; width: 100%; height: auto; max-width: min(100%, 660px); }
+.diagram-source { display: block; width: 100%; min-height: 132px; resize: vertical; padding: 16px; color: var(--foreground); background: var(--card); border: 0; font: 12px/1.65 var(--mono-font); }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal { color: #7c3aed; }
+.hljs-string, .hljs-attr { color: #137348; }
+.hljs-number, .hljs-built_in { color: #a4490b; }
+.hljs-comment { color: var(--muted-foreground); }
+.mermaid-graphic svg :is(.node,.cluster) :is(rect,polygon,circle,ellipse) { fill: var(--card); stroke: var(--border); stroke-width: 1.5px; }
+.mermaid-graphic svg .node rect { rx: 8px; ry: 8px; }
+.mermaid-graphic svg .nodes > .node:is(:first-child,:last-child) :is(rect,polygon,circle,ellipse) { stroke: var(--diagram-accent, var(--primary)); }
+.mermaid-graphic svg .nodes > .node:last-child :is(rect,polygon,circle,ellipse) { fill: var(--diagram-secondary, #eff6ff); }
+.mermaid-graphic svg .edgeLabel rect { fill: var(--card); }
+.mermaid-graphic svg .edgeLabel text { fill: var(--muted-foreground); }
+.mermaid-graphic svg :is(text,tspan) { fill: var(--foreground); font-family: system-ui, sans-serif; }
+.mermaid-graphic svg :is(.label,.edgeLabel) text { text-anchor: middle; font-size: 13px; }
+.mermaid-graphic svg .nodes > .node:is(:first-child,:last-child) .text-inner-tspan { font-weight: 500; }
+.mermaid-graphic .flowchart-link { stroke: var(--muted-foreground); stroke-width: 1.5px; fill: none; }
+.mermaid-graphic marker path { fill: var(--muted-foreground); }
+.markdown-preview li[data-task-item] { display: flex; align-items: baseline; gap: 7px; }
+.markdown-preview li[data-task-item] > input { flex: none; margin: 0; }
+.markdown-preview li[data-task-item] > div { min-width: 0; }
+.markdown-preview :is(ol,ul)[data-tight] > li[data-task-item] > div > p { margin: 0; }
+[data-theme="dark"] .hljs-keyword, [data-theme="dark"] .hljs-literal { color: #c79aff; }
+[data-theme="dark"] .hljs-string, [data-theme="dark"] .hljs-attr { color: #80d8a7; }
+[data-theme="dark"] .hljs-number, [data-theme="dark"] .hljs-built_in { color: #f4b37e; }

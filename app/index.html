@@ -9,19 +9,25 @@
     <link rel="stylesheet" href="/src/styles/status.css" />
     <link rel="stylesheet" href="/src/styles/workbench.css" />
     <link rel="stylesheet" href="/src/styles/reading-fonts.css" />
+    <link rel="stylesheet" href="/src/styles/theme-style.css" />
+    <link rel="stylesheet" href="/src/styles/blocks.css" />
+    <link rel="stylesheet" href="/src/styles/tables.css" />
   </head>
   <body>
     <div id="focus-edge" hidden></div>
     <header class="reader-bar" id="title-bar" data-tauri-drag-region>
-      <img class="title-icon" src="./src-tauri/icons/icon.png?no-inline" alt="" width="17" height="17" data-tauri-drag-region />
+      <div class="title-left" data-tauri-drag-region>
+      <img class="title-icon" src="./src-tauri/icons/icon.png?no-inline" alt="" width="20" height="20" data-tauri-drag-region />
       <button id="sidebar-shortcut" class="icon-button" type="button" title="展开或收起文档树" aria-label="展开或收起文档树" aria-controls="workspace-sidebar" aria-pressed="false" disabled>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
       </button>
       <details class="title-menu">
         <summary>文件</summary>
         <div class="menu-panel">
-          <button id="open-file" type="button" aria-keyshortcuts="Control+O Meta+O">打开文件 <kbd>Ctrl+O</kbd></button>
-          <button id="open-folder" type="button" aria-keyshortcuts="Control+Shift+O Meta+Shift+O">打开文件夹 <kbd>Ctrl+Shift+O</kbd></button>
+          <button id="open-folder" type="button" aria-keyshortcuts="Control+Shift+O Meta+Shift+O">打开文件夹… <kbd>Ctrl+Shift+O</kbd></button>
+          <button id="open-file" type="button" aria-keyshortcuts="Control+O Meta+O">打开单个文件… <kbd>Ctrl+O</kbd></button>
+          <hr />
+          <button id="copy-markdown" type="button" disabled>复制全文 .md 源码</button>
           <button id="save-file" type="button" aria-keyshortcuts="Control+S Meta+S" disabled>保存 <kbd>Ctrl+S</kbd></button>
         </div>
       </details>
@@ -29,7 +35,9 @@
         <summary>视图</summary>
         <div class="menu-panel view-menu">
           <button id="toggle-sidebar" type="button" aria-pressed="false" aria-controls="workspace-sidebar" disabled>文档树</button>
-          <button id="toggle-paper" type="button" aria-pressed="false">连续纸张</button>
+          <button id="toggle-paper" type="button" aria-pressed="false">纸张模式</button>
+          <button id="view-focus" type="button" aria-keyshortcuts="F11" disabled>专注无干扰模式 <kbd>F11</kbd></button>
+          <hr />
           <fieldset><legend>正文宽度</legend>
             <button type="button" data-width="600">窄</button><button type="button" data-width="760">标准</button>
             <button type="button" data-width="960">宽</button><button type="button" data-width="full">全宽</button>
@@ -42,11 +50,22 @@
             <button type="button" data-dock="top">顶部</button><button type="button" data-dock="bottom">底部</button>
             <button type="button" data-dock="hidden">隐藏</button>
           </fieldset>
+          <fieldset id="extra-formatting" hidden><legend>其他编辑命令</legend></fieldset>
         </div>
       </details>
       <details class="title-menu">
         <summary>设置</summary>
-        <div class="menu-panel settings-panel">
+        <div class="menu-panel settings-panel preferences-panel">
+          <div class="preferences-title">偏好设置</div>
+          <fieldset><legend>右侧大纲模式</legend>
+            <button type="button" data-outline="ruler">刻度尺</button><button type="button" data-outline="outline">大纲</button>
+            <button type="button" data-outline="hidden">隐藏</button>
+          </fieldset>
+          <fieldset><legend>编辑工具栏位置</legend>
+            <button type="button" data-dock="hidden">隐藏</button><button type="button" data-dock="top">固定顶部</button>
+            <button type="button" data-dock="bottom">底部浮动</button>
+          </fieldset>
+          <label>左下角浮动字数胶囊<input id="show-words" type="checkbox" checked /></label>
           <fieldset><legend>文档打开方式</legend>
             <button type="button" data-document-mode="single" aria-pressed="true">单文档</button>
             <button type="button" data-document-mode="tabs" aria-pressed="false">多标签</button>
@@ -55,7 +74,7 @@
           <label>即时模式显示语法提示<input id="instant-gutters" type="checkbox" checked /></label>
           <label>纸张模式<input id="paper-setting" type="checkbox" /></label>
           <label>毛玻璃效果<input id="glass-setting" type="checkbox" /></label>
-          <fieldset><legend>界面主题</legend>
+          <fieldset><legend>界面主题 <button id="custom-style" type="button" aria-haspopup="dialog">自定义样式 ✎</button></legend>
             <button type="button" data-theme="white">极简白</button><button type="button" data-theme="paper">暖纸护眼</button>
             <button type="button" data-theme="dark">夜间深色</button>
           </fieldset>
@@ -79,27 +98,40 @@
         </div>
       </details>
       <span id="file-name" class="file-name" data-tauri-drag-region hidden></span>
+      </div>
       <span class="title-spacer" data-tauri-drag-region></span>
+      <div class="title-right">
       <span id="html-state" class="html-state" hidden>HTML · 离线只读</span>
-      <span id="save-indicator" class="save-indicator" hidden><span id="save-state" class="save-state" role="status"></span></span>
+      <span id="save-indicator" class="save-indicator" tabindex="0" aria-describedby="save-details" hidden>
+        <span id="save-state" class="save-state" role="status"></span>
+        <span id="save-details" class="save-details" role="tooltip">
+          <span>同步状态</span><span id="save-detail-state"></span>
+          <span>源格式</span><span id="save-detail-format"></span>
+          <span>当前模式</span><span id="save-detail-mode"></span>
+        </span>
+      </span>
       <div id="view-modes" class="view-modes" role="group" aria-label="文档模式" hidden>
-        <button id="preview-mode" type="button" aria-pressed="true">预览</button>
-        <button id="edit-mode" type="button" aria-pressed="false">编辑</button>
+        <div class="mode-segments">
+          <button id="preview-mode" type="button" aria-pressed="true">预览</button>
+          <button id="edit-mode" type="button" aria-pressed="false">编辑</button>
+        </div>
         <details id="editor-modes" class="editor-modes">
-          <summary aria-label="选择编辑模式" title="选择编辑模式">⋯</summary>
+          <summary aria-label="选择编辑模式" title="编辑方式：即时或源码"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></summary>
           <div class="editor-mode-menu" role="group" aria-label="编辑子模式">
-            <button id="instant-mode" type="button" aria-pressed="false">即时模式</button>
-            <button id="source-mode" type="button" aria-pressed="false">源码模式</button>
+            <div class="editor-menu-label">编辑模式类型</div>
+            <button id="instant-mode" type="button" aria-pressed="false">即时模式（所见即所得）</button>
+            <button id="source-mode" type="button" aria-pressed="false">源码模式（.md 纯文本）</button>
           </div>
         </details>
       </div>
       <button id="enter-focus" class="icon-button" type="button" title="进入专注模式" aria-label="进入专注模式" hidden>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
       </button>
       <div class="window-actions">
-        <button id="win-min" type="button" title="最小化" aria-label="最小化"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M3 8h10"/></svg></button>
-        <button id="win-max" type="button" title="最大化" aria-label="最大化"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path class="maximize-icon" d="M3 3h10v10H3z"/><path class="restore-icon" d="M5 5h8v8H5zM3 10V3h7"/></svg></button>
-        <button id="win-close" type="button" title="关闭" aria-label="关闭"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
+        <button id="win-min" type="button" title="最小化" aria-label="最小化"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 8h10"/></svg></button>
+        <button id="win-max" type="button" title="最大化" aria-label="最大化"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect class="maximize-icon" x="2.5" y="2.5" width="11" height="11" rx="1"/><path class="restore-icon" d="M2 4.5h9v9H2zM5 4.5V2.5h8.5V11H11"/></svg></button>
+        <button id="win-close" type="button" title="关闭" aria-label="关闭"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="m3.5 3.5 9 9m0-9-9 9"/></svg></button>
+      </div>
       </div>
     </header>
     <div id="focus-controls" hidden>
@@ -114,16 +146,18 @@
       </details>
     </div>
     <div class="workbench" id="workbench">
-      <aside id="workspace-sidebar" aria-label="文档树" hidden>
+      <aside id="workspace-sidebar" aria-label="文档树" inert>
+        <div class="tree-controls">
         <div class="tree-header">
-          <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3z"/></svg>
+          <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           <span id="workspace-name"></span>
           <span id="workspace-count" title="文档数"></span>
           <button id="change-folder" class="icon-button" type="button" aria-label="打开其他文件夹" title="打开其他文件夹">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 19V5h6l2 2h10v3M3 19h16l3-9H7z"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v1H2V6zM2 10h20l-1.6 8.4A2 2 0 0 1 18.4 20H5.6a2 2 0 0 1-2-1.6L2 10z"/></svg>
           </button>
         </div>
-        <input id="tree-filter" type="search" placeholder="筛选文件名" aria-label="筛选文件名" />
+        <input id="tree-filter" type="search" placeholder="筛选 .md 文件…" aria-label="筛选文件名" />
+        </div>
         <div id="file-tree" role="tree" aria-label="工作区文档" tabindex="0"></div>
         <div id="sidebar-resize" class="resize-handle" role="separator" tabindex="0" aria-label="文档树宽度" aria-orientation="vertical" aria-valuemin="180" aria-valuemax="460"></div>
       </aside>
@@ -140,16 +174,14 @@
         <p id="core-status" role="status">正在连接文档内核…</p>
       </div>
       <div id="document-sheet" hidden>
+        <div class="resize-handle reading-resize" data-side="left" role="separator" tabindex="0" aria-label="正文左边缘" title="按住左右拖动调整文档宽度" aria-orientation="vertical"></div>
+        <div class="resize-handle reading-resize" data-side="right" role="separator" tabindex="0" aria-label="正文右边缘" title="按住左右拖动调整文档宽度" aria-orientation="vertical"></div>
       <article id="preview" class="document-column markdown-preview" aria-label="Markdown 预览" hidden></article>
       <div id="instant" class="document-column markdown-preview" aria-label="Markdown 即时编辑画布" data-gutters="true" hidden></div>
       <div id="source" class="document-column" hidden></div>
       </div>
       </main>
-      <div id="reading-handles" hidden>
-        <div class="resize-handle reading-resize" data-side="left" role="separator" tabindex="0" aria-label="正文左边缘" aria-orientation="vertical"></div>
-        <div class="resize-handle reading-resize" data-side="right" role="separator" tabindex="0" aria-label="正文右边缘" aria-orientation="vertical"></div>
-      </div>
-      <output id="width-feedback" hidden></output>
+
       <aside id="outline" class="outline" aria-label="文档大纲" hidden>
         <div class="outline-header"><span>大纲 <span id="outline-count"></span></span><button id="pin-outline" type="button" aria-label="固定大纲" title="固定大纲">⌖</button></div>
         <nav id="outline-list" aria-label="章节"></nav>
@@ -174,6 +206,28 @@
       </div>
       </div>
     </div>
+    <output id="width-feedback" hidden></output>
+    <dialog id="theme-style" class="conflict-dialog style-dialog" aria-labelledby="theme-style-title">
+      <form method="dialog">
+        <header><h2 id="theme-style-title">主题样式编辑</h2><button value="cancel" aria-label="关闭">✕</button></header>
+        <div class="style-columns">
+          <nav aria-label="修改元素"></nav>
+          <section class="style-parameters" aria-label="样式参数"></section>
+          <article class="markdown-preview style-preview" aria-label="长文视觉层次预览">
+            <h1 data-style-pick="h1">长文档结构与快速视觉定位规范</h1>
+            <p data-style-pick="body">正文承载细节。通过合适的字号、行高与对比度，读者可以在较长的段落中连续阅读，并快速定位章节。</p>
+            <h2 data-style-pick="h2">一、用轻装饰拉开标题与正文的视觉差</h2>
+            <p data-style-pick="body">较短的左侧竖线与细分割线能加强层级。<a href="#theme-style" data-style-pick="link">链接样式</a>和<u data-style-pick="link">文字下划线</u>也可单独调节。</p>
+            <h3 data-style-pick="h3">1.1 引用块与次级说明</h3>
+            <blockquote data-style-pick="quote"><p>引用提供补充语境。在需要强调的片段旁，使用有区分度的竖线。</p></blockquote>
+            <hr data-style-pick="hr" />
+            <h2 data-style-pick="h2">二、保存后统一生效</h2>
+            <p data-style-pick="body">可直接点击预览中的标题、段落、链接或分割线，切换到对应参数。</p>
+          </article>
+        </div>
+        <footer><button type="button" data-reset>一键重置默认</button><button value="cancel">取消</button><button value="apply">保存并应用</button></footer>
+      </form>
+    </dialog>
     <dialog id="conflict-dialog" class="conflict-dialog" aria-labelledby="conflict-title">
       <header class="conflict-header">
         <span id="conflict-dot" class="notice-dot" role="img"></span>

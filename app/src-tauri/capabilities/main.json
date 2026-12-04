@@ -2,6 +2,7 @@
   "identifier": "main-document-events",
   "webviews": ["main"],
   "permissions": [
+    "clipboard-manager:allow-write-text",
     "core:event:allow-listen", "core:event:allow-unlisten",
     "core:window:allow-minimize", "core:window:allow-is-maximized",
     "core:window:allow-toggle-maximize", "core:window:allow-internal-toggle-maximize",

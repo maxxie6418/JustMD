@@ -11,6 +11,8 @@ import { estimateHeight, ViewportSections } from "../viewport/sections";
 import { lineBreaks, makeReferences, MarkdownPage, schema } from "./markdown";
 import { editLink } from "./link-editor";
 import type { Formatting } from "../formatting";
+import { codeNode, decorateCode } from "../blocks";
+import { decorateTables, type TableActions } from "../tables";
 import "prosemirror-view/style/prosemirror.css";
 
 interface Retained {
@@ -34,7 +36,8 @@ export class InstantView {
     layout: InstantLayout,
     private readonly fetchPage: (page: InstantPage) => Promise<InstantPiece[]>,
     private readonly onEdit: (edits: TextEdit[]) => void,
-    private readonly onError: (message: string) => void,
+    private readonly onError: (message: string, detail?: string) => void,
+    private readonly tables: TableActions,
   ) {
     this.pages = layout.pages.map((page) => ({ ...page }));
     this.references = makeReferences(layout.references);
@@ -107,8 +110,17 @@ export class InstantView {
     heading?.scrollIntoView({ block: "start", inline: "nearest" });
   }
 
-  format(command: Formatting): void {
-    if (!this.editable || command === "strike" || command === "task" || command === "mermaid" || command === "table") return;
+  insertionLine(): number {
+    const index = this.views.has(this.lastFocused) ? this.lastFocused : this.viewport.visibleIndex();
+    const view = this.views.get(index);
+    const page = this.documents.get(index);
+    if (!view || !page) return this.pages[index].lastLine + 1;
+    const next = view.state.selection.$head.index(0) + 1;
+    return next < view.state.doc.childCount ? page.model.lineAt(next, this.pages[index].firstLine) : this.pages[index].lastLine + 1;
+  }
+
+  format(command: Exclude<Formatting, "mermaid" | "table" | "task">): void {
+    if (!this.editable) return;
     const view = this.views.get(this.lastFocused) ?? this.views.get(this.viewport.visibleIndex());
     if (!view || view.composing) return;
     view.focus();
@@ -116,7 +128,7 @@ export class InstantView {
     const { nodes, marks } = schema;
     const actions = {
       undo, redo,
-      bold: toggleMark(marks.strong), italic: toggleMark(marks.em), inlineCode: toggleMark(marks.code),
+      bold: toggleMark(marks.strong), italic: toggleMark(marks.em), inlineCode: toggleMark(marks.code), strike: toggleMark(marks.strike),
       heading1: setBlockType(nodes.heading, { level: 1 }),
       heading2: setBlockType(nodes.heading, { level: 2 }),
       heading3: setBlockType(nodes.heading, { level: 3 }),
@@ -167,11 +179,17 @@ export class InstantView {
       }
       return true;
     };
+    const tableNodes = new WeakMap<HTMLTableElement, PMNode>();
+    const blockCleanups: (() => void)[] = [];
     const view = new EditorView(parent, {
       state: page.state,
       editable: () => this.editable,
       attributes: { "aria-label": "Markdown 即时编辑", spellcheck: "false" },
-      nodeViews: { protected_block: protectedBlock },
+      nodeViews: {
+        protected_block: (node) => protectedBlock(node, tableNodes, blockCleanups, this.onError),
+        code_block: (node, view, getPos) => codeNode(node, view, getPos, this.onError),
+        list_item: (node, view, getPos) => taskItem(node, view, getPos),
+      },
       handleClick(_view, _pos, event) {
         const link = (event.target as Element | null)?.closest("a[href]");
         if (link) event.preventDefault();
@@ -200,9 +218,16 @@ export class InstantView {
       },
     });
     this.views.set(index, view);
+    const clearTables = decorateTables(parent, this.tables, true, (table) => {
+      const marker = Number(table.dataset.tableLine);
+      const node = tableNodes.get(table);
+      return node ? page.model.tableLine(node, marker, this.pages[index].firstLine) : marker;
+    });
     return {
       pinned: () => view.hasFocus() || view.composing,
       destroy: () => {
+        clearTables();
+        for (const cleanup of blockCleanups) cleanup();
         view.destroy();
         this.views.delete(index);
         if (!page.preserve) this.documents.delete(index);
@@ -258,18 +283,38 @@ export class InstantView {
   }
 }
 
-function protectedBlock(node: PMNode) {
+function taskItem(node: PMNode, view: EditorView, getPos: () => number | undefined) {
+  const dom = document.createElement("li");
+  if (node.attrs.checked === null) return { dom, contentDOM: dom };
+  dom.dataset.taskItem = String(node.attrs.checked);
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = node.attrs.checked;
+  box.contentEditable = "false";
+  box.setAttribute("aria-label", "完成待办事项");
+  box.onchange = () => {
+    const pos = getPos();
+    if (pos === undefined || !view.editable) { box.checked = !box.checked; return; }
+    view.dispatch(view.state.tr.setNodeAttribute(pos, "checked", box.checked));
+  };
+  const contentDOM = document.createElement("div");
+  dom.append(box, contentDOM);
+  return { dom, contentDOM, stopEvent: (event: Event) => event.target === box };
+}
+
+function protectedBlock(
+  node: PMNode, tableNodes: WeakMap<HTMLTableElement, PMNode>,
+  cleanups: (() => void)[], notice: (message: string, detail?: string) => void,
+) {
   const template = document.createElement("template");
   template.innerHTML = node.attrs.html;
-  const table = node.attrs.table ? template.content.querySelector("table") : null;
-  const dom = table ?? document.createElement("div");
+  const dom = document.createElement("div");
   dom.contentEditable = "false";
   dom.className = "instant-readonly";
   dom.hidden = node.attrs.hidden;
-  dom.title = "在源码模式中编辑此区块";
-  if (!table) {
-    if (node.attrs.html) dom.append(template.content);
-    else dom.textContent = node.attrs.raw;
-  }
-  return { dom };
+  if (node.attrs.html) dom.append(template.content);
+  else dom.textContent = node.attrs.raw;
+  for (const table of dom.querySelectorAll<HTMLTableElement>("table[data-table-line]")) tableNodes.set(table, node);
+  cleanups.push(decorateCode(dom, notice));
+  return { dom, stopEvent: () => true, ignoreMutation: () => true };
 }

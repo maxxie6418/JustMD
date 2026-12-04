@@ -17,7 +17,7 @@ interface Folder {
 }
 
 type Row = { folder: Folder; depth: number } | { file: Folder["files"][number]; depth: number };
-const rowHeight = 28;
+const rowHeight = 26;
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const folder = (name: string): Folder => ({ name, folders: new Map(), files: [], expanded: true });
 
@@ -59,7 +59,7 @@ export class WorkspaceTree {
     const title = document.querySelector<HTMLElement>("#workspace-name")!;
     title.textContent = listing.name;
     title.title = listing.path;
-    document.querySelector<HTMLElement>("#workspace-count")!.textContent = String(listing.files.length);
+    document.querySelector<HTMLElement>("#workspace-count")!.textContent = listing.files.length + (listing.files.every((path) => /\.m(?:d|arkdown)$/i.test(path.at(-1)!)) ? " md" : " 项");
     this.rebuild(true);
   }
 
@@ -134,7 +134,8 @@ export class WorkspaceTree {
       button.toggleAttribute("data-keyboard-current", index === this.focusedRow);
       button.setAttribute("role", "treeitem");
       button.setAttribute("aria-level", String(row.depth + 1));
-      button.style.paddingInlineStart = 6 + Math.min(row.depth, 10) * 14 + "px";
+      button.dataset.kind = "folder" in row ? "folder" : "file";
+      button.style.paddingInlineStart = ("folder" in row ? 8 : 20) + Math.min(row.depth, 10) * 12 + "px";
       const icon = document.createElement("span");
       icon.className = "tree-icon";
       icon.setAttribute("aria-hidden", "true");
@@ -142,15 +143,16 @@ export class WorkspaceTree {
       if ("folder" in row) {
         const expanded = Boolean(this.filter.value.trim()) || row.folder.expanded;
         button.setAttribute("aria-expanded", String(expanded));
-        icon.textContent = expanded ? "▾" : "▸";
+        icon.classList.add("tree-chevron");
+        icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
         const folderIcon = document.createElement("span");
         folderIcon.className = "tree-icon";
         folderIcon.setAttribute("aria-hidden", "true");
-        folderIcon.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M2 4h5l1.5 1.5H14v7H2z"/></svg>';
+        folderIcon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
         button.append(icon, folderIcon);
         label.textContent = row.folder.name;
       } else {
-        icon.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M4 2.5h5l3 3v8H4z M9 2.5V6h3 M6 8h4 M6 10.5h4"/></svg>';
+        icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6"/></svg>';
         label.textContent = row.file.name;
         if (row.file.index === this.activeIndex) button.setAttribute("aria-current", "page");
       }

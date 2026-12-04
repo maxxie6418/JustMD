@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getDocumentCoreStatus } from "./bridge/document-core";
@@ -20,6 +21,9 @@ import { bindReadingFonts } from "./features/reading-fonts";
 import { DocumentTabs } from "./features/document-tabs";
 import { OfflineHtml } from "./features/offline-html";
 import { bindAppUpdates } from "./features/app-updates";
+import { bindThemeStyle } from "./features/theme-style";
+import type { Table, TableDocument } from "./editor/table-model";
+import type { TableActions, TableCursor } from "./editor/tables";
 import { WorkspaceTree, chooseWorkspace, openWorkspaceFile } from "./features/workspace";
 
 type EditMode = "instant" | "source";
@@ -76,6 +80,76 @@ let outlineFrame = 0;
 let pendingAnchor: { doc: DocumentInfo; anchor: Anchor; mode: Mode } | undefined;
 let jumping = false;
 let multipleDocuments = false;
+let tableCursor: { document: DocumentInfo; placement: TableCursor } | undefined;
+let tableCache: { document: DocumentInfo; version: number; value: Promise<TableDocument> } | undefined;
+
+function tableActions(doc: DocumentInfo, version?: number): TableActions {
+  return {
+    load: () => loadTables(doc, version),
+    change: (line, table, change, cursor) => changeTable(doc, line, table, change, cursor),
+    restore: (index) => {
+      if (tableCursor?.document !== doc || tableCursor.placement.index !== index) return undefined;
+      const placement = tableCursor.placement;
+      tableCursor = undefined;
+      return placement;
+    },
+    openLink: (url) => { void openPreviewLink(url).catch(reportError); },
+  };
+}
+
+async function loadTables(doc: DocumentInfo, expected?: number): Promise<TableDocument> {
+  if (current !== doc || !await flushEdits()) throw new Error("文档已切换。");
+  const version = expected ?? doc.version;
+  if (tableCache?.document === doc && tableCache.version === version) return tableCache.value;
+  const value = Promise.all([readSource({ ...doc, version }), import("./editor/table-model")])
+    .then(([text, { TableDocument }]) => new TableDocument(text));
+  const cache = { document: doc, version, value };
+  tableCache = cache;
+  void value.catch(() => { if (tableCache === cache) tableCache = undefined; });
+  return value;
+}
+
+function changeTable(doc: DocumentInfo, line: () => number, expected: Table, change: (next: Table) => void, cursor?: TableCursor): void {
+  if (current !== doc || mode !== "instant") return;
+  void runAction(async () => {
+    const model = await loadTables(doc);
+    const previous = model.at(line());
+    if (!previous?.support || previous.index !== expected.index || previous.body !== expected.body ||
+      JSON.stringify(previous.columns) !== JSON.stringify(expected.columns)) throw new Error("表格内容已更新，请重新打开表格操作。");
+    const next = structuredClone(previous);
+    change(next);
+    await updateInstantBlock(doc, model.edits(previous, next), cursor);
+  });
+}
+
+async function updateInstantBlock(doc: DocumentInfo, edits: TextEdit[], cursor?: TableCursor): Promise<void> {
+  if (!edits.length) return;
+  const { line, atEnd } = currentPosition();
+  const top = canvas.scrollTop;
+  useStatus(doc, await submitEdits(doc, edits));
+  tableCursor = cursor && { document: doc, placement: cursor };
+  await mountInstant(doc, line, atEnd, false);
+  canvas.scrollTop = top;
+}
+
+function insertInstantBlock(kind: "table" | "mermaid" | "task"): void {
+  const doc = current;
+  const placement = instant?.insertionLine();
+  if (!doc || !placement) return;
+  const sample = {
+    mermaid: "```mermaid\nflowchart LR\n  A --> B\n```",
+    table: "| 列一 | 列二 |\n| --- | --- |\n| 内容 | 内容 |",
+    task: "- [ ] 待办事项",
+  };
+  void runAction(async () => {
+    const lines = (await readSource(doc)).split(/\r\n|\r|\n/);
+    const atEnd = placement > lines.length;
+    const pos = atEnd ? { line: lines.length, column: lines.at(-1)!.length } : { line: placement, column: 0 };
+    const prepend = lines.length === 1 && !lines[0] ? "" : "\n\n";
+    const block = prepend + sample[kind] + (atEnd ? "\n" : "\n\n");
+    await updateInstantBlock(doc, [{ from: pos, to: pos, insert: block }]);
+  });
+}
 const documentModeKey = "justmd.documentOpenMode";
 const documentViews = new Map<string, { mode: Mode; line: number; atEnd: boolean; failedVersion?: number }>();
 
@@ -89,13 +163,21 @@ const workbench = new Workbench({
   format: (command) => {
     if (busy || dialog.element.open) return;
     if (mode === "source") source?.format(command);
-    if (mode === "instant") instant?.format(command);
+    if (mode === "instant") {
+      if (command === "table" || command === "mermaid" || command === "task") insertInstantBlock(command);
+      else instant?.format(command);
+    }
   },
   widthChanged: updateStatus,
 });
 bindReadingFonts(() => {
   preview.remeasureText();
   instant?.remeasureText();
+});
+bindThemeStyle(() => workbench.closeMenus(), () => {
+  preview.remeasureText();
+  instant?.remeasureText();
+  notices.show("已保存并应用样式");
 });
 const documentModeReady = localStorage.getItem(documentModeKey) === "tabs"
   ? setDocumentTabMode(true).then((list) => showDocumentOpenMode(true, list)).catch(reportError)
@@ -113,7 +195,7 @@ function isDirty(doc: DocumentInfo): boolean {
 
 function updateStatus(): void {
   const doc = current;
-  saveButton.disabled = busy || !doc;
+  saveButton.disabled = button("copy-markdown").disabled = busy || !doc;
   if (!doc) return;
   const { characters, conflict } = doc.status;
   const dirty = isDirty(doc);
@@ -141,8 +223,9 @@ function updateStatus(): void {
     : dirty ? "有未保存的修改"
     : "已保存";
   if (saveState.textContent !== text) saveState.textContent = text;
-  saveState.title = [encoding, format].filter(Boolean).join(" · ");
-  element("save-indicator").title = text + " · " + saveState.title;
+  element("save-detail-state").textContent = text === "已保存" ? "已自动保存" : text;
+  element("save-detail-format").textContent = [/\.markdown$/i.test(doc.name) ? ".markdown" : ".md", encoding, format].filter(Boolean).join(" · ");
+  element("save-detail-mode").textContent = { preview: "预览", source: "编辑 · 源码", instant: "编辑 · 即时" }[mode];
   dialog.update(doc);
 }
 
@@ -174,7 +257,7 @@ function showMode(next: Mode): void {
 function renderPreview(doc: DocumentInfo, layout: PreviewLayout): void {
   const snapshot = { ...doc };
   previewVersion = snapshot.version;
-  preview.render(layout, (chunk) => readPreviewChunk(snapshot, chunk));
+  preview.render(layout, (chunk) => readPreviewChunk(snapshot, chunk), tableActions(doc, snapshot.version), (text, detail) => notices.show(text, detail));
 }
 
 function scheduleOutline(doc: DocumentInfo): void {
@@ -309,21 +392,21 @@ async function fetchInstantPage(doc: DocumentInfo, page: InstantPage) {
   throw new Error("当前文件或编辑模式已切换。");
 }
 
-async function mountInstant(doc: DocumentInfo, line: number, atEnd: boolean): Promise<void> {
+async function mountInstant(doc: DocumentInfo, line: number, atEnd: boolean, focus = true): Promise<void> {
   if (!instant || instantVersion !== doc.version) {
     const [{ InstantView }, layout] = await Promise.all([import("./editor/wysiwyg/instant"), readInstantLayout(doc)]);
     instant?.suspend();
     instant = undefined;
     showMode("instant");
     instant = new InstantView(instantElement, canvas, layout, (page) => fetchInstantPage(doc, page), queueEdits,
-      (text) => notices.show(text));
+      (text, detail) => notices.show(text, detail), tableActions(doc));
     instantVersion = doc.version;
   } else {
     showMode("instant");
   }
   const editor = instant;
   await editor.showLine(line, atEnd);
-  requestAnimationFrame(() => {
+  if (focus) requestAnimationFrame(() => {
     if (!busy && mode === "instant" && instant === editor) editor.focusVisible(line, atEnd);
   });
 }
@@ -332,6 +415,7 @@ function releaseDocumentEditors(): void {
   source?.destroy();
   source = undefined;
   sourceVersion = undefined;
+  tableCache = tableCursor = undefined;
   instant?.suspend();
   instant = undefined;
   instantVersion = undefined;
@@ -714,6 +798,14 @@ function saveCopy(): void {
 
 openButton.addEventListener("click", chooseFile);
 folderButton.addEventListener("click", chooseFolder);
+button("copy-markdown").addEventListener("click", () => {
+  workbench.closeMenus();
+  void runAction(async () => {
+    if (!current) return;
+    await writeText(await readSource(current));
+    notices.show("已复制全文 .md 源码");
+  });
+});
 for (const control of documentModeButtons) {
   control.addEventListener("click", () => {
     const multiple = control.dataset.documentMode === "tabs";

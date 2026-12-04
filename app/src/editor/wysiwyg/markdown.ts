@@ -6,7 +6,11 @@ import { MarkdownParser, MarkdownSerializer, defaultMarkdownParser, defaultMarkd
 import type { InstantLayout, InstantPiece, TextEdit, TextPoint } from "../../bridge/documents";
 
 export const schema = new Schema({
-  nodes: commonmark.spec.nodes.append({
+  nodes: commonmark.spec.nodes.update("list_item", {
+    ...commonmark.nodes.list_item.spec,
+    attrs: { checked: { default: null } },
+    toDOM(node) { return ["li", { "data-task-item": node.attrs.checked === null ? null : String(node.attrs.checked) }, 0]; },
+  }).append({
     protected_block: {
       group: "block",
       atom: true,
@@ -25,29 +29,65 @@ export const schema = new Schema({
     toDOM(mark) {
       return ["a", { href: safeHref(mark.attrs.href) || null, title: mark.attrs.title }, 0];
     },
+  }).append({
+    strike: { parseDOM: [{ tag: "s" }, { tag: "del" }], toDOM: () => ["s", 0] },
+    underline: { parseDOM: [{ tag: "u" }], toDOM: () => ["u", 0] },
   }),
 });
 
-const tokenizer = MarkdownIt("commonmark", { html: false }).enable("table");
+const tokenizer = MarkdownIt("commonmark", { html: true }).enable(["table", "strikethrough"]);
+tokenizer.core.ruler.before("inline", "task_marker", (state) => {
+  const tokens = state.tokens;
+  for (const [i, token] of tokens.entries()) {
+    if (token.type !== "list_item_open" || tokens[i + 1]?.type !== "paragraph_open" || tokens[i + 2]?.type !== "inline") continue;
+    const inline = tokens[i + 2];
+    const marker = inline.content.match(/^\[([ xX])\][ \t]+/);
+    if (!marker) continue;
+    token.meta = { checked: marker[1] !== " " };
+    inline.content = inline.content.slice(marker[0].length);
+  }
+});
+tokenizer.core.ruler.after("inline", "safe_underline", (state) => {
+  for (const token of state.tokens) {
+    const opened = [];
+    for (const child of token.children ?? []) {
+      if (child.type !== "html_inline") continue;
+      if (/^<u>$/i.test(child.content)) opened.push(child);
+      else if (/^<\/u>$/i.test(child.content) && opened.length) {
+        const start = opened.pop()!;
+        start.type = "u_open";
+        child.type = "u_close";
+      } else child.type = "text";
+    }
+    for (const child of opened) child.type = "text";
+  }
+});
 tokenizer.core.ruler.after("text_join", "protected_tables", protectTables);
 
 const parser = new MarkdownParser(schema, tokenizer, {
   ...defaultMarkdownParser.tokens,
+  s: { mark: "strike" },
+  u: { mark: "underline" },
+  list_item: { block: "list_item", getAttrs: (token) => token.meta ?? {} },
   protected_table: { node: "protected_block", getAttrs: (token) => token.meta },
 });
 
 const serializer = new MarkdownSerializer({
   ...defaultMarkdownSerializer.nodes,
+  list_item(state, node) {
+    if (node.attrs.checked !== null) state.write(node.attrs.checked ? "[x] " : "[ ] ");
+    state.renderContent(node);
+  },
   protected_block(state, node) {
     const lines = (node.attrs.raw as string).split("\n");
     const prefix = lines[0].match(/^[ \t>]*/)?.[0] ?? "";
     state.text(lines.map((line) => line.startsWith(prefix) ? line.slice(prefix.length) : line).join("\n"), false);
     state.closeBlock(node);
   },
-}, defaultMarkdownSerializer.marks);
+}, { ...defaultMarkdownSerializer.marks, strike: { open: "~~", close: "~~", mixable: true }, underline: { open: "<u>", close: "</u>", mixable: true } });
 
 function protectTables(state: StateCore): void {
-  if (!state.tokens.some((token) => token.type === "table_open")) return;
+  if (state.env.kind === "location" || !state.tokens.some((token) => token.type === "table_open")) return;
   const { tableHtml } = state.env as { tableHtml: readonly string[] };
   const lines = state.src.split("\n");
   let tableIndex = 0;
@@ -144,6 +184,21 @@ export class MarkdownPage {
       line += lineBreaks(record.raw);
     }
     return line;
+  }
+
+  tableLine(node: PMNode, marker: number, firstLine: number): number {
+    const index = this.records.findIndex((record) => record.node === node || protectedTables(record.node).includes(node));
+    if (index < 0) return marker;
+    const record = this.records[index];
+    const line = this.lineAt(index, firstLine);
+    if (record.node === node) {
+      if (node.attrs.hidden || !node.attrs.html) return line;
+      const markers = [...String(node.attrs.html).matchAll(/data-table-line="(\d+)"/g)].map((match) => Number(match[1]));
+      return line + (marker - markers[0]);
+    }
+    const relative = protectedTables(record.node).indexOf(node);
+    const tokens = tokenizer.parse(record.raw, { kind: "location" }).filter((token) => token.type === "table_open");
+    return line + (tokens[relative]?.map?.[0] ?? 0);
   }
 
   update(doc: PMNode, firstLine: number): TextEdit | null | undefined {

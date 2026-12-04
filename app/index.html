@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-home="true">
+<html id="app" lang="zh-CN" data-home="true">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -9,7 +9,6 @@
     <link rel="stylesheet" href="/src/styles/status.css" />
     <link rel="stylesheet" href="/src/styles/workbench.css" />
     <link rel="stylesheet" href="/src/styles/reading-fonts.css" />
-    <link rel="stylesheet" href="/src/styles/quiet-themes.css" />
   </head>
   <body>
     <div id="window-resize-edges" aria-hidden="true">
@@ -22,11 +21,12 @@
     <header class="reader-bar" id="title-bar" data-tauri-drag-region>
       <img class="title-icon" src="./src-tauri/icons/icon.png?no-inline" alt="" width="17" height="17" data-tauri-drag-region />
       <button id="sidebar-shortcut" class="icon-button" type="button" title="打开文件夹以显示文档树" aria-label="打开文件夹以显示文档树" aria-controls="workspace-sidebar" aria-expanded="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
       </button>
-      <details class="title-menu">
+      <details class="title-menu" id="file-menu">
         <summary>文件</summary>
-        <div class="menu-panel">
+        <div class="menu-panel file-menu-panel">
+          <button id="file-home" type="button" disabled>首页</button>
           <button id="new-file" type="button" aria-keyshortcuts="Control+N Meta+N">新建 <kbd>Ctrl+N</kbd></button>
           <button id="open-file" type="button" aria-keyshortcuts="Control+O Meta+O">打开文件 <kbd>Ctrl+O</kbd></button>
           <div id="recent-file-branch" class="recent-file-branch">
@@ -34,26 +34,42 @@
             <div id="recent-file-menu" class="menu-panel recent-file-menu" aria-label="最近打开的文件" hidden></div>
           </div>
           <button id="open-folder" type="button" aria-keyshortcuts="Control+Shift+O Meta+Shift+O">打开文件夹 <kbd>Ctrl+Shift+O</kbd></button>
+          <div class="file-document-divider" role="separator"></div>
           <button id="save-file" type="button" aria-keyshortcuts="Control+S Meta+S" disabled>保存 <kbd>Ctrl+S</kbd></button>
+          <button id="find-document" type="button" aria-keyshortcuts="Control+F Meta+F" disabled>在文档中查找 <kbd>Ctrl+F</kbd></button>
           <button id="copy-markdown" type="button" disabled>复制全文 .md 源码</button>
-          <fieldset class="file-exports"><legend>导出</legend>
-            <button type="button" data-export="markdown" disabled>Markdown</button>
-            <button type="button" data-export="html" disabled>HTML</button>
-            <button type="button" data-export="pdf" disabled>PDF</button>
-          </fieldset>
+          <div class="file-exports">
+            <button id="file-export-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="file-export-menu">
+              <span>导出</span><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
+            </button>
+            <div id="file-export-menu" role="menu" aria-label="导出格式" hidden>
+              <button type="button" role="menuitem" tabindex="-1" data-export="markdown" disabled>Markdown (.md)</button>
+              <button type="button" role="menuitem" tabindex="-1" data-export="html" disabled>HTML (.html)</button>
+              <button type="button" role="menuitem" tabindex="-1" data-export="pdf" disabled>PDF</button>
+            </div>
+          </div>
         </div>
       </details>
-      <details class="title-menu">
+      <details class="title-menu" id="view-menu">
         <summary>视图</summary>
         <div class="menu-panel view-menu">
-          <section class="menu-group" aria-label="阅读画布">
+          <section class="view-section" aria-label="外观样式">
+            <button id="view-theme-picker" type="button" class="menu-row" aria-expanded="false" aria-controls="theme-picker-menu">
+              <span>主题与配色</span><span class="view-theme-value"><i aria-hidden="true"></i><span data-appearance-summary></span></span>
+            </button>
+            <label class="menu-row"><span>文档字体</span><select class="appearance-select" data-document-font></select></label>
+            <button id="setting-body-layout" type="button" class="menu-row" aria-controls="body-layout-panel" hidden><span>正文与段落</span><span data-body-size>14 px</span></button>
+            <label class="menu-row"><span>毛玻璃效果</span><input id="glass-setting" type="checkbox" /></label>
+            <button id="open-reading-styles" type="button" class="menu-row" aria-haspopup="dialog">自定义文档样式…</button>
+          </section>
+          <section class="view-section" aria-label="阅读画布">
             <fieldset><legend>正文宽度 <output id="view-width"></output></legend>
               <button type="button" data-width="600">窄</button><button type="button" data-width="760">标准</button>
               <button type="button" data-width="960">宽</button><button type="button" data-width="full">全宽</button>
             </fieldset>
             <button id="toggle-paper" type="button" class="menu-row" aria-pressed="false">纸张模式 <span id="view-paper-state"></span></button>
           </section>
-          <section class="menu-group" aria-label="工作台组件">
+          <section class="view-section" aria-label="工作台组件">
             <button id="toggle-sidebar" type="button" class="menu-row" aria-expanded="false" aria-controls="workspace-sidebar">文档树侧栏 <span id="view-sidebar-state"></span></button>
             <label class="menu-row">右侧大纲
               <select id="view-outline" class="appearance-select"><option value="ruler">刻度尺</option><option value="outline">大纲</option><option value="hidden">隐藏</option></select>
@@ -63,37 +79,22 @@
             </label>
             <button id="toggle-status" type="button" class="menu-row" aria-pressed="true">字数胶囊 <span id="view-status-state"></span></button>
           </section>
-          <section class="menu-group">
+          <section class="view-section">
             <button id="view-focus" type="button" class="menu-row" hidden>专注模式</button>
             <button id="show-home" type="button" class="menu-row" hidden>返回首页</button>
+            <details id="extra-edit-commands" hidden>
+              <summary class="menu-row">其他编辑命令</summary>
+              <div id="extra-edit-actions"></div>
+            </details>
           </section>
         </div>
       </details>
-      <details class="title-menu">
+      <details class="title-menu" id="settings-menu">
         <summary>设置</summary>
         <div class="menu-panel settings-panel">
-          <section class="menu-group" aria-labelledby="settings-appearance">
-            <h3 id="settings-appearance">外观</h3>
-            <label>文档字体 <select class="appearance-select" data-document-font></select></label>
-            <button id="setting-body-layout" type="button" class="menu-row" aria-controls="body-layout-panel" hidden>正文与段落 <span data-body-size>14 px</span></button>
-            <label>界面主题 <select class="appearance-select" data-theme-select></select></label>
-            <label>毛玻璃效果<input id="glass-setting" type="checkbox" /></label>
-            <button id="open-reading-styles" type="button" class="menu-row" aria-haspopup="dialog">自定义文档样式…</button>
-            <details class="reading-font-controls">
-              <summary>按语种调整字体</summary>
-              <label for="reading-font-cjk">中文
-                <select id="reading-font-cjk" class="appearance-select">
-                  <option value="system">系统默认</option><option value="noto">Noto Sans SC</option><option value="wenkai">霞鹜文楷 Lite</option>
-                </select>
-              </label>
-              <label for="reading-font-latin">英文
-                <select id="reading-font-latin" class="appearance-select">
-                  <option value="system">系统默认</option><option value="noto">Noto Sans</option><option value="wenkai">霞鹜文楷 Lite</option>
-                </select>
-              </label>
-            </details>
-          </section>
-          <section class="menu-group" aria-labelledby="settings-documents">
+          <header class="preferences-header"><strong>偏好设置</strong><button id="close-preferences" type="button" aria-label="关闭偏好设置">✕</button></header>
+          <div class="preferences-content">
+          <section class="preference-group" aria-labelledby="settings-documents">
             <h3 id="settings-documents">文件与保存</h3>
             <label>文档打开方式
               <select id="document-open-mode" class="appearance-select"><option value="single">单文档</option><option value="tabs">多标签</option></select>
@@ -106,14 +107,30 @@
               </select>
             </label>
           </section>
-          <section class="menu-group" aria-labelledby="settings-editing">
+          <section class="preference-group" aria-labelledby="settings-editing">
             <h3 id="settings-editing">编辑与提示</h3>
+            <label>高亮当前编辑块<input id="highlight-editing-block" type="checkbox" /></label>
             <label>即时编辑语法提示<input id="instant-gutters" type="checkbox" checked /></label>
             <label>持续保留仅提示信息<input id="keep-notices" type="checkbox" /></label>
           </section>
+          <details class="reading-font-controls">
+            <summary>按语种调整字体</summary>
+            <label for="reading-font-cjk">中文
+              <select id="reading-font-cjk" class="appearance-select">
+                <option value="system">系统默认</option><option value="noto">Noto Sans SC</option><option value="wenkai">霞鹜文楷 Lite</option>
+              </select>
+            </label>
+            <label for="reading-font-latin">英文
+              <select id="reading-font-latin" class="appearance-select">
+                <option value="system">系统默认</option><option value="noto">Noto Sans</option><option value="wenkai">霞鹜文楷 Lite</option>
+              </select>
+            </label>
+          </details>
           <button id="check-app-update" type="button" aria-haspopup="dialog" hidden>检查更新</button>
+          </div>
         </div>
       </details>
+      <button id="open-about" class="title-about" type="button" aria-haspopup="dialog" aria-controls="about-dialog">关于</button>
       <span id="file-name" class="file-name" data-tauri-drag-region hidden></span>
       <nav id="document-tabs" class="document-tabs" aria-label="打开的文档" hidden>
         <div id="document-tab-strip" class="document-tab-strip"></div>
@@ -123,6 +140,7 @@
         </details>
       </nav>
       <span class="title-spacer" data-tauri-drag-region></span>
+      <div class="title-right">
       <span id="html-state" class="html-state" hidden>HTML · 离线只读</span>
       <div id="save-indicator" class="save-indicator" hidden>
         <span id="save-state" class="save-state" role="status" tabindex="0" aria-describedby="save-details"></span>
@@ -133,50 +151,69 @@
         </div>
       </div>
       <button id="enter-focus" class="icon-button" type="button" title="进入专注模式" aria-label="进入专注模式" hidden>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
       </button>
       <div id="view-modes" class="view-modes" role="group" aria-label="文档模式" hidden>
-        <button id="preview-mode" type="button" aria-pressed="true">预览</button>
-        <button id="edit-mode" type="button" aria-pressed="false">编辑</button>
+        <div class="mode-segments">
+          <button id="preview-mode" type="button" aria-label="预览" aria-pressed="true">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/></svg>
+          </button>
+          <button id="edit-mode" type="button" aria-label="编辑" aria-pressed="false">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z"/></svg>
+          </button>
+        </div>
         <details id="editor-modes" class="editor-modes">
-          <summary aria-label="选择编辑模式" title="选择编辑模式">⋯</summary>
+          <summary aria-label="选择编辑模式" title="编辑方式：即时或源码"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></summary>
           <div class="editor-mode-menu" role="group" aria-label="编辑子模式">
-            <button id="instant-mode" type="button" aria-pressed="false">即时模式</button>
-            <button id="source-mode" type="button" aria-pressed="false">源码模式</button>
+            <div class="editor-menu-label">编辑模式类型</div>
+            <button id="instant-mode" type="button" aria-pressed="false">即时模式（所见即所得）</button>
+            <button id="source-mode" type="button" aria-pressed="false">源码模式（.md 纯文本）</button>
           </div>
         </details>
+        <button id="title-document-find" type="button" aria-label="文内查找" aria-controls="document-find" aria-expanded="false" aria-keyshortcuts="Control+F Meta+F" title="文内查找（Ctrl+F）">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="5.8"/><path d="m15 15 5 5"/></svg>
+        </button>
       </div>
       <div class="window-actions">
-        <button id="win-min" type="button" title="最小化" aria-label="最小化"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M3 8h10"/></svg></button>
-        <button id="win-max" type="button" title="最大化" aria-label="最大化"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path class="maximize-icon" d="M3 3h10v10H3z"/><path class="restore-icon" d="M5 5h8v8H5zM3 10V3h7"/></svg></button>
-        <button id="win-close" type="button" title="关闭" aria-label="关闭"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
+        <button id="win-min" type="button" title="最小化" aria-label="最小化"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 8h10"/></svg></button>
+        <button id="win-max" type="button" title="最大化" aria-label="最大化"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect class="maximize-icon" x="2.5" y="2.5" width="11" height="11" rx="1"/><rect class="restore-icon" x="2" y="4.5" width="9" height="9" rx="1"/><path class="restore-icon" d="M5 4.5V2.5h8.5V11H11.5"/></svg></button>
+        <button id="win-close" type="button" title="关闭" aria-label="关闭"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="m3.5 3.5 9 9m0-9-9 9"/></svg></button>
+      </div>
       </div>
     </header>
     <div id="focus-controls" hidden>
-      <button id="exit-focus" type="button" title="退出专注模式 (Esc)">退出专注</button>
-      <details class="title-menu">
-        <summary aria-label="专注模式组件" title="开关组件">⌄</summary>
-        <div class="menu-panel settings-panel">
-          <label>工具 Dock<input id="focus-dock" type="checkbox" /></label>
-          <label>状态胶囊<input id="focus-status" type="checkbox" /></label>
-          <label>大纲视图<input id="focus-outline" type="checkbox" /></label>
-        </div>
-      </details>
+      <div class="focus-capsule">
+        <button id="exit-focus" type="button" title="退出专注模式 (Esc)">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>
+          <span>退出专注</span>
+        </button>
+        <span class="focus-capsule-divider" aria-hidden="true"></span>
+        <details class="title-menu">
+          <summary id="focus-menu-trigger" aria-label="开关组件" aria-controls="focus-components" title="开关组件">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </summary>
+          <div id="focus-components" class="menu-panel settings-panel">
+            <label>工具 Dock<input id="focus-dock" type="checkbox" /></label>
+            <label>状态胶囊<input id="focus-status" type="checkbox" /></label>
+            <label>大纲视图<input id="focus-outline" type="checkbox" /></label>
+          </div>
+        </details>
+      </div>
     </div>
     <div class="workbench" id="workbench">
       <aside id="workspace-sidebar" aria-label="文档树" inert>
         <div class="tree-header">
-          <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3z"/></svg>
+          <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           <span id="workspace-name"></span>
           <span id="workspace-count" title="文档数"></span>
           <button id="tree-new-file" class="icon-button" type="button" aria-label="新建 Markdown 文档" title="新建 Markdown 文档">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           </button>
           <button id="change-folder" class="icon-button" type="button" aria-label="打开其他文件夹" title="打开其他文件夹">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 19V5h6l2 2h10v3M3 19h16l3-9H7z"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v1H2V6z"/><path d="M2 10h20l-1.6 8.4A2 2 0 0 1 18.4 20H5.6a2 2 0 0 1-2-1.6L2 10z"/></svg>
           </button>
         </div>
-        <input id="tree-filter" type="search" placeholder="筛选文件名" aria-label="筛选文件名" />
+        <input id="tree-filter" type="search" placeholder="筛选 .md 文件..." aria-label="筛选 Markdown 文件名" />
         <div id="file-tree" role="tree" aria-label="工作区文档" tabindex="0"></div>
         <div id="sidebar-resize" class="resize-handle" role="separator" tabindex="0" aria-label="文档树宽度" aria-orientation="vertical" aria-valuemin="180" aria-valuemax="460"></div>
       </aside>
@@ -189,7 +226,16 @@
           <button id="dock-body-layout" class="dock-size-button" type="button" aria-expanded="false" aria-controls="body-layout-panel" title="调整正文与段落">
             <span class="dock-size-label">字号</span><span data-body-size>14 px</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
           </button>
-          <label><span>主题</span><select data-theme-select class="appearance-select" aria-label="界面主题" title="界面主题"></select></label>
+          <div class="toolbar-theme-group">
+            <button id="dock-theme-picker" class="toolbar-theme-btn" type="button" aria-expanded="false" aria-controls="theme-picker-menu" title="选择主题风格与配色">
+              <span class="dock-size-label">外观</span><span class="theme-mini-dot" aria-hidden="true"></span>
+              <span data-appearance-summary></span><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m4 6 4 4 4-4"/></svg>
+            </button>
+            <button id="dock-color-mode" class="toolbar-mode-toggle" type="button">
+              <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+              <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            </button>
+          </div>
           <button id="dock-reading-styles" type="button" aria-label="预览并自定义文档样式" title="预览并自定义文档样式" aria-haspopup="dialog">样式…</button>
         </div>
         <button id="dock-to-bottom" class="move-dock" type="button" title="切换为底部浮动工具栏" aria-label="切换为底部浮动工具栏">
@@ -261,11 +307,47 @@
       </div>
       </div>
     </div>
+    <div id="theme-picker-menu" popover aria-label="主题与配色">
+      <section aria-labelledby="theme-style-heading">
+        <div class="theme-picker-heading"><h2 id="theme-style-heading">主题风格</h2><span data-style-name></span></div>
+        <div class="style-preview-grid" role="group" aria-label="主题风格"></div>
+      </section>
+      <section aria-labelledby="theme-palette-heading">
+        <div class="theme-picker-heading"><h2 id="theme-palette-heading">主题色</h2><span data-palette-name></span></div>
+        <div class="palette-groups" role="group" aria-label="主题色"></div>
+      </section>
+    </div>
+    <section id="document-find" aria-label="文内查找" hidden>
+      <div class="document-find-field">
+        <input id="document-find-input" type="search" aria-label="查找当前文档" placeholder="查找当前文档" autocomplete="off" />
+        <output id="document-find-count" aria-live="polite"></output>
+      </div>
+      <button id="document-find-prev" type="button" aria-label="上一处匹配" title="上一处（Shift+Enter）">
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5-5 5 5"/></svg>
+      </button>
+      <button id="document-find-next" type="button" aria-label="下一处匹配" title="下一处（Enter）">
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 5 5 5-5"/></svg>
+      </button>
+      <button id="document-find-close" type="button" aria-label="关闭查找" title="关闭（Esc）">
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m6 6 8 8m0-8-8 8"/></svg>
+      </button>
+    </section>
     <section id="body-layout-panel" class="body-layout-panel" popover aria-labelledby="body-layout-title">
       <header><h2 id="body-layout-title">正文与段落</h2><button id="reset-body-layout" type="button">恢复默认</button></header>
       <div class="body-layout-values"></div>
       <p id="body-layout-source-hint" hidden>在预览或即时编辑中查看排版变化。</p>
     </section>
+    <dialog id="about-dialog" aria-labelledby="about-title">
+      <header>
+        <img src="./src-tauri/icons/icon.png?no-inline" width="28" height="28" alt="" />
+        <h2 id="about-title">关于 JustMD</h2>
+        <form method="dialog"><button autofocus title="关闭（Esc）" aria-label="关闭关于页">✕</button></form>
+      </header>
+      <dl>
+        <div><dt>项目版本</dt><dd id="about-version">—</dd></div>
+        <div><dt>GitHub 仓库</dt><dd><a id="about-github" href="https://github.com/maxxie6418/JustMD">https://github.com/maxxie6418/JustMD</a></dd></div>
+      </dl>
+    </dialog>
     <dialog id="conflict-dialog" class="conflict-dialog" aria-labelledby="conflict-title">
       <header class="conflict-header">
         <span id="conflict-dot" class="notice-dot" role="img"></span>

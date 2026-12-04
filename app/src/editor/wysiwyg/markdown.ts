@@ -140,11 +140,15 @@ export function safeHref(value: string): string {
   }
 }
 
+export function isBlankParagraph(node: PMNode | null): boolean {
+  return node?.type === schema.nodes.paragraph && node.childCount === 0;
+}
+
 export class MarkdownPage {
   private records: Record[] = [];
   private tail = "";
 
-  constructor(pieces: InstantPiece[], private readonly references: References) {
+  constructor(pieces: InstantPiece[], private readonly references: References, private readonly finalPage = false) {
     let prefix = "";
     for (const piece of pieces) {
       if (piece.kind === "space") {
@@ -164,7 +168,7 @@ export class MarkdownPage {
       this.records.push({ node, raw, prefix });
       prefix = piece.raw.slice(raw.length);
     }
-    if (!this.records.some(({ node }) => node.type !== schema.nodes.protected_block)) {
+    if (!this.finalPage && !this.records.some(({ node }) => node.type !== schema.nodes.protected_block)) {
       this.records.push({ node: schema.nodes.paragraph.create(), raw: "", prefix });
       prefix = "";
     }
@@ -172,7 +176,9 @@ export class MarkdownPage {
   }
 
   get doc(): PMNode {
-    return schema.topNodeType.create(null, this.records.map(({ node }) => node));
+    const nodes = this.records.map(({ node }) => node);
+    if (this.finalPage) nodes.push(schema.nodes.paragraph.create());
+    return schema.topNodeType.create(null, nodes);
   }
 
   lineAt(nodeIndex: number, firstLine: number): number {
@@ -185,9 +191,21 @@ export class MarkdownPage {
     return line;
   }
 
+  previewUpdate(doc: PMNode, firstLine: number): TextEdit | null | undefined {
+    const records = this.records;
+    const tail = this.tail;
+    try {
+      return this.update(doc, firstLine);
+    } finally {
+      this.records = records;
+      this.tail = tail;
+    }
+  }
+
   update(doc: PMNode, firstLine: number): TextEdit | null | undefined {
     const nodes: PMNode[] = [];
     doc.forEach((node) => nodes.push(node));
+    if (this.finalPage && isBlankParagraph(doc.lastChild)) nodes.pop();
     const old = this.records;
     let start = 0;
     while (start < old.length && start < nodes.length && old[start].node.eq(nodes[start])) start++;

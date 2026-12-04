@@ -321,11 +321,72 @@
   --flat-shadow: 0 1px 3px rgb(var(--shadow-rgb) / calc(0.06 + 0.18 * var(--is-dark)));
 }
 
+#doc-container {
+  --syntax-keyword: color-mix(in srgb, var(--primary) 12%, light-dark(#773d9a, #d8adf3));
+  --syntax-string: color-mix(in srgb, var(--primary) 12%, light-dark(#365e27, #a6d0a4));
+  --syntax-number: color-mix(in srgb, var(--primary) 12%, light-dark(#804117, #edb68c));
+  --syntax-comment: var(--muted-foreground);
+}
+
+.prototype-syntax-keyword { color: var(--syntax-keyword); }
+.prototype-syntax-string { color: var(--syntax-string); }
+.prototype-syntax-number { color: var(--syntax-number); }
+.prototype-syntax-comment { color: var(--syntax-comment); }
+
+/* Blend native document selection into the current reading surface. */
+#doc-container {
+  --selection-surface: var(--content, var(--background, #fff));
+  --selection-tone: calc(23% + 8% * var(--is-dark, 0));
+  --selection-background: color-mix(in srgb, var(--primary, #496579) var(--selection-tone), var(--selection-surface));
+}
+
+#doc-container.is-paper-mode {
+  --selection-surface: var(--paper-sheet, var(--content, #fff));
+}
+
+#doc-container ::selection {
+  background-color: var(--selection-background);
+  color: var(--foreground, #2c2e2d);
+  text-shadow: none;
+}
+
+#rounded-text-selection {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+#rounded-text-selection > span {
+  position: absolute;
+  background-color: var(--selection-background);
+  border-radius: 2px;
+}
+
+#doc-container.has-rounded-selection > :is(#rendered-view, #source-view) {
+  position: relative;
+  z-index: 1;
+}
+
+#doc-container.has-rounded-selection ::selection {
+  background-color: transparent;
+}
+
+@media (forced-colors: active) {
+  #rounded-text-selection { display: none; }
+  #doc-container { --selection-background: Highlight; }
+  #doc-container:not(.has-rounded-selection) ::selection, #doc-container.has-rounded-selection ::selection {
+    background-color: Highlight;
+    color: HighlightText;
+  }
+}
+
 /* Shared Base Polishing across all combinations */
 #app[data-ui-style],
 #app[data-ui-style] ~ #proto-console {
-  & ::selection { color: var(--primary-foreground); background: var(--primary); }
-  & :is(button, a, select, input, [tabindex="0"]):focus-visible {
+  & :where(:not(#doc-container *))::selection { color: var(--primary-foreground); background: var(--primary); }
+  & :is(button, a, select, input, [tabindex="0"]):where(:not(#document-find-input)):focus-visible {
     outline: 2px solid var(--primary);
     outline-offset: -2px;
   }
@@ -430,6 +491,8 @@
   & .welcome-recent-list button { border-radius: var(--style-radius-sm); }
 
   & .doc-styled code { background: color-mix(in srgb, var(--foreground) 5.5%, transparent); border-radius: 4px; }
+  & .doc-styled code.is-selected-inline-code { background: var(--selection-background); border-radius: 0; }
+  & .has-rounded-selection .doc-styled code.is-selected-inline-code { background: transparent; }
   & :is(.doc-figure, .doc-code-sample) {
     background: color-mix(in srgb, var(--foreground) 2.5%, var(--content));
     border-color: color-mix(in srgb, var(--foreground) 5%, transparent);
@@ -458,6 +521,7 @@
   --style-radius-md: 8px;
   --style-radius-lg: 10px;
   --sheet-desk-bg: color-mix(in srgb, var(--foreground) calc(4% + 2% * var(--is-dark)), var(--paper-desk));
+  --theme-canvas-surface: var(--sheet-desk-bg);
   --thumb-topbar-bg: var(--sheet-desk-bg);
   --thumb-topbar-border: color-mix(in srgb, var(--border) 75%, transparent);
   --thumb-sidebar-border: color-mix(in srgb, var(--border) 75%, transparent);
@@ -488,7 +552,7 @@
       0 6px 0 -2px color-mix(in srgb, var(--foreground) calc(11% + 7% * var(--is-dark)), var(--border));
   }
   & #canvas-scroll {
-    background: var(--sheet-desk-bg);
+    background: var(--theme-canvas-surface);
   }
   & #doc-container {
     max-width: calc(100% - 24px) !important;
@@ -548,6 +612,7 @@
   --style-radius-md: 6px;
   --style-radius-lg: 8px;
   --editorial-desk-bg: color-mix(in srgb, var(--foreground) calc(2.5% + 1.5% * var(--is-dark)), var(--paper-desk));
+  --theme-canvas-surface: var(--editorial-desk-bg);
   --thumb-topbar-bg: var(--editorial-desk-bg);
   --thumb-topbar-border: var(--subtle-rule);
   --thumb-sidebar-border: var(--subtle-rule);
@@ -572,7 +637,7 @@
     padding: 30px 28px;
     box-shadow: var(--flat-shadow);
   }
-  & #canvas-scroll { background: var(--editorial-desk-bg); }
+  & #canvas-scroll { background: var(--theme-canvas-surface); }
   & #doc-container {
     max-width: calc(100% - 24px) !important;
     background: var(--paper-sheet);
@@ -824,10 +889,7 @@
     background: var(--card);
     box-shadow: var(--panel-shadow);
   }
-  & :is(#top-toolbar-items, #float-toolbar-items) button {
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--foreground) 3.5%, transparent);
-  }
+  & :is(#top-toolbar-items, #float-toolbar-items) button { border-radius: 999px; }
   & :is(#top-toolbar-items, #float-toolbar-items) button:hover { background: var(--accent); }
   & .dock-capsule, & #focus-exit-wrap > div:first-child {
     border-color: transparent;
@@ -1046,7 +1108,7 @@
 }
 
 /* --------------------------------------------------------------------------
-   Style 8: 极客 (mono) — Developer keycap dock, crisp square icons, terminal metadata
+   Style 8: 极客 (mono) — Compact dock, crisp square icons, terminal metadata
    -------------------------------------------------------------------------- */
 :is(#app, .style-preview-card)[data-ui-style="mono"],
 #app[data-ui-style="mono"] ~ #proto-console {
@@ -1091,7 +1153,7 @@
     background: var(--card);
     box-shadow: 0 1.5px 0 var(--border);
   }
-  /* Mechanical keycap Dock & Icon buttons */
+  /* Compact dock and square icon buttons */
   & #floating-edit-toolbar {
     border-radius: var(--style-radius-md);
     border: 1px solid var(--border);
@@ -1101,19 +1163,10 @@
     box-shadow: var(--panel-shadow);
   }
   & :is(#top-toolbar-items, #float-toolbar-items) { gap: 3px; }
-  & :is(#top-toolbar-items, #float-toolbar-items) button {
-    border-radius: var(--style-radius-sm);
-    border: 1px solid var(--border);
-    background: var(--card);
-    box-shadow: 0 1.5px 0 var(--border);
-  }
+  & :is(#top-toolbar-items, #float-toolbar-items) button { border-radius: var(--style-radius-sm); }
   & :is(#top-toolbar-items, #float-toolbar-items) button:hover {
-    border-color: var(--primary);
+    background: var(--accent);
     color: var(--primary);
-  }
-  & :is(#top-toolbar-items, #float-toolbar-items) button:active {
-    transform: translateY(1px);
-    box-shadow: none;
   }
   & .dock-capsule, & #focus-exit-wrap > div:first-child {
     border-radius: var(--style-radius-sm);

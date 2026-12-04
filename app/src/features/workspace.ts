@@ -17,7 +17,7 @@ interface Folder {
 }
 
 type Row = { folder: Folder; depth: number } | { file: Folder["files"][number]; depth: number };
-const rowHeight = 28;
+const rowHeight = 26;
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const folder = (name: string): Folder => ({ name, folders: new Map(), files: [], expanded: true });
 
@@ -59,7 +59,7 @@ export class WorkspaceTree {
     const title = document.querySelector<HTMLElement>("#workspace-name")!;
     title.textContent = listing.name;
     title.title = listing.path;
-    document.querySelector<HTMLElement>("#workspace-count")!.textContent = String(listing.files.length);
+    document.querySelector<HTMLElement>("#workspace-count")!.textContent = listing.files.length + " md";
     this.rebuild(true);
   }
 

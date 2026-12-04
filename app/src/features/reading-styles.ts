@@ -85,7 +85,8 @@ function applySetting(target: HTMLElement, setting: Setting, value: string): voi
 function decorationEnabled(toggle: NonNullable<Section["toggle"]>, values: Values): boolean {
   const selected = values[toggle.key];
   if (selected !== undefined) return selected === "true";
-  if (toggle.key === "h1-rule-enabled" && document.documentElement.dataset.theme?.startsWith("quiet-")) return false;
+  const style = document.documentElement.dataset.uiStyle;
+  if (toggle.key === "h1-rule-enabled" && (style === "seamless" || style === "soft" || style === "glass")) return false;
   return toggle.default;
 }
 
@@ -190,7 +191,7 @@ export function bindReadingStyles(closeMenus: () => void, onApply: () => void): 
 
   const bodyPanel = document.querySelector<HTMLElement>("#body-layout-panel")!;
   const bodyTrigger = document.querySelector<HTMLButtonElement>("#dock-body-layout")!;
-  const settingsTrigger = document.querySelector<HTMLButtonElement>("#setting-body-layout")!;
+  const viewTrigger = document.querySelector<HTMLButtonElement>("#setting-body-layout")!;
   const bodyValues = bodyPanel.querySelector<HTMLElement>(".body-layout-values")!;
   const sizeLabels = document.querySelectorAll<HTMLElement>("[data-body-size]");
   let anchor: HTMLElement | undefined;
@@ -220,7 +221,7 @@ export function bindReadingStyles(closeMenus: () => void, onApply: () => void): 
     if (event.detail === 0) bodyValues.querySelector("input")?.focus({ preventScroll: true });
   }
   bodyTrigger.onclick = (event) => showBodyPanel(bodyTrigger, event);
-  settingsTrigger.onclick = (event) => showBodyPanel(settingsTrigger.closest("details")!.querySelector("summary")!, event);
+  viewTrigger.onclick = (event) => showBodyPanel(viewTrigger.closest("details")!.querySelector("summary")!, event);
   bodyPanel.addEventListener("toggle", () => {
     bodyTrigger.setAttribute("aria-expanded", String(bodyPanel.matches(":popover-open") && anchor === bodyTrigger));
   });

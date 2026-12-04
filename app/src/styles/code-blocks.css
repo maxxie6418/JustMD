@@ -4,12 +4,29 @@
 .code-block-bar button { padding: 2px 5px; color: var(--muted-foreground); }
 .code-block-bar button:is(:hover, :focus-visible) { color: var(--primary); background: var(--card); }
 .markdown-preview .code-block pre { margin: 0; border: 0; border-radius: 0; }
+.code-block[data-mermaid] {
+  border-color: color-mix(in srgb, var(--foreground) 5%, transparent);
+  background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
+}
+.code-block[data-mermaid] .code-block-bar {
+  position: relative;
+  justify-content: space-between;
+  padding: 6px 12px;
+  border-bottom-color: transparent;
+  font: 12px/16px var(--mono-font);
+}
+.code-block[data-mermaid] .code-block-bar .mermaid-caption { margin-inline-end: 0; font-family: var(--app-font, system-ui); }
+.mermaid-actions { display: flex; gap: 4px; }
+.mermaid-actions button { border: 0; background: color-mix(in srgb, var(--foreground) 6%, transparent); }
+.code-block[data-mermaid-rendered] .mermaid-actions { position: absolute; inset-inline-end: 12px; opacity: 0; pointer-events: none; }
+.code-block[data-mermaid-rendered]:is(:hover, :focus-within) .mermaid-actions { opacity: 1; pointer-events: auto; }
+.code-block[data-mermaid-rendered]:is(:hover, :focus-within) .mermaid-caption { visibility: hidden; }
 .mermaid-diagram {
   display: grid;
   place-items: center;
   min-height: 55px;
-  padding: 18px;
-  background: var(--background);
+  padding: 16px;
+  background: transparent;
 }
-.mermaid-diagram svg { display: block; width: auto; height: auto; max-width: 100%; }
-.mermaid-diagram svg[aria-roledescription="flowchart-v2"] .node > rect.basic.label-container { rx: 6px; ry: 6px; }
+.mermaid-diagram svg { display: block; width: auto; height: auto; max-width: 100%; max-inline-size: min(100%, 660px); }
+.mermaid-diagram svg[aria-roledescription="flowchart-v2"] .node > rect.basic.label-container { rx: 8px; ry: 8px; }

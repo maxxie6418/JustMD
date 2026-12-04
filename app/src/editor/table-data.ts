@@ -22,6 +22,14 @@ export function readTableSchemas(text: string): TableSchemas {
 }
 
 export const cellText = (raw: string) => raw.replace(/\\\|/g, "|").trim();
+export function newMarkdownTable(text: string): string {
+  const rows = text ? text.split(/\r\n?|\n/).map((line) => {
+    const [first, ...rest] = line.split("\t");
+    return `| ${cellValue(first)} | ${cellValue(rest.join(" "))} |`;
+  }) : ["|  |  |"];
+  return ["| 列1 | 列2 |", "| --- | --- |", ...rows].join("\n");
+}
+
 export const cellValue = (text: string) => text.replace(/\r?\n/g, " ").replace(/(\\*)\|/g, (_, slashes: string) => slashes + (slashes.length % 2 === 0 ? "\\|" : "|"));
 
 type CellSource = { from: number; to: number; value: string };

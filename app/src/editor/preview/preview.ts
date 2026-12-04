@@ -88,6 +88,15 @@ export class PreviewView {
     if (anchor && !atEnd) this.viewport.restoreAnchor(this.readingBlocks(index), anchor);
   }
 
+  async findBlock(line: number): Promise<HTMLElement | undefined> {
+    const viewport = this.viewport;
+    const index = this.layout?.chunks.findIndex((chunk) => chunk.lastLine >= line) ?? -1;
+    if (!viewport || index < 0) return;
+    await this.showLine(line, false, { line, offset: 35 });
+    if (viewport !== this.viewport || this.root.hidden) return;
+    return this.readingBlocks(index).reverse().find((block) => block.line <= line)?.element;
+  }
+
   async showAnchor(id: string): Promise<boolean> {
     const viewport = this.viewport;
     const anchor = this.layout?.anchors.find((item) => item.id === id);

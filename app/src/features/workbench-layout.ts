@@ -18,7 +18,7 @@ export function readingWidth(requested: number, available = readingMax): number 
   return Math.min(cap, Math.max(Math.min(cap, 460), Math.round(requested)));
 }
 
-export function dockSpace(region: number, sidebar: number, capsule: number, content: number, insetLeft: number, insetRight: number) {
+export function dockSpace(region: number, sidebar: number, capsule: number, content: number, insetLeft: number, insetRight: number, contentLeft: number) {
   const statusLeft = region - sidebar >= 300 ? sidebar + gutter : gutter;
   const start = capsule ? statusLeft + capsule + gap : gutter;
   const end = region - gutter;
@@ -26,7 +26,7 @@ export function dockSpace(region: number, sidebar: number, capsule: number, cont
     statusLeft,
     start,
     end,
-    center: (region + insetLeft - insetRight) / 2,
+    center: contentLeft + ((content || region) + insetLeft - insetRight) / 2,
     width: Math.max(0, Math.min(end - start, content - insetLeft - insetRight)),
   };
 }

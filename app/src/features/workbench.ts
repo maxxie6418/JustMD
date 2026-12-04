@@ -1,22 +1,15 @@
+import { bindAppearance } from "./appearance";
+export { themeChanged } from "./appearance";
+import { bindFileExportMenu } from "./file-export-menu";
 import { formatting, type Formatting } from "../editor/formatting";
 import type { OutlineMode } from "./outline";
 import { desktopWidth, dockSpace, placeDock, readingMax, readingWidth, sidebarDefault, sidebarLimit, sidebarMax, sidebarMin } from "./workbench-layout";
 
-const themes = {
-  white: "极简白",
-  paper: "暖纸护眼",
-  dark: "夜间深色",
-  "soft-dark": "柔和深色",
-  "quiet-light": "留白浅色",
-  "quiet-dark": "留白深色",
-} as const;
-type Theme = keyof typeof themes;
 type Dock = "top" | "bottom" | "hidden";
 type Mode = "preview" | "instant" | "source";
 type WidthPreset = "600" | "760" | "960" | "full";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id)! as T;
-export const themeChanged = "justmd-theme-change";
 const svgNS = "http://www.w3.org/2000/svg";
 
 function formatIcon(path: string): SVGSVGElement {
@@ -76,9 +69,7 @@ export class Workbench {
   private readonly widthOutput = element<HTMLOutputElement>("width-feedback");
   private readonly handles = [...document.querySelectorAll<HTMLElement>(".reading-resize")];
   private readonly toolbar = document.createElement("div");
-  private readonly moreFormats = document.createElement("button");
-  private readonly extraFormats = document.createElement("div");
-  private theme = choice("theme", Object.keys(themes) as Theme[], "white");
+  private readonly extraFormats = element("extra-edit-commands");
   private outline = choice<OutlineMode>("outline", ["ruler", "outline", "hidden"], "ruler");
   private dock = choice<Dock>("dock", ["top", "bottom", "hidden"], "bottom");
   private paper = localStorage.getItem("justmd.paper") === "true";
@@ -104,6 +95,7 @@ export class Workbench {
   constructor(private readonly actions: {
     outline: (mode: OutlineMode, shown: boolean) => void;
     chooseWorkspace: () => void;
+    startEditing: () => void;
     format: (command: Formatting) => void;
     widthChanged: () => void;
   }) {
@@ -112,16 +104,12 @@ export class Workbench {
     this.toolbar.setAttribute("aria-label", "编辑工具栏");
     const commands = document.createElement("div");
     commands.className = "format-commands";
-    this.extraFormats.className = "format-extra-menu";
-    this.extraFormats.id = "format-extra-menu";
-    this.extraFormats.popover = "auto";
-    this.extraFormats.setAttribute("aria-label", "更多编辑命令");
     for (const tool of formatting) {
       const control = document.createElement("button");
       control.type = "button";
       control.dataset.format = tool.id;
       const secondary = "secondary" in tool;
-      if (tool.id === "bold" || tool.id === "quote" || tool.id === "code") {
+      if (tool.id === "code" || tool.id === "quote" || tool.id === "mermaid") {
         const divider = document.createElement("span");
         divider.className = "format-divider";
         divider.setAttribute("aria-hidden", "true");
@@ -133,37 +121,26 @@ export class Workbench {
       control.setAttribute("aria-label", tool.title);
       control.addEventListener("pointerdown", (event) => { if (event.pointerType === "mouse") event.preventDefault(); });
       control.addEventListener("click", () => {
-        if (secondary) this.extraFormats.hidePopover();
+        if (secondary) this.closeMenus();
         actions.format(tool.id);
       });
-      (secondary ? this.extraFormats : commands).append(control);
+      (secondary ? element("extra-edit-actions") : commands).append(control);
     }
-    this.moreFormats.type = "button";
-    this.moreFormats.className = "more-formats";
-    this.moreFormats.title = "更多编辑命令";
-    this.moreFormats.setAttribute("aria-label", this.moreFormats.title);
-    this.moreFormats.setAttribute("aria-controls", this.extraFormats.id);
-    this.moreFormats.setAttribute("aria-expanded", "false");
-    this.moreFormats.append(formatIcon("M5 12h.01m6.99 0h.01m6.99 0h.01"));
-    this.moreFormats.addEventListener("pointerdown", (event) => { if (event.pointerType === "mouse") event.preventDefault(); });
-    this.moreFormats.addEventListener("click", () => {
-      if (this.extraFormats.togglePopover()) positionAnchoredPopover(this.extraFormats, this.moreFormats);
-    });
-    this.extraFormats.addEventListener("toggle", () => this.moreFormats.setAttribute("aria-expanded", String(this.extraFormats.matches(":popover-open"))));
-    this.toolbar.append(commands, this.moreFormats);
-    document.body.append(this.extraFormats);
+    this.toolbar.append(commands);
     for (const [id, dock] of [["dock-to-top", "top"], ["dock-to-bottom", "bottom"]] as const) {
       const button = element(id);
       button.addEventListener("pointerdown", (event) => { if (event.pointerType === "mouse") event.preventDefault(); });
       button.addEventListener("click", () => this.setDock(dock));
     }
+    bindFileExportMenu(element<HTMLDetailsElement>("file-menu"));
+    bindAppearance(() => this.closeMenus());
     this.bindChoices();
     this.bindFocus();
     this.bindResize(element("sidebar-resize"), () => this.sidebarNode.offsetWidth,
-      (width) => this.setSidebarWidth(width), 1);
+      (width) => this.setSidebarWidth(width), 1, (width) => `文档树 ${width} px`);
     for (const handle of this.handles) {
       this.bindResize(handle, () => this.documentWidth(), (width) => this.setReadingWidth(width, true),
-        handle.dataset.side === "left" ? -2 : 2);
+        handle.dataset.side === "left" ? -2 : 2, (width) => `${width} px`);
       const restore = () => this.setReadingWidth(this.readingPreset === "full" ? "full" : Number(this.readingPreset), false);
       handle.addEventListener("dblclick", restore);
       handle.addEventListener("keydown", (event) => {
@@ -243,15 +220,11 @@ export class Workbench {
         this.setReadingWidth(preset === "full" ? "full" : Number(preset), false);
       });
     }
-    for (const select of document.querySelectorAll<HTMLSelectElement>("select[data-theme-select]")) {
-      select.replaceChildren(...Object.entries(themes).map(([value, title]) => new Option(title, value)));
-      select.addEventListener("change", () => {
-        this.theme = select.value as Theme;
-        store("theme", this.theme);
-        this.render();
-        this.root.dispatchEvent(new Event(themeChanged));
-      });
-    }
+    element("close-preferences").addEventListener("click", () => {
+      const settings = element<HTMLDetailsElement>("settings-menu");
+      settings.open = false;
+      settings.querySelector("summary")?.focus({ preventScroll: true });
+    });
     const outlineSelect = element<HTMLSelectElement>("view-outline");
     outlineSelect.addEventListener("change", () => this.setOutline(outlineSelect.value as OutlineMode));
     const dockSelect = element<HTMLSelectElement>("view-dock");
@@ -280,7 +253,11 @@ export class Workbench {
     element("view-focus").addEventListener("click", () => this.setFocus(true));
     element("exit-focus").addEventListener("click", () => this.setFocus(false));
     const options = {
-      "focus-dock": (checked: boolean) => { this.focusDock = checked; store("focusDock", checked); },
+      "focus-dock": (checked: boolean) => {
+        this.focusDock = checked;
+        store("focusDock", checked);
+        if (checked && this.mode === "preview") this.actions.startEditing();
+      },
       "focus-status": (checked: boolean) => { this.focusStatus = checked; store("focusStatus", checked); },
       "focus-outline": (checked: boolean) => { this.focusOutline = checked; store("focusOutline", checked); },
     };
@@ -339,14 +316,19 @@ export class Workbench {
     this.readingWidth = width;
     store("readingWidth", width);
     this.render();
-    if (duringResize) this.showWidth("正文", this.documentWidth());
+    if (duringResize) {
+      const current = this.documentWidth();
+      const maximum = Math.min(readingMax, Math.round(this.canvasContentWidth()));
+      this.showWidth(`${current} px${current >= maximum - 2 ? "（安全边界）" : ""}`);
+    }
   }
 
   private setSidebarWidth(width: number): void {
-    this.sidebarWidth = Math.min(this.sidebarLimit(), Math.max(sidebarMin, Math.round(width)));
+    const limit = this.sidebarLimit();
+    this.sidebarWidth = Math.min(limit, Math.max(sidebarMin, Math.round(width)));
     store("sidebarWidth", this.sidebarWidth);
     this.render();
-    this.showWidth("侧栏", element("workspace-sidebar").offsetWidth);
+    this.showWidth(`文档树 ${this.sidebarWidth} px${Math.round(width) > limit ? "（已到上限）" : ""}`);
   }
 
   private sidebarLimit(): number {
@@ -358,17 +340,25 @@ export class Workbench {
     return this.canvas.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   }
 
-  private showWidth(label: string, width: number): void {
-    this.widthOutput.value = label + " " + width + " px";
+  private showWidth(value: string): void {
+    this.widthOutput.value = value;
     this.widthOutput.hidden = false;
     clearTimeout(this.widthTimer);
-    this.widthTimer = window.setTimeout(() => { this.widthOutput.hidden = true; }, 750);
+    if (!this.root.hasAttribute("data-workbench-resizing")) {
+      this.widthTimer = window.setTimeout(() => { this.widthOutput.hidden = true; }, 750);
+    }
   }
 
-  private bindResize(handle: HTMLElement, measure: () => number, update: (width: number) => void, scale: number): void {
+  private bindResize(
+    handle: HTMLElement,
+    measure: () => number,
+    update: (width: number) => void,
+    scale: number,
+    widthLabel: (width: number) => string,
+  ): void {
     let listening = false;
     handle.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || listening) return;
+      if (event.button !== 0 || !event.isPrimary || listening) return;
       event.preventDefault();
       listening = true;
       const listeners = new AbortController();
@@ -393,6 +383,8 @@ export class Workbench {
         }
         if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
         handle.removeAttribute("data-dragging");
+        this.root.removeAttribute("data-workbench-resizing");
+        this.widthOutput.hidden = true;
         listening = false;
       };
       const endPointer = (ended: PointerEvent) => { if (ended.pointerId === pointer) finish(); };
@@ -407,9 +399,12 @@ export class Workbench {
       }, options);
       document.addEventListener("pointerup", endPointer, options);
       document.addEventListener("pointercancel", endPointer, options);
+      handle.addEventListener("lostpointercapture", endPointer, options);
       window.addEventListener("blur", finish, options);
       handle.setPointerCapture(pointer);
-      handle.toggleAttribute("data-dragging", true);
+      handle.setAttribute("data-dragging", "");
+      this.root.setAttribute("data-workbench-resizing", "");
+      this.showWidth(widthLabel(width));
     });
     handle.addEventListener("keydown", (event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -421,13 +416,14 @@ export class Workbench {
   private render(): void {
     const data = this.root.dataset;
     Object.assign(data, {
-      theme: this.theme, paper: String(this.paper), glass: String(this.glass),
+      paper: String(this.paper), glass: String(this.glass),
       focus: String(this.focused), hasDocument: String(this.hasDocument), fullWidth: String(this.readingWidth === "full"),
     });
     if (this.readingWidth !== "full") this.root.style.setProperty("--reading-width", this.readingWidth + "px");
     element("document-sheet").hidden = element("reading-handles").hidden = !this.hasDocument;
     const desktop = innerWidth >= desktopWidth;
     const sidebarOpen = !this.focused && this.hasWorkspace && (desktop ? this.sidebar : this.narrowSidebar);
+    data.hasWorkspace = String(this.hasWorkspace);
     data.sidebarOpen = String(sidebarOpen);
     this.sidebarNode.inert = !sidebarOpen;
     const sidebarLabel = !this.hasWorkspace ? "打开文件夹以显示文档树" : sidebarOpen ? "收起文档树" : "展开文档树";
@@ -448,13 +444,13 @@ export class Workbench {
     element<HTMLInputElement>("focus-dock").checked = this.focusDock;
     element<HTMLInputElement>("focus-status").checked = this.focusStatus;
     element<HTMLInputElement>("focus-outline").checked = this.focusOutline;
-    for (const select of document.querySelectorAll<HTMLSelectElement>("select[data-theme-select]")) select.value = this.theme;
     element<HTMLSelectElement>("view-outline").value = this.outline;
     element<HTMLSelectElement>("view-dock").value = this.dock;
     element("toggle-status").setAttribute("aria-pressed", String(this.showStatus));
     element("view-status-state").textContent = this.showStatus ? "显示中" : "已隐藏";
     data.showStatusCapsule = String(this.showStatus || this.focused);
     this.mark("width", this.readingPreset);
+    this.extraFormats.hidden = !this.hasDocument || this.mode === "preview";
     const dock = !this.hasDocument || this.mode === "preview" ? "hidden" : this.focused ? (this.focusDock ? "bottom" : "hidden") : this.dock;
     this.region.toggleAttribute("data-reserve-top", this.hasDocument && !this.focused && this.dock === "top");
     this.toolbar.dataset.mode = this.mode;
@@ -466,7 +462,7 @@ export class Workbench {
     if (dock !== "hidden") {
       const parent = dock === "top" ? this.topSlot : this.bottomSlot;
       if (this.toolbar.parentElement !== parent) parent.append(this.toolbar);
-    } else this.extraFormats.hidePopover();
+    }
     this.status.hidden = this.focused && !this.focusStatus;
     this.actions.outline(this.outline, !this.focused || this.focusOutline);
     this.geometry();
@@ -491,7 +487,7 @@ export class Workbench {
       const sidebarSpace = open && desktop ? drawerWidth : 0;
       const canvasStyle = getComputedStyle(this.canvas);
       const space = dockSpace(region.width, sidebarSpace, element("status-capsule").offsetWidth, this.canvas.clientWidth,
-        parseFloat(canvasStyle.paddingLeft), parseFloat(canvasStyle.paddingRight));
+        parseFloat(canvasStyle.paddingLeft), parseFloat(canvasStyle.paddingRight), this.canvas.clientLeft);
       this.region.style.setProperty("--dock-width", space.width + "px");
       const placement = placeDock(space, this.bottomDock.offsetWidth, this.bottomDock.offsetHeight, !this.bottomDock.hidden);
       this.region.style.setProperty("--dock-center", placement.dockCenter + "px");
@@ -504,7 +500,6 @@ export class Workbench {
       element("sidebar-resize").setAttribute("aria-valuenow", String(this.sidebarWidth));
       for (const handle of this.handles) handle.setAttribute("aria-valuetext", this.documentWidth() + " px");
       element<HTMLOutputElement>("view-width").value = (this.readingWidth === "full" ? "铺满 " : "") + this.documentWidth() + " px";
-      if (this.extraFormats.matches(":popover-open")) positionAnchoredPopover(this.extraFormats, this.moreFormats);
       this.actions.widthChanged();
     });
   }

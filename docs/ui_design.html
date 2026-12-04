@@ -37,6 +37,8 @@
 
     .is-wysiwyg [contenteditable="true"]:focus {
       outline: none;
+    }
+    .is-wysiwyg.highlight-editing-block:not(.has-text-selection) [contenteditable="true"]:focus {
       background-color: var(--accent, rgba(241, 245, 249, 0.7));
       border-radius: 4px;
     }
@@ -52,12 +54,14 @@
     #top-edit-toolbar {
       --glass-radius: 4px;
       container: edit-toolbar / inline-size;
-      overflow: hidden;
-    }
-    #top-toolbar-items {
-      min-inline-size: 0;
       overflow-x: auto;
+      overflow-y: hidden;
       scrollbar-width: none;
+    }
+    #top-toolbar-items { flex: none; }
+    [data-inline-format][aria-pressed="true"] {
+      background: color-mix(in srgb, var(--primary, #2563eb) 12%, transparent);
+      color: var(--primary, #2563eb);
     }
     .appearance-select {
       min-inline-size: 0;
@@ -168,6 +172,31 @@
     button.view-menu-row:hover { background: var(--accent, #f4f4f5); }
     .view-value { color: var(--muted-foreground, #71717a); }
     #menu-file kbd { color: var(--muted-foreground, #71717a); font: 10px Consolas, monospace; }
+    #menu-file button:disabled { color: var(--muted-foreground, #71717a); opacity: .6; }
+    #menu-file button:disabled:hover { background: transparent; }
+    #topbar:has(#menu-file:not(.hidden)) { z-index: 60; }
+    #file-export { position: relative; }
+    #file-export[data-side="left"] #file-export-trigger svg { transform: rotate(180deg); }
+    #file-export-trigger[aria-expanded="true"] { background: var(--accent, #f4f4f5); }
+    #file-export-menu {
+      position: absolute;
+      z-index: 1;
+      width: 136px;
+      padding: 4px;
+      border: 1px solid var(--border, #e4e4e7);
+      border-radius: 8px;
+      background: var(--card, #fff);
+      box-shadow: var(--floating-shadow, 0 3px 12px #0002);
+    }
+    #file-export-menu button {
+      display: block;
+      width: 100%;
+      padding: 5px 8px;
+      border-radius: 4px;
+      text-align: start;
+      overflow-wrap: anywhere;
+    }
+    #file-export-menu button:is(:hover, :focus-visible) { background: var(--accent, #f4f4f5); }
     .preference-group + .preference-group { padding-top: 12px; border-top: 1px solid var(--border, #e4e4e7); }
     .preference-group h3 { margin: 0 0 6px; font-weight: 650; }
     .preference-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; }
@@ -188,13 +217,158 @@
       width: min(94cqw, 72rem, 100%);
       height: min(84cqh, 780px, 100%);
     }
-    #notice-detail-modal {
+    #notice-detail-modal, #about-dialog {
       inset: var(--window-top, 0px) auto auto var(--window-left, 0px);
       width: var(--window-width, 100%);
       height: var(--window-height, 100%);
     }
-    #notice-detail-modal[open] { display: flex; }
-    #notice-detail-modal::backdrop { background: transparent; }
+    :is(#notice-detail-modal, #about-dialog)[open] { display: flex; }
+    :is(#notice-detail-modal, #about-dialog)::backdrop { background: transparent; }
+    #about-card {
+      width: min(26rem, 100%);
+      max-height: 100%;
+      overflow: auto;
+    }
+    :is(#about-github, #about-obsidian) {
+      color: var(--primary, #2563eb);
+      overflow-wrap: anywhere;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .editor-popover {
+      z-index: 65;
+      border: 1px solid var(--border, #e4e4e7);
+      border-radius: 10px;
+      background: var(--card, #fff);
+      color: var(--foreground, #18181b);
+      box-shadow: 0 8px 24px #0002;
+      font-size: 12px;
+    }
+    #document-find {
+      position: absolute;
+      top: 42px;
+      right: 12px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      max-width: calc(100% - 24px);
+      padding: 5px;
+    }
+    .document-find-field {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      border: 1px solid var(--border, #e4e4e7);
+      border-radius: 6px;
+      background: var(--background, #fff);
+    }
+    .document-find-field:focus-within {
+      border-color: color-mix(in srgb, var(--primary, #496579) 42%, var(--border, #e4e4e7));
+    }
+    @media (forced-colors: active) {
+      .document-find-field:focus-within { border-color: Highlight; }
+    }
+    #document-find input {
+      width: clamp(96px, 34cqw, 172px);
+      min-width: 48px;
+      padding: 4px 7px;
+      border: 0;
+      outline: none;
+      background: transparent;
+      color: inherit;
+    }
+    #document-find-count {
+      padding-inline: 5px;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted-foreground, #71717a);
+    }
+    #document-find-count:empty { display: none; }
+    #document-find .find-icon-button {
+      display: grid;
+      place-items: center;
+      width: 27px;
+      height: 27px;
+      padding: 0;
+      color: var(--muted-foreground, #71717a);
+    }
+    #document-find .find-icon-button:hover:not(:disabled) { color: var(--foreground, #18181b); }
+    #document-find svg { width: 15px; height: 15px; }
+    #document-find-close { margin-inline-start: 2px; }
+    .editor-popover button { flex: none; min-width: 27px; min-height: 26px; padding: 2px 5px; border-radius: 5px; }
+    .editor-popover button:hover:not(:disabled), #insert-menu [aria-selected="true"] { background: var(--accent, #ebedf0); }
+    .editor-popover button:disabled { opacity: .36; }
+    #document-find[hidden], #selection-style-menu[hidden], #insert-menu[hidden] { display: none; }
+    #selection-style-menu, #insert-menu { position: fixed; }
+    #selection-style-menu { width: 158px; padding: 4px; }
+    #selection-style-menu button { display: flex; align-items: center; width: 100%; gap: 9px; min-height: 28px; text-align: start; padding-inline: 8px; }
+    #selection-style-menu :is(button, .context-menu-styles)[hidden] { display: none; }
+    #selection-style-menu button:focus-visible { background: var(--accent, #ebedf0); outline: 1px solid var(--primary, #2563eb); outline-offset: -1px; }
+    .context-menu-glyph { display: grid; place-items: center; width: 18px; color: var(--muted-foreground, #71717a); font: 600 12px/1.2 ui-monospace, monospace; }
+    .context-menu-styles [role="separator"] { height: 1px; margin: 4px 5px; background: var(--border, #e4e4e7); }
+    [data-context-format="italic"] .context-menu-glyph { font-style: italic; }
+    [data-context-format="strike"] .context-menu-glyph { text-decoration: line-through; }
+    #insert-menu { width: 172px; max-height: min(240px, 50cqh); overflow: auto; padding: 4px; }
+    #insert-menu :is(button, span) { display: block; width: 100%; padding: 5px 9px; text-align: start; }
+    #emoji-picker {
+      position: fixed; display: flex; flex-direction: column; overflow: hidden;
+      width: min(294px, calc(100cqw - 16px)); max-height: min(236px, calc(100cqh - 16px)); border-radius: 12px;
+    }
+    #emoji-picker[hidden] { display: none; }
+    #emoji-picker button { width: 100%; min-width: 0; padding: 0; }
+    #emoji-picker button:focus-visible { outline: 1px solid var(--primary, #2563eb); outline-offset: -1px; }
+    #emoji-picker-title { flex: none; margin: 0; padding: 7px 10px 2px; color: var(--muted-foreground, #71717a); font-size: 12px; font-weight: 600; }
+    #emoji-picker-panel { min-height: 0; max-height: 156px; overflow-y: auto; overscroll-behavior: contain; padding: 2px 8px 6px; }
+    #emoji-picker-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 1px; }
+    #emoji-picker-grid button {
+      display: grid; place-items: center; min-height: 33px; line-height: 1;
+      font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif; font-size: 20px;
+    }
+    .emoji-empty { grid-column: 1 / -1; margin: 0; padding: 8px 6px 10px; color: var(--muted-foreground, #71717a); text-align: center; }
+    #emoji-picker-tabs {
+      flex: none; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px;
+      padding: 4px 6px; border-top: 1px solid var(--border, #e4e4e7); background: var(--sidebar, #f8f9fa);
+    }
+    #emoji-picker-tabs button { display: grid; place-items: center; min-height: 30px; color: var(--muted-foreground, #71717a); }
+    #emoji-picker-tabs [aria-selected="true"] { color: var(--primary, #2563eb); background: color-mix(in srgb, var(--primary, #2563eb) 12%, transparent); }
+    .prototype-association summary { cursor: pointer; border-radius: 5px; padding-inline: 5px; }
+    .prototype-association summary:hover { background: var(--accent, #ebedf0); }
+    .prototype-association summary:focus-visible { outline: 1px solid var(--primary, #2563eb); outline-offset: -1px; }
+    .prototype-association summary::-webkit-details-marker { display: none; }
+    .prototype-association summary svg { width: 13px; height: 13px; color: var(--muted-foreground, #71717a); }
+    .prototype-association[open] summary svg { transform: rotate(180deg); }
+    .prototype-association-body { padding: 4px 5px 8px; line-height: 1.5; color: var(--muted-foreground, #71717a); }
+    .prototype-association-body a { display: inline-block; margin-top: 5px; color: var(--primary, #2563eb); }
+    .prototype-association-body a:hover { text-decoration: underline; }
+    .prototype-mermaid-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .prototype-mermaid-actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
+    .prototype-mermaid-copy { flex: none; min-height: 23px; padding: 1px 6px; border-radius: 5px; color: var(--muted-foreground, #71717a); font-size: 11px; }
+    .prototype-mermaid-copy:hover { color: var(--foreground, #18181b); background: var(--accent, #ebedf0); }
+    .prototype-mermaid-head > span { color: var(--muted-foreground, #71717a); font: 11px monospace; }
+
+    ::highlight(prototype-find) { background: #fbd97c; color: #302301; }
+    ::highlight(prototype-find-active) { background: #ffad48; color: #301a00; }
+    #source-find-marker { position: fixed; inset: 0; pointer-events: none; z-index: 15; }
+    #source-find-marker div { position: fixed; background: #ffad484d; outline: 1px solid #cd7e20; border-radius: 2px; }
+    #file-tree .tree-empty {
+      display: grid; justify-items: start; gap: 8px; padding: 10px;
+      color: var(--muted-foreground, #71717a);
+    }
+    .tree-empty button, .prototype-md-quote { border-left: 2px solid var(--primary, #2563eb); padding-left: 8px; }
+    .tree-empty button { color: var(--primary, #2563eb); }
+    #rendered-view [data-editor-empty] { min-height: 1.5em; }
+    #rendered-view [data-editor-empty]:is(:empty, :has(> br:only-child))::before {
+      content: '输入 / 插入元素';
+      color: var(--muted-foreground, #71717a);
+      pointer-events: none;
+    }
+    #rendered-view .prototype-md-list { display: flex; gap: 8px; align-items: baseline; padding-left: 12px; }
+    #rendered-view .prototype-md-code { padding: 10px; border: 1px solid var(--border, #e4e4e7); border-radius: 8px; }
+    #rendered-view .prototype-md-code pre { min-height: 1.5em; }
+    #rendered-view .prototype-md-code > span { color: var(--muted-foreground, #71717a); font: 11px monospace; }
+    #rendered-view .prototype-md-image { display: block; max-inline-size: 100%; height: auto; }
+    #rendered-view .prototype-md-table { border-collapse: collapse; }
+    .prototype-md-table :is(th, td) { border: 1px solid var(--border, #e4e4e7); padding: 4px 8px; text-align: start; }
     .dock-capsule {
       display: inline-flex;
       align-items: center;
@@ -440,8 +614,12 @@
     }
 
     /* Continuous Paper Sheet Mode (Theme-agnostic paper border & stacked edge thickness, no page-break gaps) */
-    #canvas-scroll.is-paper-mode {
-      background: var(--paper-desk, color-mix(in srgb, var(--border, #e4e4e7) 36%, var(--content, #ffffff)));
+    #app:has(#canvas-scroll.is-paper-mode) {
+      --canvas-paper-surface: var(--paper-desk, color-mix(in srgb, var(--border, #e4e4e7) 36%, var(--content, #ffffff)));
+    }
+    #canvas-scroll.is-paper-mode,
+    #app.is-focus-mode:has(#canvas-scroll.is-paper-mode) {
+      background: var(--theme-canvas-surface, var(--canvas-paper-surface));
     }
     #doc-container.is-paper-mode {
       background: var(--paper-sheet, var(--content, #ffffff));
@@ -528,6 +706,10 @@
       top: calc(0.75rem + var(--title-height));
     }
 
+    #app.is-focus-mode #workspace-frame { margin-block-start: var(--title-height); }
+    #focus-exit-wrap > div:first-child { opacity: .45; }
+    #focus-exit-wrap:is(:hover, :focus-within, :has(#focus-comp-menu:not(.hidden))) > div:first-child { opacity: 1; }
+
     #title-document-area { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; }
     #title-spacer { flex: 1; min-width: 12px; height: 100%; }
     #breadcrumb-file { min-width: 0; margin-inline: 6px; color: var(--muted-foreground, #71717a); }
@@ -591,6 +773,65 @@
     #menu-document-tabs .document-tab + .document-tab { margin-top: 3px; }
     #document-tabs button:focus-visible { outline: 2px solid var(--primary, #2563eb); outline-offset: -2px; }
     #topbar-save-status { display: inline-flex; white-space: nowrap; }
+    #save-status-popover {
+      display: grid;
+      grid-template-columns: max-content minmax(0, 1fr);
+      gap: 6px 8px;
+      align-items: start;
+      width: min(15rem, calc(100cqw - 16px));
+      margin: 0;
+      white-space: normal;
+    }
+    #save-status-popover dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
+    #app-mode-switch { gap: 2px; }
+    #btn-document-find {
+      display: grid;
+      flex: none;
+      place-items: center;
+      width: 26px;
+      height: 24px;
+      border-radius: 5px;
+      color: var(--muted-foreground, #71717a);
+    }
+    #btn-document-find:is(:hover, [aria-expanded="true"]) {
+      background: var(--accent, #ebedf0);
+      color: var(--primary, #496579);
+    }
+    #btn-document-find svg { width: 16px; height: 16px; }
+    .app-mode-option {
+      display: grid;
+      place-items: center;
+      width: 28px;
+      height: 22px;
+      border-radius: 5px;
+      line-height: 1;
+      color: var(--muted-foreground, #71717a);
+      transition: background-color 150ms ease, color 150ms ease;
+    }
+    .app-mode-option svg { width: 15px; height: 15px; }
+    .app-mode-option:not([aria-pressed="true"]):hover { color: var(--foreground, #18181b); }
+    .app-mode-option[aria-pressed="true"] {
+      background: var(--card, #fff);
+      color: var(--primary, #496579);
+      box-shadow: 0 1px 2px #0002;
+    }
+    .prototype-tooltip {
+      position: fixed;
+      z-index: 110;
+      max-width: min(220px, calc(100vw - 16px));
+      padding: 4px 8px;
+      border: 1px solid var(--border, #e4e4e7);
+      border-radius: 6px;
+      background: var(--card, #fff);
+      color: var(--foreground, #18181b);
+      box-shadow: var(--floating-shadow, 0 3px 12px #0002);
+      font-size: 12px;
+      line-height: 1.4;
+      text-align: start;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      pointer-events: none;
+    }
     #sidebar-resize-handle, #resize-left, #resize-right { touch-action: none; }
     @container workbench (max-width: 600px) {
       #topbar { padding-left: 5px; gap: 2px; }
@@ -600,14 +841,14 @@
       #breadcrumb-file { margin-inline: 3px; }
       #topbar-save-status { padding-inline: 4px; }
       #save-status-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-      #topbar-save-status > div { display: none; }
+      #save-status-popover { display: none; }
       #topbar .menu-group > .topbar-text-menu { padding-inline: 6px; }
       #win-min, #win-max { width: 33px; }
       #win-close { width: 36px; }
     }
     @container workbench (480px <= width < 760px) {
       #topbar-mode-group { padding-right: 2px; }
-      :is(#app-mode-preview, #app-mode-edit) { padding-inline: 4px; }
+      .app-mode-option { width: 25px; }
       #topbar .menu-group > .topbar-text-menu { padding-inline: 4px; }
       #topbar-save-status { padding-inline: 4px; }
       #save-status-text { max-width: clamp(16px, calc(100cqw - 610px), 90px); overflow: hidden; text-overflow: ellipsis; }
@@ -615,15 +856,17 @@
     @container workbench (max-width: 479px) {
       #topbar { gap: 1px; }
       #topbar-left { gap: 1px; }
-      #title-spacer { min-width: 2px; }
+      #title-spacer { min-width: 0; }
       #breadcrumb-file, #document-tab-list { display: none; }
       #btn-toggle-left { padding: 4px; }
       #topbar .menu-group > .topbar-text-menu { padding-inline: 2px; }
       #document-tabs { gap: 2px; }
       #document-tabs::before { margin-inline: 0; }
       #btn-document-tabs { padding-inline: 2px; }
-      #topbar-mode-group { padding-right: 1px; gap: 1px; }
-      :is(#app-mode-preview, #app-mode-edit) { padding-inline: 4px; }
+      #topbar-mode-group { padding-right: 0; gap: 1px; }
+      #app-mode-switch { gap: 1px; }
+      #btn-document-find { width: 22px; }
+      .app-mode-option { width: 25px; }
       :is(#btn-focus-mode, #btn-edit-more) { padding-inline: 3px; }
       :is(#win-min, #win-max, #win-close) { width: 24px; }
       .menu-group:has(> #settings-modal) { position: static; }
@@ -637,6 +880,8 @@
       #btn-toggle-left { padding: 2px; }
       :is(#btn-focus-mode, #btn-edit-more) { padding-inline: 1px; }
       #menu-document-tabs { max-width: 60cqw; }
+      #btn-document-find { width: 20px; }
+      .app-mode-option { width: 23px; }
     }
     @container workbench (480px <= width < 800px) {
       #document-tab-list .document-tab:not(.is-current) { display: none; }
@@ -721,7 +966,7 @@
       .welcome-brand h1 { font-size: 24px; }
       .welcome-actions, #welcome-recents { margin-top: 14px; }
     }
-    #app.is-home :is(#canvas-scroll, #bottom-left-dock, #topbar-save-status, #btn-focus-mode, #topbar-mode-group, #act-show-home, #act-focus-mode, #act-save-md, #act-copy-md, #file-document-divider) {
+    #app.is-home :is(#canvas-scroll, #bottom-left-dock, #topbar-save-status, #btn-focus-mode, #topbar-mode-group, #act-show-home, #act-focus-mode, #act-save-md, #act-copy-md, #act-find-document, #file-export, #file-document-divider) {
       display: none;
     }
 
@@ -1013,7 +1258,7 @@
         <!-- App Icon + Sidebar Toggle + Text Menus -->
         <div id="topbar-left" class="flex items-center gap-1 shrink-0">
           <img id="topbar-brand" src="./brand/justmd-logo.svg" width="17" height="17" alt="JustMD" class="mr-1 shrink-0" />
-          <button id="btn-toggle-left" title="展开/收起文档树" class="p-1.5 rounded-md hover:bg-[var(--accent,#ebedf0)] text-[var(--muted-foreground,#71717a)] hover:text-[var(--foreground,#18181b)] transition-colors">
+          <button id="btn-toggle-left" title="展开/收起文档树" aria-controls="left-sidebar" aria-expanded="false" class="p-1.5 rounded-md hover:bg-[var(--accent,#ebedf0)] text-[var(--muted-foreground,#71717a)] hover:text-[var(--foreground,#18181b)] transition-colors">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>
             </svg>
@@ -1025,6 +1270,7 @@
               文件
             </button>
             <div id="menu-file" class="menu-dropdown hidden absolute left-0 mt-1 w-48 rounded-lg border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] shadow-lg py-1 z-50 text-xs">
+              <button id="act-file-home" type="button" disabled class="w-full px-3 py-1.5 text-left hover:bg-[var(--accent,#f4f4f5)]">首页</button>
               <button id="act-new-document" type="button" aria-keyshortcuts="Control+N Meta+N" class="w-full px-3 py-1.5 text-left hover:bg-[var(--accent,#f4f4f5)] flex items-center justify-between">
                 <span>新建</span><kbd>Ctrl+N</kbd>
               </button>
@@ -1036,7 +1282,22 @@
               </button>
               <div id="file-document-divider" class="my-1 border-t border-[var(--border,#eceef1)]"></div>
               <button id="act-save-md" type="button" aria-keyshortcuts="Control+S Meta+S" class="w-full px-3 py-1.5 text-left hover:bg-[var(--accent,#f4f4f5)] flex items-center justify-between"><span>保存</span><kbd>Ctrl+S</kbd></button>
+              <button id="act-find-document" type="button" aria-keyshortcuts="Control+F Meta+F" class="w-full px-3 py-1.5 text-left hover:bg-[var(--accent,#f4f4f5)] flex items-center justify-between"><span>在文档中查找</span><kbd>Ctrl+F</kbd></button>
               <button id="act-copy-md" class="w-full px-3 py-1.5 text-left hover:bg-[var(--accent,#f4f4f5)]">复制全文 .md 源码</button>
+              <div id="file-export">
+                <button id="file-export-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="file-export-menu"
+                  class="w-full px-3 py-1.5 hover:bg-[var(--accent,#f4f4f5)] flex items-center justify-between">
+                  <span>导出</span>
+                  <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m6 4 4 4-4 4"/>
+                  </svg>
+                </button>
+                <div id="file-export-menu" role="menu" aria-label="导出格式" hidden>
+                  <button type="button" role="menuitem" tabindex="-1" data-prototype-export="md">Markdown (.md)</button>
+                  <button type="button" role="menuitem" tabindex="-1" data-prototype-export="html">HTML (.html)</button>
+                  <button type="button" role="menuitem" tabindex="-1" data-prototype-export="pdf" title="在打印预览中保存为 PDF">PDF（打印）</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1141,8 +1402,36 @@
                     </select>
                   </label>
                 </section>
+                <section class="preference-group" aria-labelledby="pref-default-apps">
+                  <h3 id="pref-default-apps">默认打开应用</h3>
+                  <details class="prototype-association" name="default-file-type">
+                    <summary class="preference-row"><span>Markdown（.md）</span><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 6 4 4 4-4"/></svg></summary>
+                    <div class="prototype-association-body">
+                      <p>在 Windows 的「设置 → 应用 → 默认应用」中搜索 .md，再选择默认应用。</p>
+                      <a href="ms-settings:defaultapps" aria-label="打开 Windows 默认应用以设置 .md">打开 Windows 默认应用</a>
+                    </div>
+                  </details>
+                  <details class="prototype-association" name="default-file-type">
+                    <summary class="preference-row"><span>HTML（.html）</span><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 6 4 4 4-4"/></svg></summary>
+                    <div class="prototype-association-body">
+                      <p>在 Windows 的「设置 → 应用 → 默认应用」中搜索 .html，再选择默认应用。</p>
+                      <a href="ms-settings:defaultapps" aria-label="打开 Windows 默认应用以设置 .html">打开 Windows 默认应用</a>
+                    </div>
+                  </details>
+                </section>
+                <section class="preference-group" aria-labelledby="pref-extensions">
+                  <h3 id="pref-extensions">扩展</h3>
+                  <label class="preference-row">
+                    <span>Obsidian 语法</span>
+                    <input id="opt-obsidian-syntax" type="checkbox" class="w-4 h-4 accent-[var(--primary,#2563eb)]" />
+                  </label>
+                </section>
                 <section class="preference-group" aria-labelledby="pref-editing">
                   <h3 id="pref-editing">编辑与提示</h3>
+                  <label class="preference-row">
+                    <span>高亮当前编辑块</span>
+                    <input id="opt-highlight-editing-block" type="checkbox" class="w-4 h-4 accent-[var(--primary,#2563eb)]" />
+                  </label>
                   <label class="preference-row">
                     <span>即时编辑语法提示</span>
                     <input id="opt-gutters" type="checkbox" checked class="w-4 h-4 accent-[var(--primary,#2563eb)]" />
@@ -1155,7 +1444,10 @@
               </div>
             </div>
           </div>
-
+          <div class="menu-group">
+            <button id="btn-open-about" type="button" aria-haspopup="dialog" aria-controls="about-dialog"
+              class="topbar-text-menu px-2 py-1 rounded-md text-xs text-[var(--muted-foreground,#52525b)] hover:text-[var(--foreground,#18181b)] hover:bg-[var(--accent,#ebedf0)] transition-colors">关于</button>
+          </div>
         </div>
 
         <div id="title-document-area" class="text-xs">
@@ -1179,20 +1471,14 @@
           <div id="topbar-save-status" class="group/save relative hidden items-center gap-1.5 px-2 py-1 text-xs text-[var(--muted-foreground,#71717a)] cursor-default">
             <span id="save-status-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--success,#16a34a)] transition-colors"></span>
             <span id="save-status-text">已保存</span>
-            <div class="absolute right-0 top-full mt-1.5 w-48 rounded-xl border border-[var(--border,#e4e4e7)] glass-card shadow-xl p-2.5 space-y-1.5 opacity-0 -translate-y-1 pointer-events-none group-hover/save:opacity-100 group-hover/save:translate-y-0 group-hover/save:pointer-events-auto transition-all duration-150 z-50">
-              <div class="flex items-center justify-between">
-                <span class="text-[var(--muted-foreground,#71717a)]">同步状态</span>
-                <span id="save-status-detail" class="text-[var(--success,#16a34a)] font-medium">已自动保存</span>
-              </div>
-              <div class="flex items-center justify-between">
-                <span class="text-[var(--muted-foreground,#71717a)]">源格式</span>
-                <span class="font-mono text-[var(--foreground,#18181b)]">.md · UTF-8</span>
-              </div>
-              <div class="flex items-center justify-between">
-                <span class="text-[var(--muted-foreground,#71717a)]">当前模式</span>
-                <span id="top-mode-text" class="text-[var(--foreground,#18181b)]">编辑 · 即时</span>
-              </div>
-            </div>
+            <dl id="save-status-popover" class="absolute right-0 top-full mt-1.5 rounded-xl border border-[var(--border,#e4e4e7)] glass-card shadow-xl p-2.5 opacity-0 -translate-y-1 pointer-events-none group-hover/save:opacity-100 group-hover/save:translate-y-0 group-hover/save:pointer-events-auto transition-all duration-150 z-50">
+              <dt class="text-[var(--muted-foreground,#71717a)]">同步状态</dt>
+              <dd id="save-status-detail" class="text-[var(--success,#16a34a)] font-medium">已自动保存</dd>
+              <dt class="text-[var(--muted-foreground,#71717a)]">源格式</dt>
+              <dd class="font-mono text-[var(--foreground,#18181b)]">.md · UTF-8</dd>
+              <dt class="text-[var(--muted-foreground,#71717a)]">当前模式</dt>
+              <dd id="top-mode-text" class="text-[var(--foreground,#18181b)]">编辑 · 即时</dd>
+            </dl>
           </div>
 
           <!-- Focus / Distraction-Free Mode Button -->
@@ -1204,9 +1490,17 @@
 
           <!-- Mode Switch + Three Dots -->
           <div id="topbar-mode-group" class="flex items-center gap-1 pr-2">
-            <div id="app-mode-switch" class="flex items-center rounded-md bg-[var(--accent,#eceef1)] p-0.5 text-xs">
-              <button id="app-mode-preview" class="px-2.5 py-0.5 rounded font-medium transition-all">预览</button>
-              <button id="app-mode-edit" class="px-2.5 py-0.5 rounded font-medium transition-all">编辑</button>
+            <div id="app-mode-switch" role="group" aria-label="文档模式" class="flex items-center rounded-md bg-[var(--accent,#eceef1)] p-0.5">
+              <button id="app-mode-preview" type="button" class="app-mode-option" aria-label="预览" aria-pressed="false" title="预览">
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>
+                </svg>
+              </button>
+              <button id="app-mode-edit" type="button" class="app-mode-option" aria-label="编辑" aria-pressed="true" title="编辑">
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15 5l4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z"/>
+                </svg>
+              </button>
             </div>
 
             <!-- Three Dots (⋯) for WYSIWYG vs Source -->
@@ -1228,6 +1522,12 @@
                 </button>
               </div>
             </div>
+            <button id="btn-document-find" type="button" aria-label="文内查找" aria-controls="document-find" aria-expanded="false"
+              aria-keyshortcuts="Control+F Meta+F" title="文内查找（Ctrl+F）">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="10.5" cy="10.5" r="5.8"/><path d="m15 15 5 5"/>
+              </svg>
+            </button>
           </div>
 
           <!-- Divider before native-style Window Controls -->
@@ -1256,7 +1556,7 @@
 
       <!-- Focus Mode Top-Right Compact Split Control (Exit focus + lightweight component menu; pushed by hover topbar) -->
       <div id="focus-exit-wrap" class="hidden absolute top-3 right-4 z-40 transition-[top] duration-200 ease-out">
-        <div class="inline-flex items-center rounded-full border border-[var(--border,#e4e4e7)] glass-card shadow-sm opacity-60 hover:opacity-100 focus-within:opacity-100 transition-opacity text-xs">
+        <div class="inline-flex items-center rounded-full border border-[var(--border,#e4e4e7)] glass-card shadow-sm transition-opacity text-xs">
           <button id="btn-exit-focus" title="退出专注模式 (Esc)" class="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-l-full text-[var(--muted-foreground,#71717a)] hover:text-[var(--foreground,#18181b)] transition-colors">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/>
@@ -1288,7 +1588,7 @@
       </div>
 
       <!-- Workspace Area -->
-      <div class="flex-1 flex min-h-0 overflow-hidden relative">
+      <div id="workspace-frame" class="flex-1 flex min-h-0 overflow-hidden relative">
 
         <!-- Left Sidebar: Overlay Drawer Document Tree (Resizable right edge, never overlaps reading area) -->
         <aside id="left-sidebar" class="absolute inset-y-0 left-0 z-30 max-w-[80cqw] border-r border-[var(--border,#eceef1)] bg-[var(--sidebar,#f8f9fa)] flex flex-col min-h-0 shadow-lg transition-transform duration-200 ease-out" style="width: 240px;">
@@ -1298,7 +1598,7 @@
                 <svg class="w-3.5 h-3.5 text-[var(--primary,#2563eb)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
                 </svg>
-                <span id="tree-root-name" class="truncate">notes-workspace</span>
+                <span id="tree-root-name" class="truncate">文档树</span>
               </span>
               <div class="flex items-center gap-1 shrink-0">
                 <span id="tree-file-count" class="text-[var(--muted-foreground,#a1a1aa)] font-mono">4 md</span>
@@ -1307,13 +1607,14 @@
                     <path d="M12 5v14M5 12h14"/>
                   </svg>
                 </button>
-                <button id="btn-tree-open-folder" title="打开本地文件夹..." class="p-1 rounded hover:bg-[var(--accent,#ebedf0)] text-[var(--muted-foreground,#71717a)] hover:text-[var(--foreground,#18181b)] transition-colors">
+                <button id="btn-tree-open-folder" type="button" title="打开本地文件夹…" aria-label="打开本地文件夹" class="p-1 rounded hover:bg-[var(--accent,#ebedf0)] text-[var(--muted-foreground,#71717a)] hover:text-[var(--foreground,#18181b)] transition-colors">
                   <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v1H2V6z"/><path d="M2 10h20l-1.6 8.4A2 2 0 0 1 18.4 20H5.6a2 2 0 0 1-2-1.6L2 10z"/>
                   </svg>
                 </button>
                 <input id="dir-picker" type="file" webkitdirectory multiple class="hidden" />
                 <input id="single-file-picker" type="file" accept=".md,.markdown,.txt" class="hidden" />
+                <input id="prototype-image-picker" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.bmp,.avif" hidden />
               </div>
             </div>
             <input id="file-filter" type="text" placeholder="筛选 .md 文件..." class="w-full px-2.5 py-1 text-xs rounded-md border border-[var(--border,#e4e4e7)] bg-[var(--background,#ffffff)] text-[var(--foreground,#18181b)] placeholder:text-[var(--placeholder,#a1a1aa)] focus:outline-none focus:border-[var(--primary,#2563eb)]" />
@@ -1403,6 +1704,8 @@
               <div id="resize-right" class="resize-handle hidden absolute right-0 top-4 bottom-4 w-4 -mr-2 cursor-ew-resize items-center justify-center z-20" title="拖动调整正文宽度，双击恢复上次选择的预设">
                 <div class="resize-handle-line w-0.5 h-full rounded-full bg-[var(--primary,#2563eb)]"></div>
               </div>
+
+              <div id="rounded-text-selection" aria-hidden="true"></div>
 
               <!-- Rendered Content (Preview & Edit->WYSIWYG) -->
               <article id="rendered-view" class="doc-styled space-y-5 leading-relaxed"></article>
@@ -2001,6 +2304,72 @@
         </div>
       </dialog>
 
+      <dialog id="about-dialog" aria-labelledby="about-title" class="fixed inset-0 m-0 w-full h-full max-w-none max-h-none border-0 bg-black/30 items-center justify-center p-4 text-[var(--foreground,#18181b)]">
+        <div id="about-card" class="rounded-2xl border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] shadow-2xl">
+          <div class="px-5 py-3.5 border-b border-[var(--border,#e4e4e7)] flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <img src="./brand/justmd-logo.svg" width="28" height="28" alt="" />
+              <h2 id="about-title" class="text-sm font-semibold">关于 JustMD</h2>
+            </div>
+            <form method="dialog">
+              <button type="submit" autofocus aria-label="关闭关于页" title="关闭（Esc）"
+                class="w-7 h-7 rounded-md text-xs text-[var(--muted-foreground,#71717a)] hover:bg-[var(--accent,#f4f4f5)]">✕</button>
+            </form>
+          </div>
+          <dl class="p-5 space-y-3 text-xs">
+            <div>
+              <dt class="text-[var(--muted-foreground,#71717a)]">项目版本</dt>
+              <!-- Offline prototype snapshot of app/package.json version. -->
+              <dd id="about-version" class="font-mono mt-1">0.6.38</dd>
+            </div>
+            <div>
+              <dt class="text-[var(--muted-foreground,#71717a)]">GitHub 仓库</dt>
+              <dd class="mt-1">
+                <a id="about-github" href="https://github.com/maxxie6418/JustMD" target="_blank" rel="noopener noreferrer">https://github.com/maxxie6418/JustMD</a>
+              </dd>
+            </div>
+            <div>
+              <dt class="text-[var(--muted-foreground,#71717a)]">Obsidian 语法文档</dt>
+              <dd class="mt-1">
+                <a id="about-obsidian" href="https://obsidian.md/help/syntax" target="_blank" rel="noopener noreferrer">https://obsidian.md/help/syntax</a>
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </dialog>
+
+      <section id="document-find" class="editor-popover" aria-label="文内查找" hidden>
+        <div class="document-find-field">
+          <input id="document-find-input" type="search" aria-label="查找当前文档" placeholder="查找当前文档" autocomplete="off">
+          <output id="document-find-count" aria-live="polite"></output>
+        </div>
+        <button id="document-find-prev" type="button" class="find-icon-button" aria-label="上一处匹配" title="上一处（Shift+Enter）" disabled>
+          <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m5 12 5-5 5 5"/>
+          </svg>
+        </button>
+        <button id="document-find-next" type="button" class="find-icon-button" aria-label="下一处匹配" title="下一处（Enter）" disabled>
+          <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m5 8 5 5 5-5"/>
+          </svg>
+        </button>
+        <button id="document-find-close" type="button" class="find-icon-button" aria-label="关闭查找" title="关闭（Esc）">
+          <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <path d="m6 6 8 8m0-8-8 8"/>
+          </svg>
+        </button>
+      </section>
+      <div id="source-find-marker" aria-hidden="true"></div>
+      <div id="selection-style-menu" class="editor-popover" role="menu" aria-label="正文右键菜单" hidden></div>
+      <div id="insert-menu" class="editor-popover" role="listbox" aria-label="插入元素" hidden></div>
+      <section id="emoji-picker" class="editor-popover" role="dialog" aria-label="选择 Emoji" hidden>
+        <h2 id="emoji-picker-title"></h2>
+        <div id="emoji-picker-panel" role="tabpanel">
+          <div id="emoji-picker-grid"></div>
+        </div>
+        <div id="emoji-picker-tabs" role="tablist" aria-label="Emoji 分类"></div>
+      </section>
+
       <div class="window-grip" data-edge="n" aria-hidden="true"></div>
       <div class="window-grip" data-edge="e" aria-hidden="true"></div>
       <div class="window-grip" data-edge="s" aria-hidden="true"></div>
@@ -2012,29 +2381,11 @@
     </div>
   </div>
 
+  <script src="./prototype-obsidian.js"></script>
+  <script src="./prototype-editor-tools.js"></script>
   <script>
+    let editorTools;
     // --- Mock Data ---
-    const TREE_DATA = [
-      {
-        type: 'folder',
-        name: '01-产品设计',
-        open: true,
-        children: [
-          { type: 'file', id: 'ui-spec', name: 'ui-spec.md' },
-          { type: 'file', id: 'table-ext', name: 'table-extension.md' }
-        ]
-      },
-      {
-        type: 'folder',
-        name: '02-技术方案',
-        open: true,
-        children: [
-          { type: 'file', id: 'arch', name: 'architecture.md' }
-        ]
-      },
-      { type: 'file', id: 'readme', name: 'README.md' }
-    ];
-
     const DOCUMENTS = {
       'ui-spec': {
         fileName: 'ui-spec.md',
@@ -2142,20 +2493,22 @@
     };
 
     const TOOLBAR_ACTIONS = [
-      { id: 'h1', icon: 'M3 5v14M13 5v14M3 12h10m4 0 2-2v9', title: '一级标题', md: '# ', cmd: 'formatBlock', val: 'H1' },
-      { id: 'h2', icon: 'M3 5v14M13 5v14M3 12h10m3 0a2 2 0 0 1 4 0c0 2-4 3-4 6h4', title: '二级标题', md: '## ', cmd: 'formatBlock', val: 'H2' },
-      { id: 'h3', icon: 'M3 5v14M13 5v14M3 12h10m3-1a2.5 2 0 0 1 4 1.5 2 2 0 0 1-2 2 2 2 0 0 1 2 2 2.5 2.5 0 0 1-4 1.5', title: '三级标题', md: '### ', cmd: 'formatBlock', val: 'H3' },
+      { id: 'h1', icon: 'M3 5v14M13 5v14M3 12h10m4 0 2-2v9', title: '一级标题' },
+      { id: 'h2', icon: 'M3 5v14M13 5v14M3 12h10m3 0a2 2 0 0 1 4 0c0 2-4 3-4 6h4', title: '二级标题' },
+      { id: 'h3', icon: 'M3 5v14M13 5v14M3 12h10m3-1a2.5 2 0 0 1 4 1.5 2 2 0 0 1-2 2 2 2 0 0 1 2 2 2.5 2.5 0 0 1-4 1.5', title: '三级标题' },
       { type: 'sep' },
-      { id: 'bold', icon: 'M6 12h8a3.5 3.5 0 0 1 0 7H6V5h7a3.5 3.5 0 0 1 0 7H6', title: '加粗', md: '**粗体**', cmd: 'bold' },
-      { id: 'italic', icon: 'M11 5h7M6 19h7m1.5-14-5 14', title: '斜体', md: '*斜体*', cmd: 'italic' },
-      { id: 'strike', icon: 'M17 7c-.8-1.3-2.5-2-5-2-2.7 0-4 1.3-4 3 0 1 .4 1.7 1.8 2.3M4 12h16m-5.8 1.7c1.5.6 2.8 1.3 2.8 2.8 0 1.6-1.8 2.5-4.5 2.5-2.4 0-4.3-.7-5.5-2', title: '删除线', md: '~~删除线~~', cmd: 'strikeThrough' },
-      { id: 'inline-code', icon: 'm7 7-5 5 5 5m10-10 5 5-5 5m-3-13-4 16', title: '行内代码', md: '`code`' },
+      { id: 'code', icon: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM10 9l-3 3 3 3m4-6 3 3-3 3', title: '插入代码块' },
+      { id: 'inline-code', icon: 'm7 7-5 5 5 5m10-10 5 5-5 5m-3-13-4 16', title: '行内代码' },
+      { id: 'image', icon: 'M4 4h16v16H4zM8 9h.01M4 16l4-4 3 3 4-5 5 5', title: '插入图片' },
+      { id: 'emoji', icon: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8.5 9.5h.01m7 0h.01M8 14a5 5 0 0 0 8 0', title: '插入 Emoji' },
+      { id: 'bold', icon: 'M6 12h8a3.5 3.5 0 0 1 0 7H6V5h7a3.5 3.5 0 0 1 0 7H6', title: '加粗' },
+      { id: 'italic', icon: 'M11 5h7M6 19h7m1.5-14-5 14', title: '斜体' },
+      { id: 'strike', icon: 'M17 7c-.8-1.3-2.5-2-5-2-2.7 0-4 1.3-4 3 0 1 .4 1.7 1.8 2.3M4 12h16m-5.8 1.7c1.5.6 2.8 1.3 2.8 2.8 0 1.6-1.8 2.5-4.5 2.5-2.4 0-4.3-.7-5.5-2', title: '删除线' },
       { type: 'sep' },
-      { id: 'quote', icon: 'M10 6H7.5A3.5 3.5 0 0 0 4 9.5V16h6v-6H4m16-4h-2.5a3.5 3.5 0 0 0-3.5 3.5V16h6v-6h-6', title: '引用块', md: '> 引用内容' },
-      { id: 'list', icon: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', title: '无序列表', md: '- 列表项', cmd: 'insertUnorderedList' },
-      { id: 'task', icon: 'M10 6h10M10 12h10M10 18h10M3 6l1.5 1.5L7 5m-4 7 1.5 1.5L7 11m-4 7 1.5 1.5L7 17', title: '任务列表', md: '- [ ] 待办事项' },
+      { id: 'quote', icon: 'M10 6H7.5A3.5 3.5 0 0 0 4 9.5V16h6v-6H4m16-4h-2.5a3.5 3.5 0 0 0-3.5 3.5V16h6v-6h-6', title: '引用块' },
+      { id: 'list', icon: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', title: '无序列表' },
+      { id: 'task', icon: 'M10 6h10M10 12h10M10 18h10M3 6l1.5 1.5L7 5m-4 7 1.5 1.5L7 11m-4 7 1.5 1.5L7 17', title: '任务列表' },
       { type: 'sep' },
-      { id: 'code', icon: 'M3 5h18v14H3zM3 9h18m-11 3-2 2 2 2m4-4 2 2-2 2', title: '插入代码块', md: '\n```ts\n// code\n```\n' },
       { id: 'mermaid', icon: 'M9 3h6v5H9zM3 16h6v5H3zm12 0h6v5h-6zM12 8v4m-6 4v-4h12v4', title: '插入 Mermaid 图表', md: '\n```mermaid\nflowchart LR\n  A --> B\n```\n' },
       { id: 'table', icon: 'M3 4h18v16H3zM3 9h18M3 14h18M12 9v11', title: '插入 Markdown 表格', md: '\n| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n' }
     ];
@@ -2193,7 +2546,7 @@
       appMode: 'edit',          // Default 'edit' with float toolbar so user immediately sees the new toolbar, easily switchable in Console!
       editSubMode: 'wysiwyg',   // 'wysiwyg' | 'source'
       toolbarMode: 'float',     // 'none' | 'top' | 'float'
-      desktopSidebarOpen: true,
+      desktopSidebarOpen: false,
       narrowSidebarOpen: false,
       get leftSidebarOpen() {
         return el.app.clientWidth >= desktopWidth ? this.desktopSidebarOpen : this.narrowSidebarOpen;
@@ -2259,6 +2612,10 @@
       bodyLayoutMenu: document.getElementById('body-layout-menu'),
       btnBodyLayout: document.getElementById('btn-body-layout'),
       btnOpenView: document.getElementById('btn-open-view'),
+      fileHome: document.getElementById('act-file-home'),
+      fileExport: document.getElementById('file-export'),
+      fileExportTrigger: document.getElementById('file-export-trigger'),
+      fileExportMenu: document.getElementById('file-export-menu'),
       viewBodyLayout: document.getElementById('view-body-layout'),
       viewThemePicker: document.getElementById('view-theme-picker'),
       themePickerMenu: document.getElementById('theme-picker-menu'),
@@ -2354,7 +2711,11 @@
       settingsModal: document.getElementById('settings-modal'),
       btnOpenSettings: document.getElementById('btn-open-settings'),
       btnCloseSettings: document.getElementById('btn-close-settings'),
+      btnOpenAbout: document.getElementById('btn-open-about'),
+      aboutDialog: document.getElementById('about-dialog'),
       optGutters: document.getElementById('opt-gutters'),
+      optHighlightEditingBlock: document.getElementById('opt-highlight-editing-block'),
+      optObsidianSyntax: document.getElementById('opt-obsidian-syntax'),
       optGlass: document.getElementById('opt-glass'),
       // Window controls
       winMin: document.getElementById('win-min'),
@@ -2429,7 +2790,7 @@
         trigger.setAttribute('aria-haspopup', 'listbox');
         trigger.setAttribute('aria-expanded', 'false');
         if (select.getAttribute('aria-label')) trigger.setAttribute('aria-label', select.getAttribute('aria-label'));
-        if (select.title) trigger.title = select.title;
+        if (select.title || select.dataset.tooltip) trigger.title = select.title || select.dataset.tooltip;
         const labelSpan = document.createElement('span');
         labelSpan.className = 'truncate';
         const chevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -2828,7 +3189,7 @@
       return `---\nlitemark_tables:\n  0:\n    columns:\n${cols.join('\n')}\n---\n\n`;
     }
 
-    let activeTree = TREE_DATA;
+    let activeTree = [];
 
     function generateMarkdownSource(docId) {
       if (state.customSources[docId] !== undefined) return state.customSources[docId];
@@ -2892,36 +3253,13 @@
 
     function autoSizeSourceEditor() {
       if (el.sourceView.classList.contains('hidden')) return;
+      const scrollTop = el.canvasScroll.scrollTop;
       el.sourceEditor.style.height = 'auto';
       el.sourceEditor.style.height = `${Math.max(420, el.sourceEditor.scrollHeight + 8)}px`;
+      if (el.canvasScroll.scrollTop !== scrollTop) el.canvasScroll.scrollTop = scrollTop;
     }
 
     // --- Render Editing Toolbars (Docked Top & Floating Bottom) ---
-    function handleToolbarClick(action) {
-      if (state.appMode === 'edit' && state.editSubMode === 'source') {
-        const ta = el.sourceEditor;
-        const start = ta.selectionStart;
-        const end = ta.selectionEnd;
-        const val = ta.value;
-        ta.value = val.slice(0, start) + action.md + val.slice(end);
-        state.customSources[state.activeDocId] = ta.value;
-        ta.focus();
-        ta.setSelectionRange(start + action.md.length, start + action.md.length);
-        autoSizeSourceEditor();
-        triggerSaveStatusPulse();
-        showToast(`已插入 Markdown 语法：${action.title}`);
-        return;
-      }
-
-      if (action.cmd) {
-        document.execCommand(action.cmd, false, action.val || null);
-        triggerSaveStatusPulse();
-        showToast(`已应用格式：${action.title}`);
-      } else {
-        showToast(`快捷插入：${action.title}`);
-      }
-    }
-
     function populateToolbar(container) {
       container.innerHTML = '';
       TOOLBAR_ACTIONS.forEach(item => {
@@ -2934,11 +3272,20 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.title = item.title;
+        if (['bold', 'italic', 'strike', 'inline-code'].includes(item.id)) {
+          btn.dataset.inlineFormat = item.id;
+          btn.setAttribute('aria-pressed', 'false');
+        }
         btn.setAttribute('aria-label', item.title);
         btn.className = 'shrink-0 w-6 h-6 grid place-items-center rounded hover:bg-[var(--accent,#f4f4f5)] text-[var(--foreground,#18181b)] transition-colors';
         btn.innerHTML = `<svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${item.icon}"/></svg>`;
         btn.onmousedown = (e) => e.preventDefault(); // Keep editor focus
-        btn.onclick = () => handleToolbarClick(item);
+        if (item.id === 'emoji') {
+          btn.setAttribute('aria-expanded', 'false');
+          btn.setAttribute('aria-controls', 'emoji-picker');
+          btn.setAttribute('aria-haspopup', 'dialog');
+        }
+        btn.onclick = () => editorTools.runToolbarAction(item, btn);
         container.appendChild(btn);
       });
     }
@@ -3124,7 +3471,22 @@
     function renderTree() {
       const q = state.filterText.trim().toLowerCase();
       el.treeFileCount.textContent = `${countTreeFiles(activeTree)} md`;
-      el.fileTree.innerHTML = '';
+      el.fileTree.replaceChildren();
+      el.fileFilter.hidden = !activeTree.length;
+      el.treeFileCount.hidden = !activeTree.length;
+      if (!activeTree.length) {
+        const empty = document.createElement('div');
+        empty.className = 'tree-empty';
+        const message = document.createElement('span');
+        message.textContent = '尚未打开文件夹';
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.textContent = '打开文件夹';
+        open.onclick = () => el.dirPicker.click();
+        empty.append(message, open);
+        el.fileTree.append(empty);
+        return;
+      }
 
       function hasMatch(node) {
         if (!q) return true;
@@ -3501,9 +3863,641 @@
     }
 
     // --- Render Main Document ---
+    function prototypeNewline(markdown) {
+      return /\r\n|\n|\r/.exec(markdown)?.[0] ?? '\n';
+    }
+
+    function setPrototypeMarkdown(markdown) {
+      state.customSources[state.activeDocId] = markdown;
+      el.sourceEditor.value = markdown;
+    }
+
+    function shiftPrototypeDockRegions(doc, first, last, delta) {
+      if (!delta) return;
+      if (doc.prototypeTailLine > last) doc.prototypeTailLine += delta;
+      const original = doc.prototypeDockRegions?.values() ?? [];
+      const inserted = [...(doc.prototypeDockInserts?.values() ?? [])].flat();
+      for (const region of [...original, ...inserted]) {
+        if (region.first > last) region.first += delta;
+        if (region.last >= first) region.last = Math.max(region.first, region.last + delta);
+      }
+    }
+
+    function updatePrototypeSourceInput(value) {
+      const doc = DOCUMENTS[state.activeDocId];
+      const source = generateMarkdownSource(state.activeDocId);
+      const normalized = source.replace(/\r\n|\r/g, '\n');
+      let start = 0;
+      while (start < normalized.length && normalized[start] === value[start]) start++;
+      let previousEnd = normalized.length;
+      let nextEnd = value.length;
+      while (previousEnd > start && nextEnd > start && normalized[previousEnd - 1] === value[nextEnd - 1]) {
+        previousEnd--;
+        nextEnd--;
+      }
+      const first = normalized.slice(0, start).split('\n').length - 1;
+      const removed = normalized.slice(start, previousEnd).split('\n').length - 1;
+      const changed = value.slice(start, nextEnd);
+      const added = changed.split('\n').length - 1;
+      const originalBreaks = [...source.matchAll(/\r\n|\r|\n/g)];
+      const rawStart = start + originalBreaks.slice(0, first).filter(match => match[0].length === 2).length;
+      const rawEnd = previousEnd + originalBreaks.slice(0, first + removed).filter(match => match[0].length === 2).length;
+      const sourceLines = doc.rawMarkdown === undefined ? normalized.split('\n') : null;
+      const views = sourceLines
+        ? [...el.renderedView.querySelectorAll('[data-demo-block]')].filter(host => {
+          const position = prototypeDemoSource(doc, host, sourceLines);
+          return first <= position && position <= first + removed;
+        }) : [];
+      shiftPrototypeDockRegions(doc, first, first + removed, added - removed);
+      state.customSources[state.activeDocId] = source.slice(0, rawStart) +
+        changed.replaceAll('\n', prototypeNewline(source)) + source.slice(rawEnd);
+      if (views.length === 1) {
+        const view = views[0];
+        const firstLine = prototypeDemoSource(doc, view, sourceLines);
+        if (firstLine === first) {
+          const changedLines = value.split('\n').slice(first, first + added + 1).join('\n');
+          rememberPrototypeDockRegion(doc, views, first, changedLines);
+        }
+      }
+    }
+
+    function replacePrototypeLines(first, last, markdown) {
+      const source = generateMarkdownSource(state.activeDocId);
+      const eol = prototypeNewline(source);
+      const lines = source.split(/(\r\n|\n|\r)/);
+      lines.splice(first * 2, (last - first) * 2 + 1, markdown.replace(/\r\n|\n|\r/g, eol));
+      const delta = markdown.split(/\r\n|\n|\r/).length - (last - first + 1);
+      shiftPrototypeDockRegions(DOCUMENTS[state.activeDocId], first, last, delta);
+      setPrototypeMarkdown(lines.join(''));
+    }
+
+    function appendPrototypeMarkdown(markdown) {
+      const source = generateMarkdownSource(state.activeDocId);
+      const eol = prototypeNewline(source);
+      const separator = !source || source.endsWith(eol + eol) ? '' : source.endsWith(eol) ? eol : eol + eol;
+      const base = source + separator;
+      const line = base.split(/\r\n|\n|\r/).length - 1;
+      const doc = DOCUMENTS[state.activeDocId];
+      if (doc.rawMarkdown === undefined) doc.prototypeTailLine ??= line;
+      setPrototypeMarkdown(base + markdown.replace(/\r\n|\n|\r/g, eol));
+      return line;
+    }
+
+    function inlinePrototypeMarkdown(node) {
+      if (node.nodeType === Node.TEXT_NODE) return node.data;
+      if (node.nodeName === 'BR') return '\n';
+      if (node.nodeName === 'IMG' && node.dataset.mdImage) return prototypeImageMarkdown(node.alt, node.dataset.mdImage);
+      if (node.nodeType === Node.ELEMENT_NODE && node.dataset.obSource !== undefined) return node.dataset.obSource;
+      const content = [...node.childNodes].map(inlinePrototypeMarkdown).join('');
+      if (node.nodeName === 'MARK' && node.classList.contains('ob-highlight')) return '==' + (node.dataset.obColor ?? '') + content + '==';
+      const marker = { B: '**', STRONG: '**', I: '*', EM: '*', S: '~~', STRIKE: '~~', CODE: String.fromCharCode(96) }[node.nodeName];
+      return marker ? marker + content + marker : node.nodeName === 'DIV' ? content + '\n' : content;
+    }
+
+    function updatePrototypeLine(block) {
+      const text = [...block.childNodes].map(inlinePrototypeMarkdown).join('').replace(/\n+$/, '');
+      if (block.dataset.mdLine === undefined) {
+        if (!text.trim()) return;
+        block.dataset.mdLine = appendPrototypeMarkdown(text);
+        delete block.dataset.editorEmpty;
+        appendPrototypeInput();
+        return;
+      }
+      const line = Number(block.dataset.mdLine);
+      const markdown = generateMarkdownSource(state.activeDocId);
+      const original = markdown.split(/\r\n|\n|\r/)[line] ?? '';
+      const last = Number(block.dataset.mdEnd ?? line);
+      if (block.dataset.mdCell !== undefined) {
+        const obsidian = el.optObsidianSyntax.checked;
+        const cells = prototypeTableParts(original, obsidian);
+        cells[Number(block.dataset.mdCell)] = ' ' + text.replace(obsidian ? /(?<!\\)\|/g : /\|/g, '\\|').replace(/\n/g, ' ') + ' ';
+        replacePrototypeLines(line, line, cells.join('|'));
+        return;
+      }
+      const heading = /^H[1-6]$/.test(block.tagName) ? /^(\uFEFF?#{1,6}[\t ]+)/.exec(original)?.[0] : null;
+      const prefix = block.tagName === 'PRE' ? '' : heading ??
+        /^(?:\uFEFF)?(?:#{1,3}[\t ]+|>[\t ]+|(?:[-*]|\d+\.)(?:[\t ]+\[[ xX]\])?[\t ]+)?/.exec(original)[0];
+      const body = block.tagName === 'PRE' ? block.innerText.replace(/\n$/, '') : text;
+      replacePrototypeLines(line, last, prefix + body);
+      const nextLast = line + body.split('\n').length - 1;
+      const delta = nextLast - last;
+      if (delta) {
+        if (block.tagName === 'PRE') block.dataset.mdEnd = nextLast;
+        for (const later of el.renderedView.querySelectorAll('[data-md-line]')) {
+          if (Number(later.dataset.mdLine) <= last) continue;
+          later.dataset.mdLine = Number(later.dataset.mdLine) + delta;
+          if (later.dataset.mdEnd !== undefined) later.dataset.mdEnd = Number(later.dataset.mdEnd) + delta;
+        }
+        for (const checkbox of el.renderedView.querySelectorAll('[data-md-task]')) {
+          if (Number(checkbox.dataset.mdTask) > last) checkbox.dataset.mdTask = Number(checkbox.dataset.mdTask) + delta;
+        }
+      }
+    }
+
+    function appendPrototypeInput() {
+      if (el.renderedView.querySelector('[data-editor-empty]')) return;
+      const block = document.createElement('p');
+      block.contentEditable = 'true';
+      block.spellcheck = false;
+      block.dataset.editorEmpty = '';
+      block.setAttribute('aria-label', '新增段落');
+      el.renderedView.append(block);
+    }
+
+    function preparePrototypeBlocks(doc, markdown, editable, obsidian) {
+      if (doc.rawMarkdown === undefined) {
+        const blocks = el.renderedView.querySelectorAll('h1, h2, h3, p, blockquote, ul, ol');
+        blocks.forEach((block, index) => {
+          if (block.closest('table, .doc-figure')) return;
+          block.dataset.demoBlock = index;
+          const draft = doc.prototypeInline?.get(index);
+          if (draft?.tag === block.tagName) block.innerHTML = draft.html;
+        });
+        const lines = markdown.split(/\r\n|\n|\r/);
+        blocks.forEach((block, index) => {
+          if (block.dataset.demoBlock === undefined) return;
+          const region = doc.prototypeDockRegions?.get(index);
+          const inserts = doc.prototypeDockInserts?.get(index);
+          if (!region && !inserts?.length) return;
+          const wrapper = block.parentElement.classList.contains('wysiwyg-block') ? block.parentElement : block;
+          if (inserts?.length) wrapper.after(...inserts.map(item => renderPrototypeDockRegion(item, lines, editable, doc.prototypeImages, obsidian)));
+          if (!region) return;
+          if (region.hidden) wrapper.remove();
+          else {
+            const fragment = renderPrototypeDockRegion(region, lines, editable, doc.prototypeImages, obsidian);
+            const first = fragment.firstElementChild;
+            if (first && block.id) first.id = block.id;
+            wrapper.replaceWith(fragment);
+          }
+        });
+        if (doc.prototypeTailLine !== undefined) {
+          const regions = [...(doc.prototypeDockRegions?.values() ?? []), ...[...(doc.prototypeDockInserts?.values() ?? [])].flat()];
+          const tail = lines.slice(doc.prototypeTailLine).map((line, index) =>
+            regions.some(region => region.first <= index + doc.prototypeTailLine && index + doc.prototypeTailLine <= region.last) ? '' : line);
+          el.renderedView.insertAdjacentHTML('beforeend', renderPrototypeMarkdown(tail.join('\n'), editable, escapeHtml, doc.prototypeTailLine, doc.prototypeImages, obsidian));
+        }
+      } else {
+        doc.headings = [...el.renderedView.querySelectorAll(obsidian ? 'h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]' : 'h1[id], h2[id], h3[id]')].map(heading => ({
+          id: heading.id, level: Number(heading.tagName[1]), text: heading.textContent
+        }));
+      }
+      if (editable) appendPrototypeInput();
+      el.renderedView.querySelectorAll('input[data-md-task]:not(:disabled)').forEach(checkbox => {
+        checkbox.onchange = () => {
+          const line = Number(checkbox.dataset.mdTask);
+          const value = generateMarkdownSource(state.activeDocId).split(/\r\n|\n|\r/)[line];
+          replacePrototypeLines(line, line, value.replace(/\[[ xX]\]/, checkbox.checked ? '[x]' : '[ ]'));
+          triggerSaveStatusPulse();
+        };
+      });
+    }
+
+    function rememberPrototypeBlock(block) {
+      const clone = block.cloneNode(true);
+      clone.querySelectorAll('.is-selected-inline-code').forEach(code => code.classList.remove('is-selected-inline-code'));
+      const doc = DOCUMENTS[state.activeDocId];
+      (doc.prototypeInline ??= new Map()).set(Number(block.dataset.demoBlock), { tag: block.tagName, html: clone.innerHTML });
+    }
+
+    function savePrototypeInline(block, original, offset, text, marker, unwrap) {
+      if (block.dataset.mdLine !== undefined) updatePrototypeLine(block);
+      else if (block.dataset.demoBlock !== undefined) {
+        rememberPrototypeBlock(block);
+        const source = generateMarkdownSource(state.activeDocId);
+        const body = original.trim();
+        const bodyStart = source.indexOf(body);
+        const selectedStart = bodyStart + offset - (original.length - original.trimStart().length);
+        const start = bodyStart >= 0 && source.slice(selectedStart, selectedStart + text.length) === text
+          ? selectedStart : source.indexOf(text);
+        if (start >= 0 && (start === selectedStart || source.indexOf(text, start + text.length) < 0)) {
+          const end = start + text.length;
+          const size = marker.length;
+          const wrapped = start >= size && source.slice(start - size, start) === marker && source.slice(end, end + size) === marker;
+          if (unwrap && wrapped) setPrototypeMarkdown(source.slice(0, start - size) + text + source.slice(end + size));
+          else if (!unwrap && !wrapped) setPrototypeMarkdown(source.slice(0, start) + marker + text + marker + source.slice(end));
+        }
+      }
+      triggerSaveStatusPulse();
+    }
+
+    function prototypePlainText(line) {
+      return line.trim().replace(/^(?:#{1,6}|>|[-*+]|\d+\.)\s+/, '').replace(/^(?:\[[ xX]\])\s+/, '')
+        .replace(/[\x60*_~]/g, '').replace(/\s+/g, ' ');
+    }
+
+    function prototypeDemoSource(doc, host, lines) {
+      const existing = doc.prototypeDockRegions?.get(Number(host.dataset.demoBlock));
+      if (existing) return existing.first;
+      const text = prototypePlainText(host.textContent);
+      const exact = lines.findIndex(line => text && prototypePlainText(line) === text);
+      if (exact >= 0) return exact;
+      const earlier = [...el.renderedView.querySelectorAll('[data-demo-block][id]')]
+        .filter(heading => heading.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const heading = earlier.findLast(item => lines.some(line => /^#{1,6} /.test(line) && prototypePlainText(line) === prototypePlainText(item.textContent)));
+      const from = heading ? lines.findIndex(line => /^#{1,6} /.test(line) && prototypePlainText(line) === prototypePlainText(heading.textContent)) + 1 : 0;
+      for (let index = from; index < lines.length && !/^#{1,6} /.test(lines[index]); index++) {
+        if (host.tagName === 'BLOCKQUOTE' ? /^> /.test(lines[index]) : /^[^>|#\s\x60~*-]/.test(lines[index])) return index;
+      }
+      return -1;
+    }
+
+    function prototypeRangeHosts(range) {
+      if (!range) return [];
+      const selector = '[contenteditable="true"]';
+      const owner = node => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest(selector);
+      const start = owner(range.startContainer);
+      const end = owner(range.endContainer);
+      if (start && end === start && el.renderedView.contains(start)) return [start];
+      return [...el.renderedView.querySelectorAll(selector)].filter(host => {
+        if (!range.intersectsNode(host)) return false;
+        const text = prototypeClipRange(range, host);
+        return !text.collapsed;
+      });
+    }
+
+    function prototypeClipRange(range, host) {
+      const part = document.createRange();
+      part.selectNodeContents(host);
+      if (host.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
+      if (host.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+      return part;
+    }
+
+    function formatPrototypeInstant(range, style, selectedText) {
+      const hosts = prototypeRangeHosts(range);
+      if (!hosts.length && style !== 'code') {
+        insertPrototypeBlock({}, prototypeBlockFormats[style], '');
+        return;
+      }
+      if (!hosts.length || hosts.some(host => host.closest('table, pre')) ||
+          (style === 'code' && [...el.renderedView.querySelectorAll('table, .doc-figure')].some(block => range.intersectsNode(block)))) {
+        showToast('请在源码模式处理这段选区');
+        return;
+      }
+      const doc = DOCUMENTS[state.activeDocId];
+      const lines = generateMarkdownSource(state.activeDocId).split(/\r\n|\n|\r/);
+      const positions = hosts.map(host => host.dataset.mdLine !== undefined ? Number(host.dataset.mdLine)
+        : host.dataset.demoBlock !== undefined ? prototypeDemoSource(doc, host, lines) : -1);
+      if (style === 'code') {
+        const first = hosts[0];
+        const last = hosts.at(-1);
+        const piece = (host, before) => {
+          const edge = document.createRange();
+          edge.selectNodeContents(host);
+          if (before) edge.setEnd(range.startContainer, range.startOffset);
+          else edge.setStart(range.endContainer, range.endOffset);
+          const content = inlinePrototypeMarkdown(edge.cloneContents());
+          if (!content.trim()) return '';
+          const line = lines[positions[before ? 0 : positions.length - 1]] ?? '';
+          const prefix = /^(?:#{1,6}[\t ]+|>[\t ]*|(?:[-*+]|\d+[.)])[\t ]+(?:\[[ xX]\][\t ]+)?)/.exec(line)?.[0] ?? '';
+          return prefix + content;
+        };
+        if (!first.contains(range.startContainer) || !last.contains(range.endContainer) ||
+            (hosts.length > 1 && positions.some((line, index) => line < 0 || (index && line <= positions[index - 1])))) {
+          showToast('请在源码模式转换这段选区');
+          return;
+        }
+        const head = piece(first, true);
+        const tail = piece(last, false);
+        const markdown = [head, makePrototypeCodeBlock(selectedText), tail].filter(Boolean).join('\n\n');
+        const firstLine = positions[0] < 0 ? appendPrototypeMarkdown(markdown) : positions[0];
+        if (positions[0] >= 0) replacePrototypeLines(firstLine, positions.at(-1), markdown);
+        rememberPrototypeDockRegion(doc, hosts, firstLine, markdown);
+        finishPrototypeBlock(firstLine + (head ? head.split('\n').length + 1 : 0), selectedText, 'pre');
+        return;
+      }
+
+      const used = new Set();
+      let targetLine;
+      let startOffset = 0;
+      let endOffset = 0;
+      let endLine;
+      const entries = hosts.map((host, index) => {
+        const selected = prototypeClipRange(range, host);
+        const before = selected.cloneRange();
+        before.selectNodeContents(host);
+        before.setEnd(selected.startContainer, selected.startOffset);
+        const text = inlinePrototypeMarkdown(host).trim();
+        return { host, line: positions[index], text, offset: before.toString().length, length: selected.toString().length };
+      });
+      for (const [index, { host, line, text, offset, length }] of entries.entries()) {
+        const original = line < 0 || used.has(line) ? '' : lines[line];
+        const visible = original && prototypePlainText(original) === prototypePlainText(host.textContent);
+        const marker = /^\s*(?:>[ \t]*|#{1,6}[\t ]+|(?:[-*+]|\d+[.)])[\t ]+(?:\[[ xX]\][\t ]+)?)/.exec(original)?.[0] ?? '';
+        const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
+        const markdown = formatPrototypeBlock(visible || host.dataset.mdLine !== undefined ? original : bom + marker + text, style).text;
+        const replaced = line >= 0 && !used.has(line);
+        const destination = replaced ? line : appendPrototypeMarkdown(markdown);
+        if (replaced) {
+          used.add(line);
+          replacePrototypeLines(line, line, markdown);
+        }
+        rememberPrototypeDockRegion(doc, [host], destination, markdown);
+        targetLine ??= destination;
+        if (!index) startOffset = offset;
+        endOffset = offset + length;
+        endLine = destination;
+      }
+      if (targetLine !== undefined) finishPrototypeBlock(targetLine, '', '[data-md-line]', {
+        startOffset, endOffset, endLine
+      });
+    }
+
+    function rememberPrototypeDockRegion(doc, hosts, first, markdown) {
+      const demo = hosts.filter(host => host.dataset.demoBlock !== undefined);
+      if (!demo.length) return;
+      const regions = doc.prototypeDockRegions ??= new Map();
+      const last = first + markdown.split('\n').length - 1;
+      for (const [index, host] of demo.entries()) {
+        regions.set(Number(host.dataset.demoBlock), { first, last, hidden: index > 0 });
+      }
+    }
+
+    function renderPrototypeDockRegion(region, lines, editable, images, obsidian) {
+      const html = renderPrototypeMarkdown(lines.slice(region.first, region.last + 1).join('\n'), editable, escapeHtml, region.first, images, obsidian);
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      return template.content;
+    }
+
+    function savePrototypeTyping(block, previousLine) {
+      if (block.dataset.demoBlock === undefined) return;
+      const doc = DOCUMENTS[state.activeDocId];
+      const lines = generateMarkdownSource(state.activeDocId).split(/\r\n|\n|\r/);
+      const index = previousLine ?? prototypeDemoSource(doc, block, lines);
+      rememberPrototypeBlock(block);
+      if (index < 0) return;
+      const prefix = /^(?:\uFEFF)?(?:#{1,6}|>|[-*+]|\d+\.)[\t ]+/.exec(lines[index])?.[0] ?? '';
+      const markdown = [...block.childNodes].map(inlinePrototypeMarkdown).join('').trim();
+      replacePrototypeLines(index, index, prefix + markdown);
+    }
+
+    function cutPrototypeInstantSelection(block) {
+      const demo = block.dataset.demoBlock !== undefined;
+      const originalLine = demo ? prototypeDemoSource(DOCUMENTS[state.activeDocId], block,
+        generateMarkdownSource(state.activeDocId).split(/\r\n|\n|\r/)) : undefined;
+      if (document.execCommand('delete') && demo) savePrototypeTyping(block, originalLine);
+    }
+
+    function formatPrototypeInlineAcross(range, marker) {
+      const hosts = prototypeRangeHosts(range).filter(host => !host.closest('pre'));
+      const tags = { '**': 'strong', '*': 'em', '~~': 's', [String.fromCharCode(96)]: 'code' };
+      for (const host of hosts) {
+        const selected = prototypeClipRange(range, host);
+        if (selected.collapsed || !selected.toString().trim()) continue;
+        const mark = document.createElement(tags[marker]);
+        mark.append(selected.extractContents());
+        selected.insertNode(mark);
+        if (host.dataset.mdLine !== undefined) updatePrototypeLine(host);
+        else savePrototypeTyping(host);
+      }
+      if (hosts.length) triggerSaveStatusPulse();
+    }
+
+    function registerPrototypeImage(path, src) {
+      const doc = DOCUMENTS[state.activeDocId];
+      const images = doc.prototypeImages ??= new Map();
+      if (images.has(path) && images.get(path) !== src) return false;
+      images.set(path, src);
+      return true;
+    }
+
+    function rememberPrototypeSourceImage(line) {
+      const doc = DOCUMENTS[state.activeDocId];
+      if (doc.rawMarkdown !== undefined || doc.prototypeTailLine <= line) return;
+      const inserts = doc.prototypeDockInserts ??= new Map();
+      const regions = [...(doc.prototypeDockRegions?.values() ?? []), ...[...inserts.values()].flat()];
+      if (regions.some(region => region.first <= line && line <= region.last)) return;
+      const lines = generateMarkdownSource(state.activeDocId).split(/\r\n|\n|\r/);
+      const anchors = [...el.renderedView.querySelectorAll('[data-demo-block][id]')];
+      const anchor = anchors.findLast(heading => {
+        const position = prototypeDemoSource(doc, heading, lines);
+        return position >= 0 && position < line;
+      }) ?? anchors[0];
+      if (!anchor) {
+        doc.prototypeTailLine = line;
+        return;
+      }
+      const key = Number(anchor.dataset.demoBlock);
+      const attached = inserts.get(key) ?? [];
+      attached.push({ first: line, last: line });
+      attached.sort((left, right) => left.first - right.first);
+      inserts.set(key, attached);
+    }
+
+    function insertPrototypeBlock({ host, block, after }, markdown, placeholder) {
+      const doc = DOCUMENTS[state.activeDocId];
+      const lines = generateMarkdownSource(state.activeDocId).split(/\r\n|\n|\r/);
+      const demoKey = Number(host?.dataset.demoBlock);
+      const demoRegion = doc.prototypeDockRegions?.get(demoKey);
+      let line = Number(host?.dataset.mdLine);
+      if (after && Number.isInteger(demoKey)) {
+        line = demoRegion?.last ?? prototypeDemoSource(doc, host, lines);
+        if (line >= 0) {
+          const extra = doc.prototypeDockInserts ??= new Map();
+          const regions = extra.get(demoKey) ?? [];
+          line = regions.at(-1)?.last ?? line;
+          replacePrototypeLines(line, line, lines[line] + '\n\n' + markdown);
+          line += 2;
+          regions.push({ first: line, last: line + markdown.split('\n').length - 1 });
+          extra.set(demoKey, regions);
+          finishPrototypeBlock(line, placeholder);
+          return;
+        }
+      }
+      if (after && Number.isInteger(line)) {
+        const lines = generateMarkdownSource(state.activeDocId).split(/\r\n|\n|\r/);
+        line = Number(host.dataset.mdEnd ?? line);
+        if (host.tagName === 'PRE' && /^ {0,3}(?:[\x60]{3,}|~{3,})\s*$/.test(lines[line + 1] ?? '')) line++;
+        replacePrototypeLines(line, line, lines[line] + '\n\n' + markdown);
+        line += 2;
+      } else if (Number.isInteger(line) && block === host) {
+        replacePrototypeLines(line, line, markdown);
+      } else if (Number.isInteger(line)) {
+        block.remove();
+        updatePrototypeLine(host);
+        const original = generateMarkdownSource(state.activeDocId).split(/\r\n|\n|\r/)[line];
+        replacePrototypeLines(line, line, original + '\n\n' + markdown);
+        line += 2;
+      } else {
+        if (block !== host) block.remove();
+        if (host?.dataset.demoBlock !== undefined && block !== host) rememberPrototypeBlock(host);
+        line = appendPrototypeMarkdown(markdown);
+      }
+      finishPrototypeBlock(line, placeholder);
+    }
+
+    function finishPrototypeBlock(line, placeholder, selector = '[data-md-line]', offsets) {
+      const scroll = el.canvasScroll.scrollTop;
+      triggerSaveStatusPulse();
+      renderDocument();
+      renderOutlines();
+      el.canvasScroll.scrollTop = scroll;
+      const editable = [...el.renderedView.querySelectorAll('[data-md-line][contenteditable="true"]')];
+      const target = editable.find(item => item.matches(selector) && Number(item.dataset.mdLine) >= line &&
+          (!placeholder || item.textContent.includes(placeholder)))
+        ?? el.renderedView.querySelector('[data-editor-empty]');
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(target);
+      if (offsets) {
+        const locate = (host, offset) => {
+          const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (offset <= node.length) return [node, offset];
+            offset -= node.length;
+          }
+          return [host, host.childNodes.length];
+        };
+        const end = editable.find(item => Number(item.dataset.mdLine) === offsets.endLine) ?? target;
+        range.setStart(...locate(target, offsets.startOffset));
+        range.setEnd(...locate(end, offsets.endOffset));
+      } else if (!placeholder) range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const view = el.canvasScroll.getBoundingClientRect();
+      const rect = target.getBoundingClientRect();
+      if (rect.bottom > view.bottom - 40 || rect.top < view.top) {
+        el.canvasScroll.scrollTop += rect.top - view.top - view.height / 3;
+      }
+    }
+
+
+    function findPrototypeSampleMermaid(doc, markdown) {
+      if (doc.mermaidCode === undefined) return null;
+      const lines = markdown.split(/\r\n|\n|\r/);
+      const heading = state.activeDocId === 'ui-spec' ? lines.indexOf('### ' + doc.headings[10].text) : -1;
+      const fence = /^ {0,3}([\x60]{3,}|~{3,})[\t ]*(.*)$/;
+      const candidates = [];
+      for (let index = heading + 1; index < lines.length; index++) {
+        const opening = fence.exec(lines[index]);
+        if (!opening) continue;
+        const first = index + 1;
+        const closer = new RegExp('^ {0,3}' + opening[1][0] + '{' + opening[1].length + ',}[\\t ]*$');
+        while (++index < lines.length && !closer.test(lines[index])) {}
+        if (/^mermaid(?:\s|$)/i.test(opening[2])) {
+          candidates.push({ first, last: index - 1, text: lines.slice(first, index).join('\n') });
+        }
+      }
+      return candidates.find(candidate => candidate.text === doc.mermaidCode) ?? candidates[0] ?? null;
+    }
+
+    function bindPrototypeMermaidCopy(sampleSource) {
+      const cards = el.renderedView.querySelectorAll('[data-sample-mermaid], .prototype-md-code:has(pre[data-code-language="mermaid" i])');
+      for (const card of cards) {
+        const code = card.querySelector('pre');
+        const header = card.querySelector('.prototype-mermaid-head') ?? document.createElement('div');
+        if (!header.isConnected) {
+          header.className = 'prototype-mermaid-head';
+          header.append(card.firstElementChild);
+          card.prepend(header);
+        }
+        const actions = header.querySelector('.prototype-mermaid-actions') ?? document.createElement('div');
+        if (!actions.isConnected) {
+          actions.className = 'prototype-mermaid-actions';
+          header.append(actions);
+        }
+        const copy = document.createElement('button');
+        copy.className = 'prototype-mermaid-copy';
+        copy.type = 'button';
+        copy.textContent = '复制代码';
+        copy.setAttribute('aria-label', '复制 Mermaid 源码');
+        copy.onclick = async () => {
+          let text = code?.textContent ?? sampleSource;
+          if (code?.dataset.mdLine !== undefined) {
+            const lines = generateMarkdownSource(state.activeDocId).split(/\r\n|\n|\r/);
+            text = lines.slice(Number(code.dataset.mdLine), Number(code.dataset.mdEnd) + 1).join('\n');
+          }
+          if (await copyPrototypeText(text)) showToast('已复制 Mermaid 源码');
+          else showToast('无法复制 Mermaid 源码', '请切换到源码模式手动复制。');
+        };
+        actions.append(copy);
+      }
+    }
+
+    function resolvePrototypeObsidianNote(file, sourceId) {
+      let id = sourceId;
+      if (file) {
+        const normalized = file.replace(/\\/g, '/').replace(/^\.?\//, '').replace(/\.(?:md|markdown)$/i, '').toLowerCase();
+        const fullPath = normalized.includes('/');
+        const matches = Object.entries(DOCUMENTS).filter(([, doc]) => {
+          const name = (fullPath ? doc.prototypePath : doc.fileName) ?? '';
+          return name.replace(/\.(?:md|markdown)$/i, '').toLowerCase() === normalized;
+        });
+        if (matches.length !== 1) return null;
+        id = matches[0][0];
+      }
+      const doc = DOCUMENTS[id];
+      if (!doc) return null;
+      return { id, markdown: generateMarkdownSource(id), images: doc.prototypeImages };
+    }
+
+    function resolvePrototypeObsidianImage(file, sourceId, exporting) {
+      if (exporting) return null;
+      const doc = DOCUMENTS[sourceId];
+      const assets = doc?.prototypeFolderImages;
+      if (!assets?.size) return null;
+      const path = file.replace(/\\/g, '/').replace(/^\.?\//, '').toLowerCase();
+      const slash = (doc.prototypePath ?? '').lastIndexOf('/');
+      const from = slash < 0 ? '' : doc.prototypePath.slice(0, slash + 1).toLowerCase();
+      let asset = path.includes('/') ? assets.get(path) : assets.get(from + path) ?? assets.get(path);
+      if (!asset && !path.includes('/')) {
+        const matches = [...assets.entries()].filter(([name]) => name.split('/').at(-1) === path);
+        if (matches.length === 1) asset = matches[0][1];
+      }
+      if (!asset) return null;
+      asset.url ??= URL.createObjectURL(asset.file);
+      return asset.url;
+    }
+
+    function prototypeObsidianOptions() {
+      if (!el.optObsidianSyntax.checked) return null;
+      const id = state.activeDocId;
+      return { id, ancestors: [id], resolve: resolvePrototypeObsidianNote, resolveImage: resolvePrototypeObsidianImage };
+    }
+
+    el.renderedView.addEventListener('click', event => {
+      const anchor = event.target.closest('a[data-ob-doc][data-ob-source]');
+      if (!anchor || !el.optObsidianSyntax.checked) return;
+      event.preventDefault();
+      const link = parsePrototypeWiki(anchor.dataset.obSource);
+      if (!link) return;
+      const note = resolvePrototypeObsidianNote(link.file, anchor.dataset.obDoc);
+      if (!note) {
+        showToast('未找到链接笔记', '请先打开目标笔记，或从文档树打开包含它的文件夹。', 'attention');
+        return;
+      }
+      const destination = findPrototypeObsidianAnchor(note.markdown, link.anchor);
+      activateDocument(note.id);
+      if (!link.anchor) return;
+      const index = destination?.first;
+      const rendered = Number.isInteger(index) ? el.renderedView.querySelector('[data-md-line="' + index + '"]') : null;
+      const expected = link.anchor.split('#').at(-1).trim().toLowerCase();
+      const heading = DOCUMENTS[note.id].headings.find(item => item.text.trim().toLowerCase() === expected);
+      const target = rendered && !rendered.hidden ? rendered : heading && document.getElementById(heading.id);
+      if (!target) {
+        showToast('未找到链接位置', link.anchor, 'attention');
+        return;
+      }
+      if (/^H[1-6]$/.test(target.tagName) && target.id) {
+        state.activeHeadingId = target.id;
+        updateOutlineActiveStates();
+      }
+      if (!target.isContentEditable && !target.hasAttribute('tabindex')) target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'start' });
+    });
+
     function renderDocument() {
       const doc = DOCUMENTS[state.activeDocId];
       const mdSource = generateMarkdownSource(state.activeDocId);
+      const obsidian = prototypeObsidianOptions();
+      const sampleMermaid = findPrototypeSampleMermaid(doc, mdSource);
+      const sampleMermaidSource = sampleMermaid?.text ?? doc.mermaidCode ?? '';
+      const sampleMermaidAttrs = sampleMermaid && sampleMermaid.first <= sampleMermaid.last
+        ? `data-md-line="${sampleMermaid.first}" data-md-end="${sampleMermaid.last}" data-code-language="mermaid"` : '';
       el.sourceEditor.value = mdSource;
       if (state.appMode === 'edit' && state.editSubMode === 'source') autoSizeSourceEditor();
 
@@ -3590,24 +4584,26 @@
               <span class="font-mono text-[var(--muted-foreground,#71717a)]">typescript</span>
               <button id="btn-copy-code" class="px-2 py-0.5 rounded hover:bg-[var(--accent,#e4e4e7)] text-[var(--muted-foreground,#71717a)] hover:text-[var(--foreground,#18181b)] transition-colors">复制代码</button>
             </div>
-            <pre class="p-3.5 text-xs font-mono leading-relaxed overflow-x-auto text-[var(--code-foreground,#1e293b)]">${escapeHtml(doc.codeSnippet)}</pre>
+            <pre class="p-3.5 text-xs font-mono leading-relaxed overflow-x-auto text-[var(--code-foreground,#1e293b)]">${highlightPrototypeCode(doc.codeSnippet, 'typescript', escapeHtml)}</pre>
           </div>
 
           <h3 id="h-mermaid" ${editableAttr} class="text-base font-semibold pt-2">${escapeHtml(doc.headings[10].text)}</h3>
 
-          <div class="doc-figure rounded-lg border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] overflow-hidden">
-            <div class="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border,#e4e4e7)] bg-[var(--sidebar,#f4f5f7)] text-xs">
+          <div data-sample-mermaid class="doc-figure rounded-lg border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] overflow-hidden">
+            <div class="prototype-mermaid-head px-3 py-1.5 border-b border-[var(--border,#e4e4e7)] bg-[var(--sidebar,#f4f5f7)] text-xs">
               <span class="font-mono text-[var(--muted-foreground,#71717a)]">mermaid</span>
+              <div class="prototype-mermaid-actions">
               ${isWysiwyg ? `
                 <button id="btn-toggle-mermaid" class="px-2 py-0.5 rounded border border-[var(--border,#e4e4e7)] bg-[var(--background,#ffffff)] hover:bg-[var(--accent,#f4f4f5)] text-[var(--foreground,#18181b)] transition-colors">
                   ${state.mermaidShowSource ? '渲染图表' : '编辑 Mermaid 源码'}
                 </button>
               ` : '<span class="text-[var(--muted-foreground,#71717a)]">矢量预览</span>'}
+              </div>
             </div>
             <div class="p-4">
               ${
                 (isWysiwyg && state.mermaidShowSource)
-                  ? `<pre contenteditable="true" spellcheck="false" class="text-xs font-mono leading-relaxed overflow-x-auto text-[var(--code-foreground,#1e293b)]">${escapeHtml(doc.mermaidCode)}</pre>`
+                  ? `<pre ${sampleMermaidAttrs} ${editableAttr} class="text-xs font-mono leading-relaxed overflow-x-auto text-[var(--code-foreground,#1e293b)]">${escapeHtml(sampleMermaidSource)}</pre>`
                   : renderMermaidSVG('ui-spec')
               }
             </div>
@@ -3657,41 +4653,8 @@
           };
         });
       } else if (doc.rawMarkdown !== undefined) {
-        const lines = mdSource.replace(/^---[\s\S]*?---\s*/m, '').split(/\r?\n/);
-        const html = [];
-        let inCode = false;
-        let codeLang = '';
-        let codeBuf = [];
-        let hIdx = 0;
-
-        for (const line of lines) {
-          if (line.startsWith('```')) {
-            if (!inCode) {
-              inCode = true;
-              codeLang = line.slice(3).trim() || 'text';
-              codeBuf = [];
-            } else {
-              html.push(`<div class="doc-figure rounded-lg border border-[var(--border,#e4e4e7)] bg-[var(--card,#f8fafc)] overflow-hidden"><div class="px-3 py-1 border-b border-[var(--border,#e4e4e7)] bg-[var(--sidebar,#f4f5f7)] text-xs font-mono text-[var(--muted-foreground,#71717a)]">${escapeHtml(codeLang)}</div><pre class="p-3.5 text-xs font-mono leading-relaxed overflow-x-auto text-[var(--code-foreground,#1e293b)]">${escapeHtml(codeBuf.join('\n'))}</pre></div>`);
-              inCode = false;
-            }
-            continue;
-          }
-          if (inCode) { codeBuf.push(line); continue; }
-          const mH = line.match(/^(#{1,3})\s+(.+)$/);
-          if (mH) {
-            const lvl = mH[1].length;
-            const hid = `h-local-${hIdx++}`;
-            const cls = lvl === 1 ? 'text-2xl doc-heading-responsive font-bold tracking-tight pb-2 border-b border-[var(--border,#eceef1)]' : (lvl === 2 ? 'text-xl font-semibold pt-2' : 'text-base font-semibold');
-            html.push(`<h${lvl} id="${hid}" ${editableAttr} class="${cls}">${escapeHtml(mH[2])}</h${lvl}>`);
-          } else if (line.startsWith('> ')) {
-            html.push(`<blockquote ${editableAttr} class="pl-4 py-1 border-l-2 border-[var(--primary,#2563eb)] text-[var(--muted-foreground,#71717a)] text-sm">${escapeHtml(line.slice(2))}</blockquote>`);
-          } else if (/^[-*]\s+/.test(line)) {
-            html.push(`<div ${editableAttr} class="pl-4 text-sm flex gap-2"><span class="opacity-50">•</span><span>${escapeHtml(line.replace(/^[-*]\s+/, ''))}</span></div>`);
-          } else if (line.trim()) {
-            html.push(`<p ${editableAttr} class="text-sm leading-relaxed">${escapeHtml(line)}</p>`);
-          }
-        }
-        el.renderedView.innerHTML = html.join('') || `<p class="text-sm text-[var(--muted-foreground,#a1a1aa)]">（空白 Markdown 文件）</p>`;
+        el.renderedView.innerHTML = renderPrototypeMarkdown(mdSource, editableAttr, escapeHtml, 0, doc.prototypeImages, obsidian)
+          || (isWysiwyg ? '' : '<p class="text-sm text-[var(--muted-foreground,#a1a1aa)]">（空白 Markdown 文件）</p>');
       } else {
         el.renderedView.innerHTML = `
           <h1 id="${doc.headings[0].id}" ${editableAttr} class="text-2xl doc-heading-responsive font-bold tracking-tight pb-2 border-b border-[var(--border,#eceef1)]">${escapeHtml(doc.headings[0].text)}</h1>
@@ -3700,10 +4663,10 @@
             <div class="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border,#e4e4e7)] bg-[var(--sidebar,#f4f5f7)] text-xs">
               <span class="font-mono text-[var(--muted-foreground,#71717a)]">snippet</span>
             </div>
-            <pre class="p-3.5 text-xs font-mono leading-relaxed overflow-x-auto text-[var(--code-foreground,#1e293b)]">${escapeHtml(doc.codeSnippet)}</pre>
+            <pre class="p-3.5 text-xs font-mono leading-relaxed overflow-x-auto text-[var(--code-foreground,#1e293b)]">${highlightPrototypeCode(doc.codeSnippet, state.activeDocId === 'arch' ? 'javascript' : 'markdown', escapeHtml)}</pre>
           </div>
-          <div class="doc-figure rounded-lg border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] overflow-hidden">
-            <div class="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border,#e4e4e7)] bg-[var(--sidebar,#f4f5f7)] text-xs">
+          <div data-sample-mermaid class="doc-figure rounded-lg border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] overflow-hidden">
+            <div class="prototype-mermaid-head px-3 py-1.5 border-b border-[var(--border,#e4e4e7)] bg-[var(--sidebar,#f4f5f7)] text-xs">
               <span class="font-mono text-[var(--muted-foreground,#71717a)]">mermaid</span>
             </div>
             <div class="p-4">${renderMermaidSVG(state.activeDocId)}</div>
@@ -3729,6 +4692,9 @@
         };
       }
       bindTableButtons(doc);
+      preparePrototypeBlocks(doc, mdSource, editableAttr, obsidian);
+      bindPrototypeMermaidCopy(sampleMermaidSource);
+      editorTools?.refresh();
     }
 
     function openCellTagPopover(doc, rIdx, cIdx, anchorEl) {
@@ -4230,8 +5196,8 @@
       const showOutline = !state.showHome && (state.focusMode ? state.focusShowOutline : state.outlineMode !== 'hidden');
       const effOutlineMode = getEffectiveOutlineMode();
       const isExpanded = effOutlineMode === 'outline' || (effOutlineMode === 'ruler' && state.outlinePeeking);
-      // Keep the reading bounds stable while the desktop drawer opens, closes, or resizes.
-      const reserveDrawerSpace = isDesktop && !state.focusMode;
+      // Keep the reading bounds stable when the desktop drawer or focus controls change.
+      const reserveDrawerSpace = isDesktop;
       const leftReserve = reserveDrawerSpace ? sidebarDefault + sidebarGap : sidebarGap;
       const rightReserve = isDesktop ? 56 : 16;
       const canvasWidth = state.showHome ? el.app.clientWidth : el.canvasScroll.clientWidth;
@@ -4251,6 +5217,7 @@
       el.leftSidebar.style.width = `${sidebarWidth}px`;
       el.leftSidebar.classList.toggle('-translate-x-full', !insets.showLeft);
       el.leftSidebar.inert = !insets.showLeft;
+      el.btnToggleLeft.setAttribute('aria-expanded', String(insets.showLeft));
       el.welcome.style.marginLeft = state.showHome && insets.showLeft && insets.isDesktop ? `${sidebarWidth}px` : '';
       el.lblTreeState.textContent = insets.showLeft ? '显示中' : '已隐藏';
       el.protoLblTree.textContent = insets.showLeft ? '开' : '关';
@@ -4287,21 +5254,19 @@
     function syncLayout() {
       el.app.classList.toggle('is-home', state.showHome);
       el.welcome.hidden = !state.showHome;
-      const activeCls = 'px-2.5 py-0.5 rounded font-medium bg-[var(--background,#ffffff)] text-[var(--foreground,#18181b)] shadow-xs transition-all';
-      const idleCls = 'px-2.5 py-0.5 rounded font-medium text-[var(--muted-foreground,#71717a)] hover:text-[var(--foreground,#18181b)] transition-all';
+      el.fileHome.disabled = state.showHome;
+
       const isPreview = state.appMode === 'preview';
       el.appModePreview.setAttribute('aria-pressed', String(isPreview));
       el.appModeEdit.setAttribute('aria-pressed', String(!isPreview));
 
       if (isPreview) {
-        el.appModePreview.className = activeCls;
-        el.appModeEdit.className = idleCls;
+
         el.renderedView.classList.remove('hidden');
         el.sourceView.classList.add('hidden');
         el.capsuleModeText.textContent = '预览模式';
       } else {
-        el.appModeEdit.className = activeCls;
-        el.appModePreview.className = idleCls;
+
         if (state.editSubMode === 'wysiwyg') {
           el.renderedView.classList.remove('hidden');
           el.sourceView.classList.add('hidden');
@@ -4321,7 +5286,7 @@
       el.topEditToolbar.classList.toggle('hidden', state.showHome || !showTopTb);
       el.floatingEditToolbar.classList.toggle('hidden', state.showHome || !showFloatTb);
       el.btnFloatToDock.classList.toggle('hidden', state.focusMode);
-      el.canvasScroll.classList.toggle('pt-9', showTopTb);
+      if (!state.focusMode) el.canvasScroll.classList.toggle('pt-9', showTopTb);
 
       el.checkWysiwyg.classList.toggle('hidden', state.editSubMode !== 'wysiwyg');
       el.checkSource.classList.toggle('hidden', state.editSubMode !== 'source');
@@ -4393,6 +5358,7 @@
       el.protoLblWin.textContent = state.windowed ? '窗口' : '全屏';
       el.protoLblWin.className = `font-mono ${state.windowed ? 'text-[var(--primary,#2563eb)]' : 'text-[var(--muted-foreground,#71717a)]'}`;
       el.protoLblPaper.textContent = state.paperMode ? '开' : '关';
+      editorTools?.refresh();
       el.protoLblPaper.className = `font-mono ${state.paperMode ? 'text-[var(--primary,#2563eb)]' : 'text-[var(--muted-foreground,#71717a)]'}`;
     }
 
@@ -4470,7 +5436,37 @@
       popover.style.top = `${Math.max(8, Math.min(preferredTop, bottomLimit))}px`;
     }
 
+    function positionFileExportMenu() {
+      if (el.fileExportMenu.hidden) return;
+      const frame = el.app.getBoundingClientRect();
+      const row = el.fileExport.getBoundingClientRect();
+      const right = frame.right - row.right - 6;
+      const left = row.left - frame.left - 6;
+      const openRight = right >= 136 || right >= left;
+      const width = Math.min(136, Math.max(96, openRight ? right : left));
+      const x = openRight ? Math.min(row.right, frame.right - width - 6) : Math.max(frame.left + 6, row.left - width);
+      el.fileExport.dataset.side = openRight ? 'right' : 'left';
+      el.fileExportMenu.style.width = width + 'px';
+      el.fileExportMenu.style.left = x - row.left + 'px';
+      const height = el.fileExportMenu.offsetHeight;
+      const y = Math.max(frame.top + 6, Math.min(row.top, frame.bottom - height - 6));
+      el.fileExportMenu.style.top = y - row.top + 'px';
+    }
+
+    function showFileExportMenu(focus = false) {
+      el.fileExportMenu.hidden = false;
+      el.fileExportTrigger.setAttribute('aria-expanded', 'true');
+      positionFileExportMenu();
+      if (focus) el.fileExportMenu.querySelector('button').focus({ preventScroll: true });
+    }
+
+    function closeFileExportMenu() {
+      el.fileExportMenu.hidden = true;
+      el.fileExportTrigger.setAttribute('aria-expanded', 'false');
+    }
+
     function closeAllMenus() {
+      closeFileExportMenu();
       closeBodyLayout();
       closeThemePicker();
       closeCustomSelect();
@@ -4839,7 +5835,8 @@
     }
     el.btnToggleLeft.onclick = toggleSidebar;
     document.getElementById('act-toggle-tree').onclick = toggleSidebar;
-    document.getElementById('act-show-home').onclick = () => {
+    function showPrototypeHome() {
+      if (state.showHome) return;
       DOCUMENTS[state.activeDocId].scrollTop = el.canvasScroll.scrollTop;
       state.showHome = true;
       state.focusMode = false;
@@ -4848,7 +5845,9 @@
       renderAll();
       setConsoleOpen(false);
       el.welcomeOpen.focus({ preventScroll: true });
-    };
+    }
+    el.fileHome.onclick = showPrototypeHome;
+    document.getElementById('act-show-home').onclick = showPrototypeHome;
     function setOutlineMode(mode) {
       state.outlinePeeking = false;
       state.outlineMode = mode;
@@ -4898,10 +5897,16 @@
       let existing = matches.find(entry => entry.path === path);
       if (!existing && matches.length === 1 && (!path || !matches[0].path)) existing = matches[0];
       if (existing) {
-        if (path) existing.path = path;
+        if (path) {
+          existing.path = path;
+          DOCUMENTS[existing.id].prototypePath = path.split('/').slice(1).join('/');
+        }
         return existing.id;
       }
+      const signature = new Uint8Array(await file.slice(0, 3).arrayBuffer());
       const id = registerLocalDocument(file.name, source);
+      if (path) DOCUMENTS[id].prototypePath = path.split('/').slice(1).join('/');
+      DOCUMENTS[id].utf8Bom = signature[0] === 0xef && signature[1] === 0xbb && signature[2] === 0xbf;
       entries.push({ id, path, source });
       localFileImports.set(key, entries);
       return id;
@@ -4929,7 +5934,11 @@
     }
 
     el.dirPicker.onchange = async (e) => {
-      const files = Array.from(e.target.files || []).filter(f => /\.(md|markdown)$/i.test(f.name));
+      const selectedFiles = Array.from(e.target.files || []);
+      const files = selectedFiles.filter(f => /\.(md|markdown)$/i.test(f.name));
+      const images = new Map(selectedFiles.filter(file => prototypeImageTypes.includes(file.type)).map(file => [
+        file.webkitRelativePath.split('/').slice(1).join('/').toLowerCase(), { file }
+      ]));
       if (!files.length) {
         showToast('所选文件夹内没有 .md 文件', '', 'attention');
         return;
@@ -4944,6 +5953,7 @@
         const rel = (f.webkitRelativePath || f.name).split('/');
         const subParts = rel.length > 1 ? rel.slice(1) : rel;
         const docId = await readLocalDocument(f);
+        DOCUMENTS[docId].prototypeFolderImages = images;
         if (!firstDocId) firstDocId = docId;
 
         let cursor = newTree;
@@ -4964,8 +5974,12 @@
 
       activeTree = newTree;
       el.treeRootName.textContent = rootName;
-      state.leftSidebarOpen = el.app.clientWidth >= desktopWidth;
+      state.filterText = '';
+      el.fileFilter.value = '';
+      state.leftSidebarOpen = true;
       activateDocument(firstDocId);
+      renderTree();
+      syncLayout();
       showToast(`已打开文件夹：${rootName}（${files.length} 个 .md）`);
     };
 
@@ -5004,6 +6018,56 @@
     }
     document.getElementById('act-open-single').onclick = openPrototypeFile;
     el.welcomeOpen.onclick = openPrototypeFile;
+    el.fileExport.addEventListener('pointerenter', event => {
+      if (event.pointerType !== 'touch') showFileExportMenu();
+    });
+    el.fileExport.addEventListener('pointerleave', () => {
+      if (!el.fileExportMenu.contains(document.activeElement)) closeFileExportMenu();
+    });
+    el.fileExport.addEventListener('focusout', event => {
+      if (!el.fileExport.contains(event.relatedTarget) && !el.fileExport.matches(':hover')) closeFileExportMenu();
+    });
+    el.fileExportTrigger.onclick = event => {
+      event.stopPropagation();
+      showFileExportMenu(event.detail === 0);
+    };
+    el.fileExport.addEventListener('keydown', event => {
+      if (event.target === el.fileExportTrigger && ['ArrowRight', 'ArrowDown'].includes(event.key)) {
+        event.preventDefault();
+        showFileExportMenu(true);
+      } else if (!el.fileExportMenu.hidden && ['ArrowLeft', 'Escape'].includes(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+        el.fileExportTrigger.focus({ preventScroll: true });
+        closeFileExportMenu();
+      } else if (el.fileExportMenu.contains(event.target) && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+        event.preventDefault();
+        const options = [...el.fileExportMenu.querySelectorAll('button')];
+        const step = event.key === 'ArrowUp' ? -1 : 1;
+        const next = (options.indexOf(event.target) + step + options.length) % options.length;
+        options[next].focus({ preventScroll: true });
+      }
+    });
+    window.addEventListener('resize', positionFileExportMenu);
+    el.fileExportMenu.querySelectorAll('button[data-prototype-export]').forEach(button => {
+      button.onclick = () => {
+        const doc = DOCUMENTS[state.activeDocId];
+        if (!doc || state.showHome) return;
+        const format = button.dataset.prototypeExport;
+        let markdown = generateMarkdownSource(state.activeDocId);
+        if (format === 'md') {
+          const original = doc.rawMarkdown;
+          if (original?.includes('\r\n') && !/\r(?!\n)|(?<!\r)\n/.test(original)) {
+            markdown = markdown.replace(/\r\n|\n/g, '\r\n');
+          }
+          if (doc.utf8Bom && !markdown.startsWith('\uFEFF')) markdown = '\uFEFF' + markdown;
+        }
+        closeAllMenus();
+        if (!exportPrototypeDocument(format, doc.fileName, markdown, escapeHtml, doc.prototypeImages, prototypeObsidianOptions())) {
+          showToast('无法打开 PDF 打印预览', '请允许原型页打开打印窗口后重试。', 'attention');
+        }
+      };
+    });
     document.getElementById('act-copy-md').onclick = () => {
       closeAllMenus();
       navigator.clipboard?.writeText(generateMarkdownSource(state.activeDocId));
@@ -5074,6 +6138,7 @@
       syncLayout();
     };
     window.addEventListener('keydown', (e) => {
+      if (editorTools?.onKey(e)) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.isComposing) {
         const action = { n: 'act-new-document', o: e.shiftKey ? 'act-open-folder' : 'act-open-single', s: 'act-save-md' }[e.key.toLowerCase()];
         if (action && (!e.shiftKey || action === 'act-open-folder')) {
@@ -5085,7 +6150,7 @@
         }
       }
       if (e.key === 'Escape') {
-        if (state.notice.dialog) return; // The native dialog handles Escape.
+        if (state.notice.dialog || el.aboutDialog.open) return; // Native dialogs handle Escape.
         if (activeCustomSelect) {
           const trigger = activeCustomSelect.trigger;
           closeCustomSelect();
@@ -5229,10 +6294,29 @@
       scheduleDemoSave(state.activeDocId);
     }
 
-    el.renderedView.addEventListener('input', () => triggerSaveStatusPulse());
+    el.renderedView.addEventListener('input', event => {
+      const block = event.target.closest('[data-md-line], [data-editor-empty]');
+      const demo = event.target.closest('[data-demo-block]');
+      if (!block && demo && !event.isComposing && /^insert(Text|HTML|CompositionText)$/.test(event.inputType)) {
+        savePrototypeTyping(demo);
+      }
+      if (block && !event.isComposing) {
+        updatePrototypeLine(block);
+        if (block.dataset.codeLanguage) block.dataset.codeNeedsColor = '';
+      }
+      triggerSaveStatusPulse();
+    });
+    el.renderedView.addEventListener('focusout', event => {
+      const block = event.target.closest('pre[data-code-needs-color]');
+      if (!block || block.contains(event.relatedTarget)) return;
+      delete block.dataset.codeNeedsColor;
+      const lines = generateMarkdownSource(state.activeDocId).split(/\r\n|\n|\r/);
+      const content = lines.slice(Number(block.dataset.mdLine), Number(block.dataset.mdEnd) + 1).join('\n');
+      block.innerHTML = highlightPrototypeCode(content, block.dataset.codeLanguage, escapeHtml);
+    });
 
     el.sourceEditor.addEventListener('input', (e) => {
-      state.customSources[state.activeDocId] = e.target.value;
+      updatePrototypeSourceInput(e.target.value);
       autoSizeSourceEditor();
       triggerSaveStatusPulse();
       const charCount = e.target.value.replace(/\s+/g, '').length;
@@ -5245,7 +6329,38 @@
 
     // --- Settings Popover ---
     el.btnCloseSettings.onclick = () => el.settingsModal.classList.add('hidden');
+    el.btnOpenAbout.onclick = () => {
+      closeAllMenus();
+      el.aboutDialog.showModal();
+    };
+    el.aboutDialog.addEventListener('click', event => {
+      if (event.target === el.aboutDialog) el.aboutDialog.close();
+    });
+    el.aboutDialog.addEventListener('close', () => el.btnOpenAbout.focus({ preventScroll: true }));
     el.optGutters.onchange = (e) => { state.showGutters = e.target.checked; renderDocument(); };
+    const highlightEditingBlockKey = 'justmd.prototypeHighlightEditingBlock';
+    try { el.optHighlightEditingBlock.checked = localStorage.getItem(highlightEditingBlockKey) === 'true'; } catch {}
+    const syncEditingBlockHighlight = () => el.renderedView.classList.toggle('highlight-editing-block', el.optHighlightEditingBlock.checked);
+    syncEditingBlockHighlight();
+    el.optHighlightEditingBlock.onchange = () => {
+      syncEditingBlockHighlight();
+      try { localStorage.setItem(highlightEditingBlockKey, String(el.optHighlightEditingBlock.checked)); } catch {}
+    };
+
+    const obsidianSyntaxKey = 'justmd.prototypeObsidianSyntax';
+    try { el.optObsidianSyntax.checked = localStorage.getItem(obsidianSyntaxKey) === 'true'; } catch {}
+    const obsidianSkin = document.createElement('style');
+    obsidianSkin.textContent = prototypeObsidianStyles;
+    document.head.append(obsidianSkin);
+    el.optObsidianSyntax.onchange = () => {
+      try { localStorage.setItem(obsidianSyntaxKey, String(el.optObsidianSyntax.checked)); } catch {}
+      const scroll = el.canvasScroll.scrollTop;
+      const { selectionStart, selectionEnd } = el.sourceEditor;
+      renderDocument();
+      renderOutlines();
+      el.sourceEditor.setSelectionRange(selectionStart, selectionEnd);
+      el.canvasScroll.scrollTop = scroll;
+    };
 
     // --- Prototype Console Controls ---
     function setConsoleOpen(open) {
@@ -5915,6 +7030,21 @@
     });
 
     // Init
+    editorTools = createPrototypeEditorTools(el.app, el, () => ({
+      id: state.activeDocId,
+      home: state.showHome,
+      mode: state.appMode === 'preview' ? 'preview' : state.editSubMode === 'source' ? 'source' : 'instant',
+      markdown: generateMarkdownSource(state.activeDocId),
+      stylesOpen: state.styleEditorOpen,
+      saveInline: savePrototypeInline,
+      cutInstant: cutPrototypeInstantSelection,
+      insertInstant: insertPrototypeBlock,
+      formatInstant: formatPrototypeInstant,
+      formatInlineAcross: formatPrototypeInlineAcross,
+      notify: showToast,
+      addImage: registerPrototypeImage,
+      rememberSourceImage: rememberPrototypeSourceImage
+    }));
     populateToolbar(el.topToolbarItems);
     populateToolbar(el.floatToolbarItems);
     initAppearance();
@@ -5923,6 +7053,7 @@
     renderAll();
     prepareDemoUpdate();
     syncNoticeUI();
+    installPrototypeTooltips(el.app);
   </script>
 </body>
 </html>

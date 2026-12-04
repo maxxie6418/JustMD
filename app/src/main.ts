@@ -18,6 +18,7 @@ import { Notices, setNoticeDot } from "./features/status/notices";
 import { OutlineRail, type Anchor } from "./features/outline";
 import { Workbench } from "./features/workbench";
 import { bindReadingFonts } from "./features/reading-fonts";
+import { DocumentFind, locateText } from "./features/document-find";
 import { DocumentTabs } from "./features/document-tabs";
 import { OfflineHtml } from "./features/offline-html";
 import { bindAppUpdates } from "./features/app-updates";
@@ -58,6 +59,8 @@ const folderButton = button("open-folder");
 const treeNewButton = button("tree-new-file");
 const saveButton = button("save-file");
 const copyMarkdown = button("copy-markdown");
+const findButton = button("find-document");
+const titleFindButton = button("title-document-find");
 const exports = [...document.querySelectorAll<HTMLButtonElement>("button[data-export]")];
 const previewButton = button("preview-mode");
 const editButton = button("edit-mode");
@@ -84,6 +87,7 @@ let instantVersion: number | undefined;
 let preferredEditor: EditMode = localStorage.getItem(editPreferenceKey) === "source" ? "source" : "instant";
 let mode: Mode = "preview";
 let previewVersion: number | undefined;
+let selectedCount = 0;
 let busy = false;
 let exporting = false;
 let refreshTimer: number | undefined;
@@ -110,6 +114,7 @@ const documentModeSelect = element("document-open-mode") as HTMLSelectElement;
 const workbench = new Workbench({
   outline: (value, shown) => outline.setVisibility(value, shown),
   chooseWorkspace: chooseFolder,
+  startEditing: () => switchMode(preferredEditor),
   format: (command) => {
     if (busy || dialog.element.open) return;
     if (mode === "source") source?.format(command);
@@ -120,6 +125,24 @@ const workbench = new Workbench({
   },
   widthChanged: updateStatus,
 });
+const documentFind = new DocumentFind(
+  async () => {
+    const doc = current;
+    if (!doc || !await persistence.flush() || doc !== current) return;
+    return readSource(doc);
+  },
+  async (match, query) => {
+    const currentMode = mode;
+    if (currentMode === "source") return source?.findRange(match.line, match.column, match.length);
+    const block = currentMode === "instant" ? await instant?.findBlock(match.line) : await preview.findBlock(match.line);
+    if (!block?.isConnected || currentMode !== mode) return;
+    const range = locateText(block, query, match.occurrence);
+    if (range) block.scrollIntoView({ block: "nearest" });
+    return range;
+  },
+  () => canvas.focus({ preventScroll: true }),
+  reportError,
+);
 bindReadingFonts(() => {
   preview.remeasureText();
   instant?.remeasureText();
@@ -140,10 +163,28 @@ function reportError(error: unknown): void {
   else notices.show("操作失败", message, true);
 }
 
+function updateDocumentCount(total: number): void {
+  const capsule = element("document-status");
+  const text = selectedCount ? `选中 ${selectedCount.toLocaleString("zh-CN")} 字` : total.toLocaleString("zh-CN") + " 字";
+  if (capsule.textContent !== text) capsule.textContent = text;
+}
+document.addEventListener("selectionchange", () => {
+  if (!current) return;
+  const selection = document.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
+  const containsSelection = range && !range.collapsed && canvas.contains(range.commonAncestorContainer);
+  let count = 0;
+  if (containsSelection) for (const character of String(selection)) if (!/\s/u.test(character)) count++;
+  if (count === selectedCount) return;
+  selectedCount = count;
+  updateDocumentCount(current.status.characters);
+});
+
 function updateStatus(): void {
   const doc = current;
   saveButton.disabled = busy || !doc;
   copyMarkdown.disabled = busy || !doc;
+  findButton.disabled = titleFindButton.disabled = busy || !doc;
   for (const control of exports) control.disabled = busy || !doc || exporting;
   if (!doc) return;
   const { characters, conflict } = doc.status;
@@ -155,7 +196,7 @@ function updateStatus(): void {
   const format = { none: "", lf: "LF", crlf: "CRLF", cr: "CR", mixed: "混合换行" }[doc.format.lineEnding];
   const width = workbench.documentWidth();
   element("status-capsule").hidden = false;
-  element("document-status").textContent = characters.toLocaleString("zh-CN") + " 字";
+  updateDocumentCount(characters);
   const modeLabel = { source: "编辑 · 源码", instant: "编辑 · 即时", preview: "预览模式" }[mode];
   const formatLabel = [encoding, format].filter(Boolean).join(" · ");
   element("document-reading-time").textContent = `约 ${Math.max(1, Math.ceil(characters / 350))} 分钟`;
@@ -191,6 +232,7 @@ function useStatus(doc: DocumentInfo, status: DocumentStatus): void {
 }
 
 function showMode(next: Mode): void {
+  if (mode !== next) selectedCount = 0;
   if (mode !== next && mode === "preview") preview.suspend();
   if (mode !== next && mode === "instant") instant?.suspend();
   mode = next;
@@ -204,6 +246,8 @@ function showMode(next: Mode): void {
   if (next === "preview") preview.resume();
   if (next === "instant") instant?.resume();
   workbench.setDocument(next, Boolean(current));
+  if (!current) documentFind.close();
+  else documentFind.refresh();
   updateStatus();
 }
 
@@ -271,12 +315,8 @@ function insertInstantTable(): void {
   void runAction(async () => {
     const doc = current;
     if (!doc || mode !== "instant") return;
-    const source = (await readSource(doc)).replace(/\r\n?|\n/g, "\n");
-    const lines = source.split("\n");
-    const end = { line: lines.length, column: lines.at(-1)!.length };
-    const prefix = source.endsWith("\n\n") || !source ? "" : source.endsWith("\n") ? "\n" : "\n\n";
-    const insert = prefix + "| 列一 | 列二 |\n| --- | --- |\n|  |  |\n";
-    await applyInstantStructure(doc, [{ from: end, to: end, insert }], end.line + prefix.length);
+    const patch = instant?.tableEdit();
+    if (patch) await applyInstantStructure(doc, [patch.edit], patch.line);
   });
 }
 
@@ -476,6 +516,9 @@ function clearMarkdownCanvas(): void {
 function showFileName(file: { name: string; path: string; draft?: boolean }): void {
   document.documentElement.dataset.home = "false";
   element("show-home").hidden = false;
+  button("file-home").disabled = false;
+  selectedCount = 0;
+  documentFind.close();
   filename.hidden = false;
   filename.textContent = file.name;
   filename.title = file.draft ? "未命名草稿" : file.path;
@@ -485,6 +528,7 @@ function showFileName(file: { name: string; path: string; draft?: boolean }): vo
 function showEmptyDocument(): void {
   document.documentElement.dataset.home = "true";
   element("show-home").hidden = true;
+  button("file-home").disabled = true;
   clearMarkdownCanvas();
   workspace.setActive("");
   filename.hidden = true;
@@ -879,6 +923,16 @@ welcomeOpen.addEventListener("click", chooseFile);
 welcomeNew.addEventListener("click", createFile);
 folderButton.addEventListener("click", chooseFolder);
 for (const control of exports) control.addEventListener("click", () => { void exportCurrent(control.dataset.export as ExportFormat); });
+titleFindButton.addEventListener("click", () => {
+  if (!current || busy || documentFind.close(true)) return;
+  workbench.closeMenus();
+  documentFind.open(titleFindButton);
+});
+findButton.addEventListener("click", () => {
+  if (!current || busy) return;
+  workbench.closeMenus();
+  documentFind.open();
+});
 copyMarkdown.addEventListener("click", () => {
   workbench.closeMenus();
   void runAction(async () => {
@@ -897,7 +951,7 @@ documentModeSelect.addEventListener("change", () => {
     localStorage.setItem(documentModeKey, multiple ? "tabs" : "single");
   });
 });
-element("show-home").addEventListener("click", () => {
+for (const id of ["show-home", "file-home"]) element(id).addEventListener("click", () => {
   workbench.closeMenus();
   void runAction(async () => {
     await beforeDocumentSwitch();
@@ -1000,6 +1054,21 @@ closeReview.addEventListener("close", () => {
   });
 });
 
+const highlightBlock = element("highlight-editing-block") as HTMLInputElement;
+highlightBlock.checked = localStorage.getItem("justmd.highlightEditingBlock") === "yes";
+instantElement.dataset.highlightEditing = String(highlightBlock.checked);
+highlightBlock.addEventListener("change", () => {
+  instantElement.dataset.highlightEditing = String(highlightBlock.checked);
+  localStorage.setItem("justmd.highlightEditingBlock", highlightBlock.checked ? "yes" : "no");
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !event.isComposing && !document.querySelector("dialog[open], :popover-open") && documentFind.close(true)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
+
 const gutters = element("instant-gutters") as HTMLInputElement;
 gutters.checked = localStorage.getItem("justmd.instantGutters") !== "no";
 instantElement.dataset.gutters = String(gutters.checked);
@@ -1011,7 +1080,10 @@ gutters.addEventListener("change", () => {
 document.addEventListener("keydown", (event) => {
   if (event.isComposing || (!event.ctrlKey && !event.metaKey) || event.altKey) return;
   const key = event.key.toLowerCase();
-  if (key === "s" || key === "o" || key === "n") {
+  if (key === "f" && !event.shiftKey && current && !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    findButton.click();
+  } else if (key === "s" || key === "o" || key === "n") {
     event.preventDefault();
     if (document.querySelector("dialog[open]")) return;
     if (key === "s") void requestSave(true);
@@ -1068,7 +1140,23 @@ dialog.element.addEventListener("click", (event) => {
 });
 
 const coreStatus = element("core-status");
+const aboutDialog = element("about-dialog") as HTMLDialogElement;
+button("open-about").addEventListener("click", () => {
+  workbench.closeMenus();
+  aboutDialog.showModal();
+});
+aboutDialog.addEventListener("click", (event) => {
+  if (event.target !== aboutDialog) return;
+  const bounds = aboutDialog.getBoundingClientRect();
+  if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) aboutDialog.close();
+});
+element("about-github").addEventListener("click", (event) => {
+  event.preventDefault();
+  const url = (event.currentTarget as HTMLAnchorElement).href;
+  void openPreviewLink(url).catch(reportError);
+});
 void getDocumentCoreStatus().then(({ version, app_updates }) => {
+  element("about-version").textContent = version;
   coreStatus.hidden = true;
   if (app_updates) bindAppUpdates(version, () => workbench.closeMenus(), installAppUpdate);
 }).catch((error: unknown) => {

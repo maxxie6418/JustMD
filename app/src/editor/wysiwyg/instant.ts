@@ -4,15 +4,32 @@ import { inputRules, textblockTypeInputRule, undoInputRule, wrappingInputRule } 
 import { keymap } from "prosemirror-keymap";
 import type { Node as PMNode } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
-import { EditorState, Selection, type Transaction } from "prosemirror-state";
-import { EditorView } from "prosemirror-view";
+import { EditorState, Plugin, Selection, type Transaction } from "prosemirror-state";
+import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import type { InstantLayout, InstantPage, InstantPiece, TextEdit } from "../../bridge/documents";
 import { estimateHeight, ViewportSections, type ReadingAnchor, type ReadingBlock } from "../viewport/sections";
-import { lineBreaks, makeReferences, MarkdownPage, schema } from "./markdown";
+import { isBlankParagraph, lineBreaks, makeReferences, MarkdownPage, schema } from "./markdown";
 import { editLink } from "./link-editor";
 import type { Formatting } from "../formatting";
+import { newMarkdownTable } from "../table-data";
 import { editableCodeBlock } from "../code-blocks";
 import "prosemirror-view/style/prosemirror.css";
+
+const documentTail = new Plugin({
+  appendTransaction: (_transactions, _previous, next) => {
+    if (isBlankParagraph(next.doc.lastChild)) return null;
+    return next.tr.insert(next.doc.content.size, schema.nodes.paragraph.create()).setMeta("addToHistory", false);
+  },
+  props: {
+    decorations: ({ doc }) => {
+      const tail = doc.lastChild;
+      if (!tail || !isBlankParagraph(tail)) return DecorationSet.empty;
+      return DecorationSet.create(doc, [
+        Decoration.node(doc.content.size - tail.nodeSize, doc.content.size, { class: "instant-tail-line" }),
+      ]);
+    },
+  },
+});
 
 interface Retained {
   model: MarkdownPage;
@@ -104,6 +121,13 @@ export class InstantView {
     this.focus(index, atEnd, line);
   }
 
+  async findBlock(line: number): Promise<HTMLElement | undefined> {
+    const index = this.pages.findIndex((page) => page.lastLine >= line);
+    if (index < 0) return;
+    await this.showLine(line, false, false, { line, offset: 35 });
+    return this.readingBlocks(index).reverse().find((block) => block.line <= line)?.element;
+  }
+
   async showHeading(line: number, title: string): Promise<void> {
     await this.showLine(line, false);
     const index = this.pages.findIndex(({ lastLine }) => lastLine >= line);
@@ -127,13 +151,75 @@ export class InstantView {
     heading?.scrollIntoView({ block: "start", inline: "nearest" });
   }
 
+  tableEdit(): { edit: TextEdit; line: number } | undefined {
+    const view = this.activeView();
+    if (!view || view.composing) return;
+    const index = [...this.views].find(([, candidate]) => candidate === view)?.[0];
+    if (index === undefined) return;
+    const { model } = this.documents.get(index)!;
+    const { from, to } = view.state.selection;
+    const selected = view.state.doc.textBetween(from, to, "\n");
+    const marker = "JustMDTable" + crypto.randomUUID().replaceAll("-", "");
+    const command = this.insertBlock(view.state, schema.nodes.paragraph.create(null, schema.text(marker)));
+    const candidate = model.previewUpdate(command.doc, this.pages[index].firstLine);
+    const offset = candidate?.insert.indexOf(marker) ?? -1;
+    if (!candidate || offset === -1) {
+      this.onError("请在普通正文中选择要转换的文字。");
+      return;
+    }
+    return {
+      edit: { ...candidate, insert: candidate.insert.replace(marker, newMarkdownTable(selected)) },
+      line: candidate.from.line + lineBreaks(candidate.insert.slice(0, offset)),
+    };
+  }
+
+  private activeView(): EditorView | undefined {
+    return this.views.get(this.lastFocused) ?? this.views.get(this.viewport.visibleIndex());
+  }
+
+  private insertBlock(state: EditorState, block: PMNode): Transaction {
+    const { selection, tr } = state;
+    if (!selection.empty) return tr.replaceSelectionWith(block);
+    const { $head } = selection;
+    const position = $head.depth ? $head.after(1) : $head.pos;
+    const replace = $head.depth === 1 && isBlankParagraph($head.parent);
+    const start = replace ? $head.before(1) : position;
+    tr.replaceWith(start, position, block);
+    return tr.setSelection(Selection.near(tr.doc.resolve(start + 1)));
+  }
+
   format(command: Formatting): void {
     if (!this.editable || command === "table") return;
-    const view = this.views.get(this.lastFocused) ?? this.views.get(this.viewport.visibleIndex());
+    const view = this.activeView();
     if (!view || view.composing) return;
     view.focus();
     if (command === "link") { editLink(view); return; }
     const { nodes, marks } = schema;
+    const { selection } = view.state;
+    if (command === "code" || command === "mermaid") {
+      const text = view.state.doc.textBetween(selection.from, selection.to, "\n");
+      const block = nodes.code_block.create({ params: command === "mermaid" ? "mermaid" : "" }, text ? schema.text(text) : null);
+      view.dispatch(this.insertBlock(view.state, block).scrollIntoView());
+      return;
+    }
+    if (selection.empty) {
+      const paragraph = nodes.paragraph.create();
+      const item = nodes.list_item.create(command === "task" ? { checked: false } : null, paragraph);
+      const levels = { heading1: 1, heading2: 2, heading3: 3 } as const;
+      const emptyBlocks = {
+        heading1: nodes.heading.create({ level: levels.heading1 }),
+        heading2: nodes.heading.create({ level: levels.heading2 }),
+        heading3: nodes.heading.create({ level: levels.heading3 }),
+        quote: nodes.blockquote.create(null, paragraph),
+        bullet: nodes.bullet_list.create(null, item),
+        ordered: nodes.ordered_list.create(null, item),
+        task: nodes.bullet_list.create(null, item),
+      };
+      if (Object.hasOwn(emptyBlocks, command)) {
+        view.dispatch(this.insertBlock(view.state, emptyBlocks[command as keyof typeof emptyBlocks]).scrollIntoView());
+        return;
+      }
+    }
     if (command === "task") {
       const markItem = (transaction: Transaction) => {
         const from = transaction.selection.$from;
@@ -152,12 +238,11 @@ export class InstantView {
       undo, redo,
       bold: toggleMark(marks.strong), italic: toggleMark(marks.em), inlineCode: toggleMark(marks.code),
       strike: toggleMark(marks.strike),
-      mermaid: setBlockType(nodes.code_block, { params: "mermaid" }),
       heading1: setBlockType(nodes.heading, { level: 1 }),
       heading2: setBlockType(nodes.heading, { level: 2 }),
       heading3: setBlockType(nodes.heading, { level: 3 }),
       bullet: wrapInList(nodes.bullet_list), ordered: wrapInList(nodes.ordered_list),
-      quote: wrapIn(nodes.blockquote), code: setBlockType(nodes.code_block),
+      quote: wrapIn(nodes.blockquote),
     };
     actions[command](view.state, view.dispatch, view);
   }
@@ -181,7 +266,7 @@ export class InstantView {
     let page = this.documents.get(index);
     if (!page) {
       const pieces = await this.fetchPage(this.pages[index]);
-      const model = new MarkdownPage(pieces, this.references);
+      const model = new MarkdownPage(pieces, this.references, index === this.pages.length - 1);
       page = { model, state: EditorState.create({ doc: model.doc, plugins: this.plugins(index) }), preserve: false };
     }
     const document = page;
@@ -253,6 +338,17 @@ export class InstantView {
   private plugins(index: number) {
     const nodes = schema.nodes;
     return [
+      ...(index === this.pages.length - 1 ? [documentTail] : []),
+      new Plugin({
+        props: {
+          decorations: ({ selection, doc }) => {
+            const { $head } = selection;
+            if (!selection.empty || !$head.depth || !$head.parent.isTextblock) return DecorationSet.empty;
+            const start = $head.before();
+            return DecorationSet.create(doc, [Decoration.node(start, start + $head.parent.nodeSize, { "data-active-editing-block": "" })]);
+          },
+        },
+      }),
       inputRules({ rules: [
         textblockTypeInputRule(/^(#{1,6}) $/, nodes.heading, (match) => ({ level: match[1].length })),
         wrappingInputRule(/^\s*> $/, nodes.blockquote),

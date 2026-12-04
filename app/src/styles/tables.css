@@ -1,6 +1,31 @@
-.markdown-preview table[data-md-table] { position: relative; border-collapse: collapse; color: var(--foreground); background: var(--background); }
-.markdown-preview table[data-md-table] :is(th, td) { position: relative; padding: 7px 10px; }
-.markdown-preview table[data-md-table] th { text-align: start; background: var(--sidebar); }
+.markdown-preview table[data-md-table] {
+  position: relative;
+  width: 100%;
+  border-collapse: collapse;
+  border-radius: 8px;
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 20px;
+}
+.markdown-preview table[data-md-table] :is(th, td) {
+  position: relative;
+  padding: 8px 12px;
+  border: 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+.markdown-preview table[data-md-table] thead tr { border-bottom: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent); }
+.markdown-preview table[data-md-table] tbody tr { border-bottom: 1px solid color-mix(in srgb, var(--foreground) 5.5%, transparent); }
+.markdown-preview table[data-md-table] tbody tr:hover { background: color-mix(in srgb, var(--foreground) 2.5%, transparent); }
+.markdown-preview table[data-md-table] th { text-align: start; font-weight: 500; }
+.markdown-preview table[data-md-table] th[data-column-icon]::before {
+  content: attr(data-column-icon);
+  margin-inline-end: 6px;
+  font: 12px var(--mono-font);
+  color: var(--muted-foreground);
+  opacity: .55;
+}
+#instant table[data-md-table] th { border-inline: 1px solid color-mix(in srgb, var(--foreground) 6%, transparent); }
 .markdown-preview table[data-md-table] th[style*="center"] { text-align: center; }
 .markdown-preview table[data-md-table] th[style*="right"] { text-align: right; }
 .table-tag { --default-tag-bg: color-mix(in srgb, var(--primary) 13%, var(--background)); display: inline-block; margin: 1px 4px 1px 0; padding: 0 7px; border-radius: 5px; color: var(--table-tag-fg, var(--foreground)); background: var(--table-tag-bg, var(--default-tag-bg)); font-size: 12px; }

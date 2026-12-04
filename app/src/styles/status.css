@@ -78,7 +78,7 @@
 .close-confirmation button[value="save"] { color: var(--primary); background: var(--notice-primary-bg); }
 .close-confirmation button[value="save"]:hover { background: var(--notice-primary-hover); }
 .close-confirmation button[value="discard"] { margin-inline-end: auto; border-color: transparent; color: var(--danger); }
-[data-theme$="dark"] .close-confirmation button[value="discard"] { color: #f4a6a2; }
+[data-dark-palette="true"] .close-confirmation button[value="discard"] { color: #f4a6a2; }
 .app-update-dialog form > div { flex-wrap: wrap; }
 #app-update-notes {
   max-height: min(35vh, 220px);
@@ -239,8 +239,8 @@
 .comparison-block .markdown-preview > :last-child { margin-block-end: 0; }
 .comparison-mark-current { --mark-bg: #ffceca; --mark-text: #791d24; --mark-line: #a82c32; }
 .comparison-mark-disk { --mark-bg: #a8ebbd; --mark-text: #13472a; --mark-line: #207842; }
-[data-theme$="dark"] .comparison-mark-current { --mark-bg: #653238; --mark-text: #ffdad6; --mark-line: #ffaca7; }
-[data-theme$="dark"] .comparison-mark-disk { --mark-bg: #244e34; --mark-text: #d1f7dd; --mark-line: #88e6a8; }
+[data-dark-palette="true"] .comparison-mark-current { --mark-bg: #653238; --mark-text: #ffdad6; --mark-line: #ffaca7; }
+[data-dark-palette="true"] .comparison-mark-disk { --mark-bg: #244e34; --mark-text: #d1f7dd; --mark-line: #88e6a8; }
 .comparison-legend { padding: 2px 5px; border-radius: 4px; color: var(--mark-text); background: var(--mark-bg); font-size: 11px; font-weight: 600; }
 .comparison-mark { border-radius: 2px; background: var(--mark-bg); color: var(--mark-text); text-decoration-color: var(--mark-line); text-decoration-thickness: 1.5px; }
 .comparison-mark-current.comparison-mark { text-decoration-line: line-through; }

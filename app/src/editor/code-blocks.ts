@@ -14,15 +14,15 @@ function renderMermaid(source: string): Promise<string> {
   const color = (token: string) => styles.getPropertyValue(token).trim();
   const darkMode = styles.colorScheme === "dark";
   const background = color("--background");
-  const node = color("--diagram-node") || color("--sidebar");
+  const node = color("--diagram-node") || color("--card");
   const line = color("--diagram-line") || color("--muted-foreground");
   const foreground = color("--foreground");
   const border = color("--border");
   const colors = {
-    darkMode, background, fontFamily: styles.fontFamily, fontSize: "14px",
-    primaryColor: node, secondaryColor: node, tertiaryColor: color("--card"),
+    darkMode, background, fontFamily: styles.fontFamily, fontSize: "12px",
+    primaryColor: node, secondaryColor: color("--secondary") || color("--sidebar"), tertiaryColor: color("--card"),
     primaryTextColor: foreground, secondaryTextColor: foreground, tertiaryTextColor: foreground,
-    textColor: foreground, primaryBorderColor: line, lineColor: line, defaultLinkColor: line,
+    textColor: foreground, primaryBorderColor: color("--primary"), lineColor: line, defaultLinkColor: line,
     secondaryBorderColor: line, tertiaryBorderColor: border,
     edgeLabelBackground: background, clusterBkg: color("--card"), clusterBorder: border, titleColor: foreground,
     actorBkg: node, actorBorder: line, actorTextColor: foreground, signalColor: line, signalTextColor: foreground,
@@ -73,6 +73,11 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
   let request = 0;
   let unbindTheme: (() => void) | undefined;
   if (language.toLowerCase() === "mermaid") {
+    wrapper.dataset.mermaid = "";
+    const caption = document.createElement("span");
+    caption.className = "mermaid-caption";
+    caption.textContent = "矢量预览";
+    caption.hidden = true;
     const diagram = document.createElement("div");
     diagram.className = "mermaid-diagram";
     diagram.contentEditable = "false";
@@ -93,6 +98,8 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
         diagram.innerHTML = svg;
         diagram.hidden = false;
         pre.hidden = true;
+        caption.hidden = editable;
+        wrapper.toggleAttribute("data-mermaid-rendered", !editable);
         toggle.removeAttribute("title");
         toggle.textContent = editable ? "编辑 Mermaid 源码" : "查看 Mermaid 源码";
       } catch {
@@ -100,6 +107,8 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
           showing = false;
           diagram.hidden = true;
           pre.hidden = false;
+          caption.hidden = true;
+          wrapper.removeAttribute("data-mermaid-rendered");
           toggle.title = "无法渲染 Mermaid，请检查语法。";
           notify("无法渲染 Mermaid", "请检查图表源码。");
         }
@@ -111,9 +120,14 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
       showing = false;
       diagram.hidden = true;
       pre.hidden = false;
+      caption.hidden = true;
+      wrapper.removeAttribute("data-mermaid-rendered");
       toggle.textContent = "渲染图表";
     };
-    bar.append(toggle);
+    const actions = document.createElement("div");
+    actions.className = "mermaid-actions";
+    actions.append(copy, toggle);
+    bar.append(caption, actions);
     wrapper.append(diagram);
     const onTheme = () => { if (showing && wrapper.isConnected) void showDiagram(); };
     document.documentElement.addEventListener(themeChanged, onTheme);

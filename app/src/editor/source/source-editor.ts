@@ -1,11 +1,16 @@
 import { defaultKeymap, history, historyKeymap, redo, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { defaultHighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { Compartment, EditorState } from "@codemirror/state";
 import type { Text } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import type { TextEdit, TextPoint } from "../../bridge/documents";
-import type { Formatting } from "../formatting";
+import { fencedBlock, type Formatting } from "../formatting";
+import { newMarkdownTable } from "../table-data";
+
+const blockPrefix = {
+  heading1: "# ", heading2: "## ", heading3: "### ", quote: "> ", bullet: "- ", ordered: "1. ", task: "- [ ] ",
+};
 
 const canvasTheme = EditorView.theme({
   "&": { fontSize: "14px", backgroundColor: "transparent" },
@@ -18,7 +23,9 @@ const canvasTheme = EditorView.theme({
 export class SourceEditor {
   private readonly view: EditorView;
   private readonly editability = new Compartment();
+  private readonly tail = document.createElement("textarea");
   private editable = true;
+  private tailComposing = false;
 
   constructor(parent: HTMLElement, source: string, onEdit: (edits: TextEdit[]) => void) {
     this.view = new EditorView({
@@ -48,11 +55,28 @@ export class SourceEditor {
         ],
       }),
     });
+    this.tail.className = "source-tail-lines";
+    this.tail.setAttribute("aria-label", "文末续写");
+    this.tail.spellcheck = false;
+    this.tail.rows = 2;
+    this.tail.addEventListener("focus", () => {
+      this.view.dispatch({ selection: { anchor: this.view.state.doc.length } });
+    });
+    this.tail.addEventListener("input", (event) => {
+      if (!(event instanceof InputEvent) || !event.isComposing) this.commitTail();
+    });
+    this.tail.addEventListener("compositionstart", () => { this.tailComposing = true; });
+    this.tail.addEventListener("compositionend", () => {
+      this.tailComposing = false;
+      this.commitTail();
+    });
+    parent.append(this.tail);
   }
 
   setEditable(editable: boolean): void {
     if (editable === this.editable) return;
     this.editable = editable;
+    this.tail.readOnly = !editable;
     this.view.dispatch({ effects: this.editability.reconfigure([
       EditorState.readOnly.of(!editable),
       EditorView.editable.of(editable),
@@ -60,7 +84,7 @@ export class SourceEditor {
   }
 
   isComposing(): boolean {
-    return this.view.composing;
+    return this.view.composing || this.tailComposing;
   }
 
   visibleLine(viewportTop: number): number {
@@ -83,8 +107,27 @@ export class SourceEditor {
     this.view.requestMeasure();
   }
 
+  async findRange(line: number, column: number, length: number): Promise<Range | undefined> {
+    const view = this.view;
+    if (line > view.state.doc.lines) return;
+    const text = view.state.doc.line(line);
+    const start = Math.min(text.from + column, text.to);
+    const end = Math.min(start + length, text.to);
+    if (start === end) return;
+    view.dispatch({ effects: EditorView.scrollIntoView(start, { y: "center" }) });
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    if (!view.dom.isConnected || start < view.viewport.from || end > view.viewport.to) return;
+    const first = view.domAtPos(start);
+    const last = view.domAtPos(end);
+    const range = new Range();
+    range.setStart(first.node, first.offset);
+    range.setEnd(last.node, last.offset);
+    return range;
+  }
+
   focus(): void {
-    this.view.focus();
+    if (document.activeElement !== this.tail) this.view.focus();
   }
 
   format(command: Formatting): void {
@@ -113,20 +156,21 @@ export class SourceEditor {
     }
     const first = doc.lineAt(from);
     const last = doc.lineAt(Math.max(from, to - 1));
-    if (command === "mermaid" || command === "table") {
-      const block = command === "mermaid" ? "```mermaid\nflowchart LR\n  A --> B\n```" : "| 列一 | 列二 |\n| --- | --- |\n| 内容 | 内容 |";
-      this.view.dispatch({ changes: { from: last.to, insert: "\n\n" + block + "\n" }, selection: { anchor: last.to + 2 } });
+    if (command === "code" || command === "mermaid") {
+      const block = fencedBlock(selected, command === "mermaid" ? "mermaid" : "");
+      this.insertBlock(block, block.indexOf("\n") + 1, selected.length);
       return;
     }
-    if (command === "code") {
-      const code = doc.sliceString(first.from, last.to);
-      let fenceLength = 3;
-      for (const run of code.matchAll(/`{3,}/g)) fenceLength = Math.max(fenceLength, run[0].length + 1);
-      const fence = "`".repeat(fenceLength);
-      this.view.dispatch({ changes: { from: first.from, to: last.to, insert: `${fence}\n${code}\n${fence}` }, selection: { anchor: from + fence.length + 1 } });
+    if (command === "table") {
+      const table = newMarkdownTable(selected);
+      this.insertBlock(table, table.indexOf("\n", table.indexOf("\n") + 1) + 3);
       return;
     }
-    const prefix = { heading1: "# ", heading2: "## ", heading3: "### ", quote: "> ", bullet: "- ", ordered: "1. ", task: "- [ ] " }[command];
+    const prefix = blockPrefix[command];
+    if (from === to) {
+      this.insertBlock(prefix, prefix.length);
+      return;
+    }
     const changes = [];
     for (let number = first.number; number <= last.number; number++) {
       const line = doc.line(number);
@@ -136,7 +180,66 @@ export class SourceEditor {
     this.view.dispatch({ changes });
   }
 
+  private commitTail(): void {
+    const text = this.tail.value;
+    if (!text || !this.editable || this.tailComposing || !this.tail.isConnected) return;
+    const { doc } = this.view.state;
+    const last = doc.line(doc.lines);
+    const beforeLast = doc.lines > 1 ? doc.line(doc.lines - 1).text : "";
+    const gap = last.text ? "\n\n" : beforeLast ? "\n" : "";
+    const anchor = doc.length + gap.length + this.tail.selectionStart;
+    const head = doc.length + gap.length + this.tail.selectionEnd;
+    this.tail.value = "";
+    this.view.dispatch({
+      changes: { from: doc.length, insert: gap + text },
+      selection: { anchor, head },
+      scrollIntoView: true,
+    });
+    this.view.focus();
+  }
+
+  private insertBlock(block: string, cursor: number, selectLength = 0): void {
+    const { state } = this.view;
+    const { doc, selection: { main: { from, to } } } = state;
+    const line = doc.lineAt(to);
+    const enclosing = this.enclosingBlockEnd(line);
+    const emptyLine = !line.text.trim() && enclosing === line.to;
+    const start = from !== to ? from : emptyLine ? line.from : enclosing;
+    const end = from !== to ? to : emptyLine ? line.to : enclosing;
+    const before = doc.sliceString(Math.max(0, start - 2), start);
+    const after = doc.sliceString(end, Math.min(doc.length, end + 2));
+    const gapBefore = !before || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+    const gapAfter = !after || after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n";
+    const anchor = start + gapBefore.length + cursor;
+    this.view.dispatch({
+      changes: { from: start, to: end, insert: gapBefore + block + gapAfter },
+      selection: { anchor, head: anchor + selectLength },
+      scrollIntoView: true,
+    });
+  }
+
+  private enclosingBlockEnd(line: ReturnType<Text["line"]>): number {
+    const { state } = this.view;
+    const position = state.selection.main.head;
+    const enclosing = new Set(["FencedCode", "CodeBlock", "Table", "HTMLBlock", "BulletList", "OrderedList", "Blockquote"]);
+    let end = line.to;
+    for (let node = syntaxTree(state).resolveInner(position, -1); node.parent; node = node.parent) {
+      if (enclosing.has(node.name)) end = Math.max(end, state.doc.lineAt(node.to).to);
+    }
+    if (!line.text.includes("|")) return end;
+    const doc = state.doc;
+    let first = line.number;
+    let last = first;
+    while (first > 1 && doc.line(first - 1).text.includes("|")) first--;
+    while (last < doc.lines && doc.line(last + 1).text.includes("|")) last++;
+    if (first < last && /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(doc.line(first + 1).text)) {
+      end = Math.max(end, doc.line(last).to);
+    }
+    return end;
+  }
+
   destroy(): void {
+    this.tail.remove();
     this.view.destroy();
   }
 }

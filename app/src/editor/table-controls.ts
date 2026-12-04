@@ -110,6 +110,7 @@ export class TableControls {
       const name = head.textContent.trim();
       const spec: Column | undefined = schema && Object.hasOwn(schema, name) ? schema[name] : undefined;
       const kind = spec?.type && Object.hasOwn(columnTypes, spec.type) ? spec.type : "text";
+      head.dataset.columnIcon = { text: "Aa", single_select: "◉", multi_select: "☰", date: "◷", url: "↗" }[kind];
       const column = document.createElement("col");
       columns.append(column);
       if (typeof spec?.width === "number") column.style.width = `${Math.min(560, Math.max(72, spec.width))}px`;

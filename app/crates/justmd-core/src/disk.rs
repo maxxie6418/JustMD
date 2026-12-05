@@ -96,9 +96,9 @@ pub struct SaveBuffer {
 }
 
 impl SaveBuffer {
-    pub fn render_html(&self) -> String {
+    pub fn render_html(&self, mut image: impl FnMut(&str) -> Option<String>) -> String {
         let index = crate::markdown::MarkdownIndex::parse(&self.text.to_string());
-        index.render_entire(&self.text)
+        index.render_entire(&self.text, false, &mut image)
     }
 }
 
@@ -194,6 +194,24 @@ fn stage(path: &Path, buffer: &SaveBuffer) -> io::Result<(NamedTempFile, blake3:
 mod tests {
     use super::*;
     use crate::document::{DocumentSession, TextEdit, TextPoint};
+
+    #[test]
+    fn html_export_resolves_reference_images_without_rewriting_links() {
+        let file = decode_markdown(
+            b"![Alt][asset] and [Link](https://example.invalid/note)\n\n[asset]: ./assets/local%20image.png\n".to_vec(),
+        )
+        .unwrap();
+        let document = DocumentSession::new("test.md".into(), file);
+        let mut paths = Vec::new();
+        let rendered = document.save_buffer().render_html(|path| {
+            paths.push(path.to_owned());
+            Some("data:image/png;base64,AA==".into())
+        });
+        assert_eq!(paths, ["./assets/local%20image.png"]);
+        assert!(rendered.contains("src=\"data:image/png;base64,AA==\""));
+        assert!(rendered.contains("href=\"https://example.invalid/note\""));
+        assert!(document.text().contains("![Alt][asset]"));
+    }
 
     fn edited(path: &Path, snapshot: &DiskSnapshot) -> DocumentSession {
         let mut document = DocumentSession::new(path.to_owned(), snapshot.markdown().unwrap());

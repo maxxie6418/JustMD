@@ -183,6 +183,25 @@ function pointAt(source: string, index: number): TextPoint {
   return { line: lines.length, column: lines.at(-1)!.length };
 }
 
+export function shiftTableSchemas(raw: string, index: number): TextEdit[] {
+  const source = normal(raw);
+  const match = frontmatter(source);
+  if (!match || match.index !== 0) return [];
+  const yaml = parseDocument(match[1]);
+  const tables = yaml.get("litemark_tables", true);
+  if (yaml.errors.length || !isMap(tables)) return [];
+  const offset = source.indexOf("\n") + 1;
+  return tables.items.flatMap(({ key }) => {
+    if (!isScalar(key) || !key.range || !/^(0|[1-9]\d*)$/.test(String(key.value))) return [];
+    const previous = Number(key.value);
+    if (!Number.isSafeInteger(previous) || previous < index) return [];
+    const [start, end] = key.range;
+    const token = match[1].slice(start, end);
+    const quote = token[0] === "'" || token[0] === '"' ? token[0] : "";
+    return [{ from: pointAt(source, offset + start), to: pointAt(source, offset + end), insert: quote + (BigInt(previous) + 1n) + quote }];
+  });
+}
+
 function schemaEdit(raw: string, schemas: TableSchemas): TextEdit {
   const source = normal(raw);
   const match = frontmatter(source);

@@ -11,8 +11,8 @@ use justmd_core::{
     storage::{DocumentFormat, supports_markdown_path},
 };
 use tauri::{
-    AppHandle, DragDropEvent, Emitter, Manager, WebviewWindowBuilder, Window, WindowEvent,
-    async_runtime,
+    AppHandle, DragDropEvent, Emitter, EventTarget, Manager, Webview, WebviewEvent,
+    WebviewWindowBuilder, Window, WindowEvent, async_runtime,
 };
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -24,6 +24,9 @@ use super::window_sessions::{WindowSessions, window_session};
 
 #[path = "document_storage.rs"]
 pub mod document_storage;
+
+#[path = "document_resources.rs"]
+pub mod document_resources;
 
 pub(super) fn supports_readable_path(path: &Path) -> bool {
     supports_markdown_path(path) || (cfg!(windows) && is_html(path))
@@ -498,36 +501,46 @@ pub async fn complete_window_close(window: Window, discard: bool) -> Result<(), 
 }
 
 pub fn route_document_drop(window: &Window, event: &WindowEvent) {
-    let WindowEvent::DragDrop(event) = event else {
-        return;
-    };
+    if let WindowEvent::DragDrop(event) = event {
+        handle_document_drop(window, event);
+    }
+}
+
+pub fn route_webview_document_drop(webview: &Webview, event: &WebviewEvent) {
+    if let WebviewEvent::DragDrop(event) = event {
+        handle_document_drop(&webview.window(), event);
+    }
+}
+
+fn handle_document_drop(window: &Window, event: &DragDropEvent) {
     let Ok(session) = window_session(window) else {
         return;
     };
+    let target = EventTarget::webview(window.label());
     match event {
         DragDropEvent::Enter { paths, .. } => {
             let supported = paths.iter().all(|path| supports_readable_path(path));
             let _ = window.emit_to(
-                window.label(),
+                target,
                 "document-drop-hover",
                 if supported { paths.len() } else { 0 },
             );
         }
         DragDropEvent::Leave => {
-            let _ = window.emit_to(window.label(), "document-drop-hover", 0);
+            let _ = window.emit_to(target.clone(), "document-drop-hover", 0);
         }
         DragDropEvent::Drop { paths, .. } => {
-            let _ = window.emit_to(window.label(), "document-drop-hover", 0);
+            let _ = window.emit_to(target.clone(), "document-drop-hover", 0);
             let ready = match session.documents.dropped.lock() {
                 Ok(mut dropped) => dropped.stage(paths),
                 Err(_) => return,
             };
             match ready {
                 Ok(Some(sequence)) => {
-                    let _ = window.emit_to(window.label(), "document-drop-ready", sequence);
+                    let _ = window.emit_to(target, "document-drop-ready", sequence);
                 }
                 Err(message) => {
-                    let _ = window.emit_to(window.label(), "document-drop-rejected", message);
+                    let _ = window.emit_to(target, "document-drop-rejected", message);
                 }
                 Ok(None) => {}
             }
@@ -1186,6 +1199,20 @@ pub async fn document_table(
     .await
 }
 
+#[tauri::command]
+pub async fn document_table_insertion(
+    window: Window,
+    id: u64,
+    version: u64,
+    edit: justmd_core::document::TextEdit,
+    line: usize,
+) -> Result<justmd_core::document::TableInsertion, String> {
+    with_document(window, id, version, move |document| {
+        document.session.table_insertion(&edit, line)
+    })
+    .await
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExportFormat {
@@ -1257,7 +1284,16 @@ pub async fn export_document(
                 .map_err(|error| format!("无法写入 Markdown 副本（{error}）。"))?;
             return Ok(Some(name.to_string_lossy().into_owned()));
         }
-        let html = export_html(&stem, &buffer.render_html());
+        let root = document_resources::resource_root(&window, &original)?;
+        let folder = original.parent().ok_or("文档目录无效。")?;
+        let html = export_html(
+            &stem,
+            &buffer.render_html(|path| {
+                document_resources::local_image_data(&root, folder, path)
+                    .ok()
+                    .flatten()
+            }),
+        );
         let io = |error: std::io::Error| format!("导出失败（{error}）。");
         let mut temp = tempfile::Builder::new()
             .prefix(".justmd-export-")
@@ -1313,6 +1349,14 @@ pub async fn document_outline(
 ) -> Result<Vec<justmd_core::document::PreviewAnchor>, String> {
     with_document(window, id, version, |document| {
         Ok(document.session.outline())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn document_search_html(window: Window, id: u64, version: u64) -> Result<String, String> {
+    with_document(window, id, version, |document| {
+        Ok(document.session.render_search_html())
     })
     .await
 }

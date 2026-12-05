@@ -25,15 +25,12 @@ const button = (text: string, label = text) => {
 
 export class TableControls {
   private schemas = readTableSchemas("");
-  private readonly decorated = new WeakSet<HTMLTableElement>();
-  private readonly observed = new Set<HTMLTableElement>();
-  private readonly tableSize = new ResizeObserver((entries) => {
-    for (const { target, borderBoxSize: [size] } of entries) {
-      const table = target as HTMLTableElement;
-      table.style.setProperty("--table-inline-size", `${size.inlineSize}px`);
-      table.style.setProperty("--table-block-size", `${size.blockSize}px`);
-    }
-  });
+  private readonly decorated = new WeakMap<HTMLTableElement, {
+    source?: HTMLTableElement;
+    schema: string;
+    frame: HTMLElement;
+    widget: HTMLElement;
+  }>();
   private readonly popup = document.createElement("div");
   private drag: Drag | undefined;
   private documentId: number | undefined;
@@ -49,17 +46,47 @@ export class TableControls {
     this.popup.setAttribute("role", "dialog");
     this.popup.setAttribute("aria-label", "表格设置");
     document.body.append(this.popup);
-    const observer = new MutationObserver(() => this.decorate());
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (node instanceof HTMLTableElement && node.matches("table[data-md-table]")) this.decorateTable(node);
+          else for (const table of node.querySelectorAll<HTMLTableElement>("table[data-md-table]")) this.decorateTable(table);
+        }
+      }
+    });
     for (const root of [preview, instant]) observer.observe(root, { childList: true, subtree: true });
   }
 
-  setFrontmatter(raw: string, documentId: number): void {
+  setFrontmatter(raw: string, documentId: number, redraw = true): void {
     this.documentId = documentId;
-    this.schemas = readTableSchemas(raw ?? "");
-    this.decorate();
+    this.schemas = readTableSchemas(raw);
+    if (!redraw) return;
+    for (const root of [this.preview, this.instant]) {
+      for (const table of root.querySelectorAll<HTMLTableElement>("table[data-md-table]")) this.decorateTable(table, true);
+    }
   }
 
   get isComposing(): boolean { return this.textEditor?.composing === true; }
+
+  async editInsertedTable(table: HTMLTableElement): Promise<void> {
+    if (this.instant.hidden || !this.instant.contains(table)) return;
+    this.decorateTable(table);
+    const index = table.dataset.mdTable;
+    if (index === undefined) return;
+    table.tBodies[0]?.rows[0]?.cells[0]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    await this.openTextEditor({ table: index, row: 0, column: 0 }, true);
+  }
+
+  tableScroll(index: number, position?: number): number {
+    const table = this.findTable(String(index));
+    if (!table) return 0;
+    this.decorateTable(table);
+    const frame = this.decorated.get(table)?.frame;
+    if (!frame) return 0;
+    if (position !== undefined) frame.scrollLeft = position;
+    return frame.scrollLeft;
+  }
 
   finishTextEdit(): Promise<boolean> {
     if (this.textCommit) return this.textCommit;
@@ -84,25 +111,37 @@ export class TableControls {
     return this.textCommit;
   }
 
-  private decorate(): void {
-    for (const table of this.observed) {
-      if (table.isConnected) continue;
-      this.tableSize.unobserve(table);
-      this.observed.delete(table);
-    }
-    for (const root of [this.preview, this.instant]) {
-      for (const table of root.querySelectorAll<HTMLTableElement>("table[data-md-table]")) {
-        if (this.decorated.has(table)) continue;
-        this.decorated.add(table);
-        this.prepare(table, root === this.instant);
-      }
+  private decorateTable(table: HTMLTableElement, redraw = false): void {
+    if (!this.preview.contains(table) && !this.instant.contains(table)) return;
+    const editable = this.instant.contains(table);
+    const schema = this.schemas[table.dataset.mdTable!]?.columns;
+    const previous = this.decorated.get(table);
+    const fingerprint = JSON.stringify(schema ?? {});
+    if (!previous) {
+      this.prepare(table, editable, schema);
+    } else if (redraw && previous.source && previous.schema !== fingerprint) {
+      const fresh = previous.source.cloneNode(true) as HTMLTableElement;
+      const scroll = previous.frame.scrollLeft;
+      previous.widget.replaceWith(fresh);
+      this.prepare(fresh, editable, schema);
+      const mounted = this.decorated.get(fresh);
+      if (mounted) mounted.frame.scrollLeft = scroll;
     }
   }
 
-  private prepare(table: HTMLTableElement, editable: boolean): void {
+  private prepare(table: HTMLTableElement, editable: boolean, schema?: Record<string, Column>): void {
     const headers = Array.from(table.tHead?.rows[0]?.cells ?? []);
     if (!headers.length) return;
-    const schema = this.schemas[table.dataset.mdTable!]?.columns;
+    const source = editable ? table.cloneNode(true) as HTMLTableElement : undefined;
+    const widget = document.createElement("div");
+    widget.className = "table-widget";
+    if (table.dataset.mdLine) widget.dataset.mdLine = table.dataset.mdLine;
+    const frame = document.createElement("div");
+    frame.className = "doc-table-frame";
+    this.decorated.set(table, { source, schema: JSON.stringify(schema ?? {}), frame, widget });
+    table.replaceWith(widget);
+    widget.append(frame);
+    frame.append(table);
     const rows = Array.from(table.tBodies[0]?.rows ?? []);
     const columns = document.createElement("colgroup");
     table.prepend(columns);
@@ -119,6 +158,7 @@ export class TableControls {
         const cell = row.cells[index];
         if (!cell) continue;
         const value = cell.textContent.trim();
+        cell.dataset.columnType = kind;
         if (kind === "single_select" || kind === "multi_select") {
           const tags = (kind === "multi_select" ? value.split(",") : [value]).map((tag) => tag.trim()).filter(Boolean);
           cell.replaceChildren(...tags.map((name) => {
@@ -137,7 +177,14 @@ export class TableControls {
           const link = button("↗", "打开链接");
           link.classList.add("table-link");
           link.onclick = (event) => { event.stopPropagation(); this.openLink(url); };
+          link.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6m4-3h6v6m0-6L10 14"/></svg>';
           cell.prepend(link);
+        }
+        if (!value && kind !== "text") {
+          const hint = document.createElement("span");
+          hint.className = "table-cell-placeholder";
+          hint.textContent = !editable ? "—" : kind === "date" ? "选择日期…" : kind === "url" ? "输入链接…" : "选择…";
+          cell.append(hint);
         }
         if (!editable) continue;
         cell.tabIndex = 0;
@@ -160,6 +207,11 @@ export class TableControls {
         });
       }
     }
+    const manualWidth = Array.from(columns.children).some((column) => (column as HTMLElement).style.width);
+    if (manualWidth) {
+      table.dataset.manualWidth = "";
+      this.sizeColumns(table, columns);
+    }
     if (!editable) return;
     for (const [index, row] of rows.entries()) {
       const cell = row.cells[0];
@@ -178,14 +230,18 @@ export class TableControls {
     addColumn.classList.add("table-add-column");
     addColumn.onpointerdown = (event) => this.keepTextFocus(event);
     addColumn.onclick = () => this.change(table, (data) => data.insertColumn(data.headers.length));
-    headers.at(-1)!.append(addColumn);
+    widget.append(addColumn);
     const addRow = button("+", "新增行");
     addRow.classList.add("table-add-row");
     addRow.onpointerdown = (event) => this.keepTextFocus(event);
-    (rows.at(-1)?.cells[0] ?? headers[0]).append(addRow);
+    widget.append(addRow);
     addRow.onclick = () => this.change(table, (data) => data.rows.push(data.headers.map(() => "")));
-    this.observed.add(table);
-    this.tableSize.observe(table, { box: "border-box" });
+
+  }
+
+  private sizeColumns(table: HTMLTableElement, columns: HTMLElement): void {
+    const sizes = [...columns.children].map((column) => Number.parseFloat((column as HTMLElement).style.width) || 72);
+    table.style.minWidth = `${sizes.reduce((total, width) => total + width, 0)}px`;
   }
 
   private headerControls(table: HTMLTableElement, head: HTMLTableCellElement, index: number, column: HTMLElement): void {
@@ -205,14 +261,23 @@ export class TableControls {
       drag = { x: event.clientX, width: head.getBoundingClientRect().width, old: column.style.width };
     };
     resize.onpointermove = (event) => {
-      if (drag) column.style.width = `${Math.max(72, Math.min(560, drag.width + event.clientX - drag.x))}px`;
+      if (!drag) return;
+      column.style.width = `${Math.max(72, Math.min(560, drag.width + event.clientX - drag.x))}px`;
+      this.sizeColumns(table, column.parentElement!);
     };
     resize.onlostpointercapture = () => {
       const initial = drag;
       drag = undefined;
       if (initial && initial.old !== column.style.width) this.change(table, (data) => data.resize(index, Number.parseFloat(column.style.width)));
     };
-    resize.onpointercancel = () => { if (drag) column.style.width = drag.old; drag = undefined; };
+    resize.onpointercancel = () => {
+      if (drag) {
+        column.style.width = drag.old;
+        if (table.hasAttribute("data-manual-width")) this.sizeColumns(table, column.parentElement!);
+        else table.style.removeProperty("min-width");
+      }
+      drag = undefined;
+    };
     resize.ondblclick = () => this.change(table, (data) => data.resize(index));
     head.append(resize);
   }
@@ -294,7 +359,7 @@ export class TableControls {
     return this.findTable(table)?.tBodies[0]?.rows[row]?.cells[column];
   }
 
-  private async openTextEditor(position: CellPosition): Promise<void> {
+  private async openTextEditor(position: CellPosition, selectContents = false): Promise<void> {
     const documentId = this.documentId;
     const request = ++this.activation;
     if (this.textEditor && this.textEditor.cell === this.findCell(position)) return;
@@ -346,7 +411,7 @@ export class TableControls {
       editor.original = input.value = data.rows[row][column];
       editor.commit = (value) => commit(data.textCellEdit(row, column, value));
       input.readOnly = false;
-      input.setSelectionRange(input.value.length, input.value.length);
+      input.setSelectionRange(selectContents ? 0 : input.value.length, input.value.length);
     } catch (error) {
       if (this.textEditor !== editor) return;
       this.closeTextEditor(editor);
@@ -481,7 +546,7 @@ export class TableControls {
     const remove = action("删除列", (model) => model.removeColumn(index));
     remove.disabled = data.headers.length < 2;
     this.showPopup(anchor, name, type, align, tags, apply, action("升序", (model) => model.sort(index, false)),
-      action("降序", (model) => model.sort(index, true)), action("向右插入列", (model) => model.insertColumn(index)), remove);
+      action("降序", (model) => model.sort(index, true)), action("向右插入列", (model) => model.insertColumn(index + 1)), remove);
   }
 
   private save(data: MarkdownTable, commit: EditSession["commit"]): void {

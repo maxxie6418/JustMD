@@ -4,6 +4,7 @@ import { Schema } from "prosemirror-model";
 import type { Node as PMNode } from "prosemirror-model";
 import { MarkdownParser, MarkdownSerializer, defaultMarkdownParser, defaultMarkdownSerializer, schema as commonmark } from "prosemirror-markdown";
 import type { InstantLayout, InstantPiece, TextEdit, TextPoint } from "../../bridge/documents";
+import { callout } from "../obsidian";
 
 export const schema = new Schema({
   nodes: commonmark.spec.nodes.update("list_item", {
@@ -21,6 +22,14 @@ export const schema = new Schema({
         ["div", { class: "task-item-content" }, 0]];
     },
   }).append({
+    callout_break: {
+      inline: true,
+      group: "inline",
+      selectable: false,
+      leafText: () => " ",
+      parseDOM: [{ tag: "span[data-ob-callout-break]" }],
+      toDOM: () => ["span", { "data-ob-callout-break": "", contenteditable: "false" }, " "],
+    },
     protected_block: {
       group: "block",
       atom: true,
@@ -48,16 +57,19 @@ export const schema = new Schema({
 const tokenizer = MarkdownIt("commonmark", { html: false }).enable(["table", "strikethrough"]);
 tokenizer.core.ruler.before("inline", "task_items", parseTasks);
 tokenizer.core.ruler.after("text_join", "protected_tables", protectTables);
+tokenizer.core.ruler.after("inline", "callout_line", keepCalloutLine);
 
 const parser = new MarkdownParser(schema, tokenizer, {
   ...defaultMarkdownParser.tokens,
   list_item: { block: "list_item", getAttrs: (token) => token.meta },
   s: { mark: "strike" },
+  callout_break: { node: "callout_break" },
   protected_table: { node: "protected_block", getAttrs: (token) => token.meta },
 });
 
 const serializer = new MarkdownSerializer({
   ...defaultMarkdownSerializer.nodes,
+  callout_break(state) { state.write("\n"); },
   list_item(state, node) {
     if (node.attrs.checked !== null) state.write(node.attrs.checked ? "[x] " : "[ ] ");
     state.renderContent(node);
@@ -69,6 +81,17 @@ const serializer = new MarkdownSerializer({
     state.closeBlock(node);
   },
 }, { ...defaultMarkdownSerializer.marks, strike: { open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true } });
+
+function keepCalloutLine(state: StateCore): void {
+  const tokens = state.tokens;
+  for (const [index, token] of tokens.entries()) {
+    if (token.type !== "blockquote_open" || tokens[index + 1]?.type !== "paragraph_open") continue;
+    const inline = tokens[index + 2];
+    if (inline?.type !== "inline" || !callout.test(inline.content)) continue;
+    const firstBreak = inline.children?.find((child) => child.type === "softbreak" || child.type === "hardbreak");
+    if (firstBreak?.type === "softbreak") firstBreak.type = "callout_break";
+  }
+}
 
 function parseTasks(state: StateCore): void {
   const taskLines = (state.env as { taskLines?: number[] }).taskLines;

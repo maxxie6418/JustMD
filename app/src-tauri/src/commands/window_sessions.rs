@@ -28,7 +28,12 @@ pub(super) struct WindowSession {
 
 impl WindowSessions {
     pub fn register_main(&self) -> Result<(), String> {
-        self.register("main", Vec::new())
+        let paths = std::env::args_os()
+            .skip(1)
+            .map(PathBuf::from)
+            .filter(|path| super::documents::supports_readable_path(path) && path.is_file())
+            .collect();
+        self.register("main", paths)
     }
 
     pub(super) fn register_drop(&self, paths: Vec<PathBuf>) -> Result<String, String> {

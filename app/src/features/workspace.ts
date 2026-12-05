@@ -32,11 +32,12 @@ export class WorkspaceTree {
   private readonly list = document.querySelector<HTMLElement>("#file-tree")!;
   private readonly filter = document.querySelector<HTMLInputElement>("#tree-filter")!;
 
-  constructor(private readonly open: (generation: number, index: number) => void) {
+  constructor(private readonly open: (generation: number, index: number) => void, private readonly choose: () => void) {
     this.filter.addEventListener("input", () => this.rebuild(true));
     this.list.addEventListener("scroll", () => this.scheduleRender(), { passive: true });
     this.list.addEventListener("keydown", (event) => this.keydown(event));
     new ResizeObserver(() => this.scheduleRender()).observe(this.list);
+    this.render();
   }
 
   load(listing: WorkspaceListing): void {
@@ -59,7 +60,9 @@ export class WorkspaceTree {
     const title = document.querySelector<HTMLElement>("#workspace-name")!;
     title.textContent = listing.name;
     title.title = listing.path;
-    document.querySelector<HTMLElement>("#workspace-count")!.textContent = listing.files.length + " md";
+    const count = document.querySelector<HTMLElement>("#workspace-count")!;
+    count.textContent = listing.files.length + " md";
+    count.hidden = this.filter.hidden = !listing.files.length;
     this.rebuild(true);
   }
 
@@ -114,7 +117,18 @@ export class WorkspaceTree {
     if (!this.rows.length) {
       const empty = document.createElement("p");
       empty.className = "tree-empty";
-      empty.textContent = this.listing?.files.length ? "没有匹配的文件" : "此文件夹没有 Markdown 文件";
+      if (this.listing) {
+        empty.textContent = this.listing.files.length ? "没有匹配的文件" : "此文件夹没有 Markdown 文件";
+      } else {
+        empty.classList.add("tree-empty-unopened");
+        const message = document.createElement("span");
+        message.textContent = "尚未打开文件夹";
+        const open = document.createElement("button");
+        open.type = "button";
+        open.textContent = "打开文件夹";
+        open.addEventListener("click", this.choose);
+        empty.append(message, open);
+      }
       this.list.replaceChildren(empty);
       this.list.removeAttribute("aria-activedescendant");
       return;

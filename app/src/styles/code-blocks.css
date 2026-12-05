@@ -11,16 +11,18 @@
 .code-block[data-mermaid] .code-block-bar {
   position: relative;
   justify-content: space-between;
+  flex-wrap: wrap;
   padding: 6px 12px;
   border-bottom-color: transparent;
   font: 12px/16px var(--mono-font);
 }
 .code-block[data-mermaid] .code-block-bar .mermaid-caption { margin-inline-end: 0; font-family: var(--app-font, system-ui); }
-.mermaid-actions { display: flex; gap: 4px; }
+.mermaid-actions { display: flex; flex-wrap: wrap; gap: 5px; max-width: 100%; }
 .mermaid-actions button { border: 0; background: color-mix(in srgb, var(--foreground) 6%, transparent); }
-.code-block[data-mermaid-rendered] .mermaid-actions { position: absolute; inset-inline-end: 12px; opacity: 0; pointer-events: none; }
-.code-block[data-mermaid-rendered]:is(:hover, :focus-within) .mermaid-actions { opacity: 1; pointer-events: auto; }
-.code-block[data-mermaid-rendered]:is(:hover, :focus-within) .mermaid-caption { visibility: hidden; }
+.mermaid-actions .mermaid-copy { min-height: 23px; padding: 1px 6px; background: transparent; font-size: 11px; }
+.mermaid-actions .mermaid-copy:is(:hover,:focus-visible) { color: var(--foreground); background: var(--accent); }
+.code-block[data-mermaid-rendered] .mermaid-caption { margin-inline-end: auto; }
+.mermaid-caption[aria-hidden="true"] { visibility: hidden; }
 .mermaid-diagram {
   display: grid;
   place-items: center;
@@ -30,3 +32,14 @@
 }
 .mermaid-diagram svg { display: block; width: auto; height: auto; max-width: 100%; max-inline-size: min(100%, 660px); }
 .mermaid-diagram svg[aria-roledescription="flowchart-v2"] .node > rect.basic.label-container { rx: 8px; ry: 8px; }
+
+#document-sheet {
+  --syntax-keyword: color-mix(in srgb, var(--primary) 12%, light-dark(#773d9a, #d8adf3));
+  --syntax-string: color-mix(in srgb, var(--primary) 12%, light-dark(#365e27, #a6d0a4));
+  --syntax-number: color-mix(in srgb, var(--primary) 12%, light-dark(#804117, #edb68c));
+  --syntax-comment: var(--muted-foreground);
+}
+.syntax-keyword { color: var(--syntax-keyword); }
+.syntax-string { color: var(--syntax-string); }
+.syntax-number { color: var(--syntax-number); }
+.syntax-comment { color: var(--syntax-comment); }

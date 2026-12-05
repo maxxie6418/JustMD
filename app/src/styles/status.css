@@ -77,7 +77,8 @@
 .close-confirmation footer button { min-height: 30px; border-color: var(--border); }
 .close-confirmation button[value="save"] { color: var(--primary); background: var(--notice-primary-bg); }
 .close-confirmation button[value="save"]:hover { background: var(--notice-primary-hover); }
-.close-confirmation button[value="discard"] { margin-inline-end: auto; border-color: transparent; color: var(--danger); }
+.close-confirmation button[value="discard"] { border-color: transparent; color: var(--danger); }
+#tab-close-review button[value="discard"] { margin-inline-end: auto; }
 [data-dark-palette="true"] .close-confirmation button[value="discard"] { color: #f4a6a2; }
 .app-update-dialog form > div { flex-wrap: wrap; }
 #app-update-notes {

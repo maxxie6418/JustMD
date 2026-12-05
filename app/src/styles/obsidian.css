@@ -1,0 +1,32 @@
+.ob-link { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+.ob-link:focus-visible { outline: 1px solid currentColor; border-radius: 3px; }
+.ob-highlight { color: inherit; background: color-mix(in srgb, var(--ob-highlight, #f2b535) 35%, transparent); border-radius: 2px; padding-inline: 1px; }
+.ob-tag { color: var(--primary); background: color-mix(in srgb, currentColor 8%, transparent); border-radius: 4px; padding-inline: .25em; }
+#document-sheet :is(.ob-callout, .ob-embed) {
+  --ob-color: var(--primary);
+  display: block;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--ob-color) 28%, transparent);
+  border-radius: 8px;
+  padding: .65em .85em;
+  margin-block-end: 16px;
+  background: color-mix(in srgb, var(--ob-color) 7%, transparent);
+}
+#document-sheet .ob-callout[data-ob-tone="info"] { --ob-color: #0e7490; }
+#document-sheet .ob-callout[data-ob-tone="success"] { --ob-color: #16825b; }
+#document-sheet .ob-callout[data-ob-tone="warning"] { --ob-color: #bc710d; }
+#document-sheet .ob-callout[data-ob-tone="danger"] { --ob-color: #ca4545; }
+#document-sheet .ob-callout[data-ob-tone="special"] { --ob-color: #8056bc; }
+.ob-callout-title { font-weight: 650; }
+.ob-callout summary { cursor: pointer; }
+.ob-callout-body, .ob-embed-body { display: grid; gap: .45em; margin-block-start: .4em; }
+.ob-callout-body:empty { display: none; }
+.ob-callout-body > :last-child { margin-block-end: 0; }
+.ob-callout-source, .ob-callout-body [data-ob-callout-break] { display: none; }
+.ProseMirror-focused .ob-callout-body p:has(.ob-raw-active) [data-ob-callout-break] { display: block; height: 0; }
+.ProseMirror-focused .ob-callout-source-active { display: block; }
+.ob-embed-body { overflow-wrap: anywhere; }
+.ob-embed-unavailable { font-size: .9em; color: var(--muted-foreground); }
+.ob-raw, .ProseMirror-focused .ob-widget-active { display: none; }
+.ProseMirror-focused .ob-raw-active { display: inline; }
+#document-sheet img { max-width: 100%; object-fit: contain; }

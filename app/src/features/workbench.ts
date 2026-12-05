@@ -1,7 +1,7 @@
 import { bindAppearance } from "./appearance";
 export { themeChanged } from "./appearance";
 import { bindFileExportMenu } from "./file-export-menu";
-import { formatting, type Formatting } from "../editor/formatting";
+import { formatting, type DockAction } from "../editor/formatting";
 import type { OutlineMode } from "./outline";
 import { desktopWidth, dockSpace, placeDock, readingMax, readingWidth, sidebarDefault, sidebarLimit, sidebarMax, sidebarMin } from "./workbench-layout";
 
@@ -91,12 +91,12 @@ export class Workbench {
   private geometryFrame = 0;
   private widthTimer = 0;
   private focusTimer = 0;
+  private focusReadingBottom = "";
 
   constructor(private readonly actions: {
     outline: (mode: OutlineMode, shown: boolean) => void;
-    chooseWorkspace: () => void;
     startEditing: () => void;
-    format: (command: Formatting) => void;
+    format: (command: DockAction, trigger: HTMLButtonElement) => void;
     widthChanged: () => void;
   }) {
     this.toolbar.className = "format-toolbar";
@@ -119,10 +119,15 @@ export class Workbench {
       if (secondary) control.append(tool.title);
       control.title = tool.title;
       control.setAttribute("aria-label", tool.title);
+      if (tool.id === "emoji") {
+        control.setAttribute("aria-haspopup", "dialog");
+        control.setAttribute("aria-controls", "emoji-picker");
+        control.setAttribute("aria-expanded", "false");
+      }
       control.addEventListener("pointerdown", (event) => { if (event.pointerType === "mouse") event.preventDefault(); });
       control.addEventListener("click", () => {
         if (secondary) this.closeMenus();
-        actions.format(tool.id);
+        actions.format(tool.id, control);
       });
       (secondary ? element("extra-edit-actions") : commands).append(control);
     }
@@ -174,10 +179,6 @@ export class Workbench {
   }
 
   toggleWorkspace(): void {
-    if (!this.hasWorkspace) {
-      this.actions.chooseWorkspace();
-      return;
-    }
     if (this.focused) {
       if (innerWidth < desktopWidth) this.narrowSidebar = true;
       else this.sidebar = true;
@@ -207,7 +208,7 @@ export class Workbench {
   }
 
   closeMenus(): void {
-    for (const details of document.querySelectorAll<HTMLDetailsElement>("details[open]")) details.open = false;
+    for (const details of document.querySelectorAll<HTMLDetailsElement>("#title-bar details[open], #focus-controls details[open]")) details.open = false;
     for (const menu of document.querySelectorAll<HTMLElement>(":popover-open")) menu.hidePopover();
   }
 
@@ -242,7 +243,7 @@ export class Workbench {
       this.render();
     });
     document.addEventListener("pointerdown", (event) => {
-      for (const details of document.querySelectorAll<HTMLDetailsElement>("details[open]")) {
+      for (const details of document.querySelectorAll<HTMLDetailsElement>("#title-bar details[open], #focus-controls details[open]")) {
         if (!details.contains(event.target as Node)) details.open = false;
       }
     });
@@ -291,6 +292,7 @@ export class Workbench {
   private setFocus(value: boolean): void {
     clearTimeout(this.focusTimer);
     this.focusTimer = 0;
+    this.focusReadingBottom = value ? this.region.style.getPropertyValue("--reading-bottom") : "";
     this.focused = value;
     this.root.dataset.titlePeek = "false";
     this.closeMenus();
@@ -422,11 +424,11 @@ export class Workbench {
     if (this.readingWidth !== "full") this.root.style.setProperty("--reading-width", this.readingWidth + "px");
     element("document-sheet").hidden = element("reading-handles").hidden = !this.hasDocument;
     const desktop = innerWidth >= desktopWidth;
-    const sidebarOpen = !this.focused && this.hasWorkspace && (desktop ? this.sidebar : this.narrowSidebar);
+    const sidebarOpen = !this.focused && (desktop ? this.sidebar : this.narrowSidebar);
     data.hasWorkspace = String(this.hasWorkspace);
     data.sidebarOpen = String(sidebarOpen);
     this.sidebarNode.inert = !sidebarOpen;
-    const sidebarLabel = !this.hasWorkspace ? "打开文件夹以显示文档树" : sidebarOpen ? "收起文档树" : "展开文档树";
+    const sidebarLabel = sidebarOpen ? "收起文档树" : "展开文档树";
     const sidebarShortcut = element("sidebar-shortcut");
     sidebarShortcut.title = sidebarLabel;
     sidebarShortcut.setAttribute("aria-label", sidebarLabel);
@@ -452,7 +454,7 @@ export class Workbench {
     this.mark("width", this.readingPreset);
     this.extraFormats.hidden = !this.hasDocument || this.mode === "preview";
     const dock = !this.hasDocument || this.mode === "preview" ? "hidden" : this.focused ? (this.focusDock ? "bottom" : "hidden") : this.dock;
-    this.region.toggleAttribute("data-reserve-top", this.hasDocument && !this.focused && this.dock === "top");
+    this.region.toggleAttribute("data-reserve-top", this.hasDocument && this.dock === "top");
     this.toolbar.dataset.mode = this.mode;
     this.topDock.hidden = dock !== "top";
     this.bottomDock.hidden = dock !== "bottom";
@@ -464,7 +466,8 @@ export class Workbench {
       if (this.toolbar.parentElement !== parent) parent.append(this.toolbar);
     }
     this.status.hidden = this.focused && !this.focusStatus;
-    this.actions.outline(this.outline, !this.focused || this.focusOutline);
+    const outlineMode = this.focused && this.focusOutline && this.outline === "hidden" ? "ruler" : this.outline;
+    this.actions.outline(outlineMode, !this.focused || this.focusOutline);
     this.geometry();
   }
 
@@ -494,7 +497,7 @@ export class Workbench {
       this.region.style.setProperty("--status-left", space.statusLeft + "px");
       this.region.style.setProperty("--notice-lift", placement.noticeLift + "px");
       this.region.style.setProperty("--status-right", placement.statusRight + "px");
-      this.region.style.setProperty("--reading-bottom", placement.readingBottom + "px");
+      this.region.style.setProperty("--reading-bottom", this.focusReadingBottom || placement.readingBottom + "px");
       this.handles[0].style.left = sheet.left - region.left + "px";
       this.handles[1].style.left = sheet.right - region.left + "px";
       element("sidebar-resize").setAttribute("aria-valuenow", String(this.sidebarWidth));

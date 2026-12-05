@@ -33,6 +33,12 @@ pub struct PreviewLayout {
 }
 
 #[derive(serde::Serialize)]
+pub struct TableInsertion {
+    index: usize,
+    frontmatter: String,
+}
+
+#[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableSource {
     pub first_line: usize,
@@ -126,6 +132,46 @@ impl DocumentSession {
             .unwrap_or_default()
     }
 
+    pub fn table_insertion(&self, edit: &TextEdit, line: usize) -> Result<TableInsertion, String> {
+        let start = self.point_to_char(edit.from).ok_or("表格插入起点无效。")?;
+        let end = self.point_to_char(edit.to).ok_or("表格插入终点无效。")?;
+        if start > end || edit.insert.contains('\r') {
+            return Err("表格插入范围无效。".into());
+        }
+        let mut text = self.text.clone();
+        text.remove(start..end);
+        text.insert(
+            start,
+            &edit
+                .insert
+                .replace('\n', self.format.inserted_line_ending()),
+        );
+        let parsed = MarkdownIndex::parse(&text.to_string());
+        let index = parsed
+            .tables
+            .iter()
+            .position(|table| text.byte_to_line(table.start) + 1 == line)
+            .filter(|_| parsed.tables.len() == self.markdown.tables.len() + 1)
+            .ok_or("无法在这里插入独立表格，请在正文或空行中重试。")?;
+        for (old, new) in self.markdown.tables.iter().zip(
+            parsed
+                .tables
+                .iter()
+                .enumerate()
+                .filter_map(|(position, table)| (position != index).then_some(table)),
+        ) {
+            if self.text.byte_slice(old.clone()).to_string().trim_end()
+                != text.byte_slice(new.clone()).to_string().trim_end()
+            {
+                return Err("插入表格会改变现有表格，请在正文或空行中重试。".into());
+            }
+        }
+        Ok(TableInsertion {
+            index,
+            frontmatter: self.frontmatter(),
+        })
+    }
+
     pub fn table_source(&self, index: usize) -> Option<TableSource> {
         let bytes = self.markdown.tables.get(index)?;
         let first = self.text.byte_to_line(bytes.start);
@@ -138,6 +184,10 @@ impl DocumentSession {
             source: self.text.byte_slice(start..end).to_string(),
             frontmatter: self.frontmatter(),
         })
+    }
+
+    pub fn render_search_html(&self) -> String {
+        self.markdown.render_entire(&self.text, true, &mut |_| None)
     }
 
     pub fn render_chunk(&self, chunk: usize) -> Option<String> {
@@ -380,6 +430,23 @@ mod tests {
         let html = pieces[0].html.as_deref().unwrap();
         assert!(html.contains("<table data-md-table=\"0\">"));
         assert!(html.contains("<p>表后说明</p>"));
+    }
+
+    #[test]
+    fn table_insertion_finds_the_new_ordinal_and_rejects_replacing_an_old_table() {
+        let document =
+            open("---\r\ntitle: Keep\r\n---\r\n\r\nIntro\r\n\r\n| A |\r\n| --- |\r\n| kept |\r\n");
+        let patch = edit(6, 0, 0, "| A |\n| --- |\n| new |\n\n");
+        let planned = document.table_insertion(&patch, 6).unwrap();
+        assert_eq!(planned.index, 0);
+        assert_eq!(planned.frontmatter, "---\r\ntitle: Keep\r\n---");
+        assert_eq!(document.version(), 0);
+        assert!(document.table_source(0).unwrap().source.contains("kept"));
+        assert!(
+            document
+                .table_insertion(&edit(7, 0, 5, "| B |"), 7)
+                .is_err()
+        );
     }
 
     #[test]

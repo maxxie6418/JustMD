@@ -21,4 +21,17 @@ npm run dev
 
 日常开发使用 `dev`。推送 `main` 触发 Windows x64 构建。工作流使用 GitHub Actions 中的 JustMD 签名密钥，将递增版本的文件上传到同一 Release 草稿。核对上传内容后发布为最新版本。
 
+## Windows x64 单文件免安装版
+
+在 `app/` 执行以下命令。复制出来的 EXE 可以单独放到其他目录运行。目标系统需要已安装 Microsoft Edge WebView2 Runtime，应用偏好与草稿使用系统的应用数据目录。 [WebView2 分发说明](https://learn.microsoft.com/zh-cn/microsoft-edge/webview2/concepts/distribution)
+
+```powershell
+npm ci
+npm run build -- --target x86_64-pc-windows-msvc -- --locked
+if ($LASTEXITCODE -ne 0) { throw "JustMD 构建失败。" }
+$version = (Get-Content -Raw -LiteralPath package.json | ConvertFrom-Json).version
+New-Item -ItemType Directory -Path ../release -Force | Out-Null
+Copy-Item -LiteralPath target/x86_64-pc-windows-msvc/release/justmd.exe -Destination "../release/JustMD_${version}_x64-portable.exe"
+```
+
 [编辑器对比页](experiments/source-editor-comparison/index.html)可以直接在浏览器打开。

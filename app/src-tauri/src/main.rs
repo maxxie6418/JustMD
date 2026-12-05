@@ -7,6 +7,9 @@ use tauri::Manager;
 fn main() {
     let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         commands::document_core_status,
+        commands::open_default_apps,
+        #[cfg(windows)]
+        commands::read_clipboard_text,
         commands::open_document,
         commands::new_document,
         commands::document_storage::save_draft,
@@ -16,6 +19,10 @@ fn main() {
         commands::open_dropped_document,
         commands::open_initial_drop,
         commands::open_workspace,
+        commands::document_resources::choose_document_image,
+        commands::document_resources::document_image,
+        commands::document_resources::read_wiki_note,
+        commands::document_resources::open_wiki_note,
         commands::open_workspace_document,
         commands::show_offline_html,
         commands::position_offline_html,
@@ -26,9 +33,11 @@ fn main() {
         commands::complete_window_close,
         commands::document_source,
         commands::document_table,
+        commands::document_table_insertion,
         commands::export_document,
         commands::document_outline,
         commands::document_preview,
+        commands::document_search_html,
         commands::preview_chunk,
         commands::instant_layout,
         commands::instant_page,
@@ -58,6 +67,7 @@ fn main() {
         })
         .on_window_event(commands::route_window_close)
         .on_window_event(commands::route_document_drop)
+        .on_webview_event(commands::route_webview_document_drop)
         .on_window_event(commands::release_window_session)
         .invoke_handler(move |invoke| {
             let webview = invoke.message.webview();

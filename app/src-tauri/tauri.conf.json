@@ -21,11 +21,15 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {
     "active": true,
-    "icon": ["icons/icon.ico", "icons/icon.png"]
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "fileAssociations": [
+      { "ext": ["md", "markdown"], "name": "JustMD Markdown", "role": "Editor" },
+      { "ext": ["html", "htm"], "name": "JustMD HTML", "role": "Viewer" }
+    ]
   }
 }

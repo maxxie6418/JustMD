@@ -182,6 +182,14 @@ export function readTableSource({ id, version }: DocumentInfo, index: number) {
   return invoke<TableSource>("document_table", { id, version, index });
 }
 
+export function planTableInsertion({ id, version }: DocumentInfo, edit: TextEdit, line: number) {
+  return invoke<{ index: number; frontmatter: string }>("document_table_insertion", { id, version, edit, line });
+}
+
+export function readSearchHtml({ id, version }: DocumentInfo) {
+  return invoke<string>("document_search_html", { id, version });
+}
+
 export function readPreview({ id, version }: DocumentInfo) {
   return invoke<PreviewLayout>("document_preview", { id, version });
 }

@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/src/styles/status.css" />
     <link rel="stylesheet" href="/src/styles/workbench.css" />
     <link rel="stylesheet" href="/src/styles/reading-fonts.css" />
+    <link rel="stylesheet" href="/src/styles/editor-tools.css" />
   </head>
   <body>
     <div id="window-resize-edges" aria-hidden="true">
@@ -107,6 +108,21 @@
               </select>
             </label>
           </section>
+          <section id="settings-default-apps" class="preference-group" aria-labelledby="settings-default-apps-title" hidden>
+            <h3 id="settings-default-apps-title">默认打开应用</h3>
+            <details class="default-association" name="default-file-type">
+              <summary class="preference-row"><span>Markdown（.md）</span><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 6 4 4 4-4"/></svg></summary>
+              <div><p>在 Windows 的「设置 → 应用 → 默认应用」中搜索 .md，再选择默认应用。</p><a href="ms-settings:defaultapps" aria-label="打开 Windows 默认应用以设置 .md">打开 Windows 默认应用</a></div>
+            </details>
+            <details class="default-association" name="default-file-type">
+              <summary class="preference-row"><span>HTML（.html）</span><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 6 4 4 4-4"/></svg></summary>
+              <div><p>在 Windows 的「设置 → 应用 → 默认应用」中搜索 .html，再选择默认应用。</p><a href="ms-settings:defaultapps" aria-label="打开 Windows 默认应用以设置 .html">打开 Windows 默认应用</a></div>
+            </details>
+          </section>
+          <section class="preference-group" aria-labelledby="settings-extensions">
+            <h3 id="settings-extensions">扩展</h3>
+            <label>Obsidian 语法<input id="opt-obsidian-syntax" type="checkbox" /></label>
+          </section>
           <section class="preference-group" aria-labelledby="settings-editing">
             <h3 id="settings-editing">编辑与提示</h3>
             <label>高亮当前编辑块<input id="highlight-editing-block" type="checkbox" /></label>
@@ -204,8 +220,8 @@
       <aside id="workspace-sidebar" aria-label="文档树" inert>
         <div class="tree-header">
           <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <span id="workspace-name"></span>
-          <span id="workspace-count" title="文档数"></span>
+          <span id="workspace-name">文档树</span>
+          <span id="workspace-count" title="文档数" hidden></span>
           <button id="tree-new-file" class="icon-button" type="button" aria-label="新建 Markdown 文档" title="新建 Markdown 文档">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           </button>
@@ -213,7 +229,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v1H2V6z"/><path d="M2 10h20l-1.6 8.4A2 2 0 0 1 18.4 20H5.6a2 2 0 0 1-2-1.6L2 10z"/></svg>
           </button>
         </div>
-        <input id="tree-filter" type="search" placeholder="筛选 .md 文件..." aria-label="筛选 Markdown 文件名" />
+        <input id="tree-filter" type="search" hidden placeholder="筛选 .md 文件..." aria-label="筛选 Markdown 文件名" />
         <div id="file-tree" role="tree" aria-label="工作区文档" tabindex="0"></div>
         <div id="sidebar-resize" class="resize-handle" role="separator" tabindex="0" aria-label="文档树宽度" aria-orientation="vertical" aria-valuemin="180" aria-valuemax="460"></div>
       </aside>
@@ -263,6 +279,7 @@
         <p id="core-status" role="status">正在连接文档内核…</p>
       </div>
       <div id="document-sheet" hidden>
+      <div id="rounded-text-selection" aria-hidden="true"></div>
       <article id="preview" class="document-column markdown-preview" aria-label="Markdown 预览" hidden></article>
       <div id="instant" class="document-column markdown-preview" aria-label="Markdown 即时编辑画布" data-gutters="true" hidden></div>
       <div id="source" class="document-column" hidden></div>
@@ -332,6 +349,13 @@
         <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m6 6 8 8m0-8-8 8"/></svg>
       </button>
     </section>
+    <div id="selection-style-menu" class="editor-popover" role="menu" aria-label="正文右键菜单" hidden></div>
+    <div id="insert-menu" class="editor-popover" role="listbox" aria-label="插入元素" hidden></div>
+    <section id="emoji-picker" class="editor-popover" role="dialog" aria-label="选择 Emoji" hidden>
+      <h2 id="emoji-picker-title"></h2>
+      <div id="emoji-picker-panel" role="tabpanel"><div id="emoji-picker-grid"></div></div>
+      <div id="emoji-picker-tabs" role="tablist" aria-label="Emoji 分类"></div>
+    </section>
     <section id="body-layout-panel" class="body-layout-panel" popover aria-labelledby="body-layout-title">
       <header><h2 id="body-layout-title">正文与段落</h2><button id="reset-body-layout" type="button">恢复默认</button></header>
       <div class="body-layout-values"></div>
@@ -346,6 +370,7 @@
       <dl>
         <div><dt>项目版本</dt><dd id="about-version">—</dd></div>
         <div><dt>GitHub 仓库</dt><dd><a id="about-github" href="https://github.com/maxxie6418/JustMD">https://github.com/maxxie6418/JustMD</a></dd></div>
+        <div><dt>Obsidian 语法文档</dt><dd><a id="about-obsidian" href="https://obsidian.md/help/syntax">https://obsidian.md/help/syntax</a></dd></div>
       </dl>
     </dialog>
     <dialog id="conflict-dialog" class="conflict-dialog" aria-labelledby="conflict-title">
@@ -397,12 +422,11 @@
       <form method="dialog">
         <header>
           <h2 id="close-review-title">关闭 JustMD</h2>
-          <button class="close-confirmation-dismiss" type="submit" value="cancel" aria-label="取消退出 JustMD" title="取消"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
+          <button class="close-confirmation-dismiss" type="submit" value="cancel" autofocus aria-label="取消退出 JustMD" title="取消"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
         </header>
         <p id="close-review-message">仍有未保存的文档或草稿。保存草稿时需要选择文件位置。</p>
         <footer>
           <button type="submit" value="discard">丢弃并关闭</button>
-          <button type="submit" value="cancel" autofocus>继续编辑</button>
           <button type="submit" value="save">保存并关闭</button>
         </footer>
       </form>

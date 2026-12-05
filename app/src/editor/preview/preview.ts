@@ -1,6 +1,17 @@
 import type { PreviewLayout } from "../../bridge/documents";
 import { estimateHeight, ViewportSections, type ReadingAnchor, type ReadingBlock } from "../viewport/sections";
-import { decoratePreviewCode } from "../code-blocks";
+import { decoratePreviewCode, waitForMermaid } from "../code-blocks";
+
+export function markPreviewLines(root: ParentNode): void {
+  for (const node of [...root.childNodes]) {
+    if (node.nodeType !== Node.COMMENT_NODE) continue;
+    const match = /^justmd-line:(\d+)$/.exec(node.nodeValue ?? "");
+    let target = node.nextSibling;
+    while (target?.nodeType === Node.TEXT_NODE && !target.textContent?.trim()) target = target.nextSibling;
+    if (match && target instanceof HTMLElement) target.dataset.mdLine = match[1];
+    node.parentNode?.removeChild(node);
+  }
+}
 
 export class PreviewView {
   private layout: PreviewLayout | undefined;
@@ -9,7 +20,7 @@ export class PreviewView {
   constructor(private readonly root: HTMLElement, private readonly canvas: HTMLElement,
     private readonly notify: (title: string, detail?: string) => void) {}
 
-  render(layout: PreviewLayout, loadChunk: (index: number) => Promise<string>): void {
+  render(layout: PreviewLayout, loadChunk: (index: number) => Promise<string>, decorate: (root: HTMLElement) => void): void {
     this.suspend();
     this.layout = layout;
     this.viewport = undefined;
@@ -30,14 +41,8 @@ export class PreviewView {
         return (element) => {
           element.innerHTML = html;
           const destroy = decoratePreviewCode(element, this.notify);
-          for (const node of [...element.childNodes]) {
-            if (node.nodeType !== Node.COMMENT_NODE) continue;
-            const match = /^justmd-line:(\d+)$/.exec(node.nodeValue ?? "");
-            let target = node.nextSibling;
-            while (target?.nodeType === Node.TEXT_NODE && !target.textContent?.trim()) target = target.nextSibling;
-            if (match && target instanceof HTMLElement) target.dataset.mdLine = match[1];
-            node.parentNode?.removeChild(node);
-          }
+          markPreviewLines(element);
+          decorate(element);
           return { destroy };
         };
       });
@@ -58,6 +63,12 @@ export class PreviewView {
     return viewport?.readingAnchor(this.readingBlocks(viewport.visibleIndex()));
   }
 
+  mountedBlocks(): ReadingBlock[] {
+    return [...this.root.querySelectorAll<HTMLElement>(":scope > .preview-chunk > [data-md-line]")].map((element) => ({
+      element, line: Number(element.dataset.mdLine),
+    }));
+  }
+
   private readingBlocks(index: number): ReadingBlock[] {
     return [...this.viewport!.element(index).querySelectorAll<HTMLElement>(":scope > [data-md-line]")].map((element) => ({
       element, line: Number(element.dataset.mdLine),
@@ -74,24 +85,42 @@ export class PreviewView {
     return firstLine + Math.round(fraction * (lastLine - firstLine));
   }
 
+  lastVisibleLine(): number | undefined {
+    return this.viewport && this.layout?.chunks[this.viewport.lastVisibleIndex()]?.lastLine;
+  }
+
+  prepareLine(line: number, atEnd: boolean, lastVisibleLine = line): Promise<(() => void) | undefined> {
+    const viewport = this.viewport;
+    return viewport ? viewport.prepare(this.indexAt(line, atEnd), this.indexAt(lastVisibleLine, atEnd), waitForMermaid)
+      : Promise.resolve(undefined);
+  }
+
+  private indexAt(line: number, atEnd: boolean): number {
+    const chunks = this.layout!.chunks;
+    const match = chunks.findIndex(({ lastLine }) => lastLine >= line);
+    return atEnd || match < 0 ? chunks.length - 1 : match;
+  }
+
   async showLine(line: number, atEnd: boolean, anchor?: ReadingAnchor): Promise<void> {
     const layout = this.layout;
     if (!layout || !this.viewport || (line === 1 && !atEnd && !anchor)) {
       this.canvas.scrollTop = 0;
       return;
     }
-    const match = layout.chunks.findIndex(({ lastLine }) => lastLine >= line);
-    const index = atEnd || match < 0 ? layout.chunks.length - 1 : match;
+    const index = this.indexAt(line, atEnd);
     const { firstLine, lastLine } = layout.chunks[index];
     const fraction = Math.max(0, Math.min(1, (line - firstLine) / Math.max(lastLine - firstLine, 1)));
     await this.viewport.scrollTo(index, fraction, atEnd);
     if (anchor && !atEnd) this.viewport.restoreAnchor(this.readingBlocks(index), anchor);
   }
 
-  async findBlock(line: number): Promise<HTMLElement | undefined> {
+  async findBlock(line: number, move = true): Promise<HTMLElement | undefined> {
     const viewport = this.viewport;
     const index = this.layout?.chunks.findIndex((chunk) => chunk.lastLine >= line) ?? -1;
     if (!viewport || index < 0) return;
+    const mounted = this.readingBlocks(index).find((block) => block.line === line);
+    if (mounted) return mounted.element;
+    if (!move) return;
     await this.showLine(line, false, { line, offset: 35 });
     if (viewport !== this.viewport || this.root.hidden) return;
     return this.readingBlocks(index).reverse().find((block) => block.line <= line)?.element;

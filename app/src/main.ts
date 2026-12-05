@@ -4,11 +4,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getDocumentCoreStatus } from "./bridge/document-core";
 import {
   closeDocumentTab, compareExternal, completeWindowClose, exportDocument, ignoreExternal, listRecentDocuments, listUnsavedDocuments, newDocument, openDroppedDocument, openDocument,
-  openInitialDrop, openPreviewLink, openRecentDocument, readDiskStatus, readTableSource,
-  readInstantLayout, readInstantPage, readOutline, readPreview, readPreviewChunk, readSource, reloadExternal, saveConflictCopy,
+  openInitialDrop, openPreviewLink, openRecentDocument, planTableInsertion, readDiskStatus, readTableSource,
+  readInstantLayout, readInstantPage, readOutline, readPreview, readPreviewChunk, readSearchHtml, readSource, reloadExternal, saveConflictCopy,
   saveDraft, selectDocumentTab, setDocumentTabMode, submitEdits,
 } from "./bridge/documents";
 import type { DocumentInfo, DocumentSelection, DocumentStatus, DocumentTab, ExportFormat, HtmlDocument, InstantPage, OpenedDocument, PreviewLayout, TextEdit, UnsavedDocument } from "./bridge/documents";
+import { DocumentImages } from "./editor/document-images";
+import { findWikiAnchor, ObsidianView } from "./editor/obsidian";
 import { PreviewView } from "./editor/preview/preview";
 import type { SourceEditor } from "./editor/source/source-editor";
 import type { InstantView } from "./editor/wysiwyg/instant";
@@ -16,9 +18,11 @@ import { ConflictDialog } from "./features/status/conflict-dialog";
 import type { ConflictMode } from "./features/status/conflict-dialog";
 import { Notices, setNoticeDot } from "./features/status/notices";
 import { OutlineRail, type Anchor } from "./features/outline";
+import { EditorTools } from "./features/editor-tools";
+import type { Formatting } from "./editor/formatting";
 import { Workbench } from "./features/workbench";
 import { bindReadingFonts } from "./features/reading-fonts";
-import { DocumentFind, locateText } from "./features/document-find";
+import { DocumentFind, locateText, renderedFindIndex, sourceFindMatches } from "./features/document-find";
 import { DocumentTabs } from "./features/document-tabs";
 import { OfflineHtml } from "./features/offline-html";
 import { bindAppUpdates } from "./features/app-updates";
@@ -87,6 +91,19 @@ let instantVersion: number | undefined;
 let preferredEditor: EditMode = localStorage.getItem(editPreferenceKey) === "source" ? "source" : "instant";
 let mode: Mode = "preview";
 let previewVersion: number | undefined;
+const obsidianPreferenceKey = "justmd.obsidianSyntax";
+const obsidianToggle = element("opt-obsidian-syntax") as HTMLInputElement;
+let obsidianEnabled = localStorage.getItem(obsidianPreferenceKey) === "true";
+obsidianToggle.checked = obsidianEnabled;
+let openedResources: { doc: DocumentInfo; images: DocumentImages; obsidian: ObsidianView } | undefined;
+
+function resources(doc: DocumentInfo) {
+  if (openedResources?.doc !== doc) {
+    const images = new DocumentImages(doc.id);
+    openedResources = { doc, images, obsidian: new ObsidianView(doc.id, doc.path, images) };
+  }
+  return openedResources;
+}
 let selectedCount = 0;
 let busy = false;
 let exporting = false;
@@ -105,7 +122,7 @@ const persistence = new DocumentPersistence(useStatus, updateStatus, reportError
 const autoSave = new AutoSave(saveAutomatically);
 
 const outline = new OutlineRail(jumpToAnchor, (value) => workbench.setOutline(value));
-const workspace = new WorkspaceTree(chooseWorkspaceDocument);
+const workspace = new WorkspaceTree(chooseWorkspaceDocument, chooseFolder);
 const tabs = new DocumentTabs(switchDocumentTab, closeTab);
 const htmlReader = new OfflineHtml(reportError);
 const recent = new RecentDocuments(chooseRecent);
@@ -113,33 +130,108 @@ const recentReady = listRecentDocuments().then((entries) => recent.render(entrie
 const documentModeSelect = element("document-open-mode") as HTMLSelectElement;
 const workbench = new Workbench({
   outline: (value, shown) => outline.setVisibility(value, shown),
-  chooseWorkspace: chooseFolder,
   startEditing: () => switchMode(preferredEditor),
-  format: (command) => {
-    if (busy || dialog.element.open) return;
-    if (mode === "source") source?.format(command);
-    if (mode === "instant") {
-      if (command === "table") insertInstantTable();
-      else instant?.format(command);
-    }
+  format: (command, trigger) => {
+    if (!current || busy || dialog.element.open) return;
+    if (command === "emoji") editorTools.openEmoji(trigger);
+    else if (command === "image") void insertImage();
+    else formatDocument(command);
   },
   widthChanged: updateStatus,
 });
-const documentFind = new DocumentFind(
-  async () => {
-    const doc = current;
-    if (!doc || !await persistence.flush() || doc !== current) return;
-    return readSource(doc);
+const editorTools = new EditorTools(canvas, {
+  mode: () => current && !busy && !dialog.element.open ? mode : undefined,
+  context: (point) => mode === "source" ? source?.context(point) : mode === "instant" ? instant?.context(point) : undefined,
+  slash: () => current && !busy ? mode === "source" ? source?.slashContext() : mode === "instant" ? instant?.slashContext() : undefined : undefined,
+  format: formatDocument,
+  insert: (command, sample) => {
+    if (command === "divider") {
+      if (mode === "source") source?.insertMarkdownBlock("---");
+      else instant?.insertDivider();
+      return;
+    }
+    if (command === "code") {
+      if (mode === "source") source?.format("code", sample);
+      else instant?.format("code", sample);
+      return;
+    }
+    if (sample) (mode === "source" ? source?.context() : instant?.context())?.replace(sample, true);
+    if (command !== "paragraph") formatDocument(command);
   },
-  async (match, query) => {
+  message: (message) => notices.show(message),
+});
+
+function formatDocument(command: Formatting): void {
+  if (mode === "source") {
+    if (command === "table") insertSourceTable();
+    else source?.format(command);
+  } else if (mode === "instant") {
+    if (command === "table") insertInstantTable();
+    else instant?.format(command);
+  }
+}
+
+async function insertImage(): Promise<void> {
+  const doc = current;
+  if (!doc || mode === "preview") return;
+  const editorMode = mode;
+  try {
+    let context = mode === "source" ? source?.context() : instant?.context();
+    if (doc.draft) {
+      await requestSave(true);
+      if (!current || current.id !== doc.id || current.draft || mode !== editorMode) return;
+      context = mode === "source" ? source?.context() : instant?.context();
+    }
+    if (!context?.valid()) return;
+    const image = await invoke<{ path: string; alt: string } | null>("choose_document_image", { id: doc.id });
+    if (!image || current?.id !== doc.id || mode !== editorMode || !context.valid()) return;
+    context.restore();
+    if (mode === "source") source?.image(image.path, image.alt);
+    else instant?.image(image.path, image.alt);
+  } catch (error) {
+    reportError(error);
+  }
+}
+
+let findIndex: {
+  document: DocumentInfo;
+  version: number;
+  obsidian: boolean;
+  value: Promise<ReturnType<typeof renderedFindIndex>>;
+} | undefined;
+
+const documentFind = new DocumentFind(
+  async (query) => {
+    const doc = current;
+    const searchMode = mode;
+    if (!doc || !await persistence.flush() || doc !== current || mode !== searchMode) return [];
+    if (searchMode === "source") return sourceFindMatches(await readSource(doc), query);
+    if (findIndex?.document !== doc || findIndex.version !== doc.version || findIndex.obsidian !== obsidianEnabled) {
+      const obsidian = obsidianEnabled ? resources(doc).obsidian : undefined;
+      const value = readSearchHtml(doc).then((html) => renderedFindIndex(html, obsidian && ((root) => obsidian.decorate(root, undefined, false))));
+      findIndex = { document: doc, version: doc.version, obsidian: obsidianEnabled, value };
+      void value.catch(() => { if (findIndex?.value === value) findIndex = undefined; });
+    }
+    const index = await findIndex.value;
+    if (doc !== current || mode !== searchMode) return [];
+    return index(query, searchMode === "instant" ? instant?.mountedBlocks() ?? [] : preview.mountedBlocks());
+  },
+  async (match, query, move) => {
     const currentMode = mode;
-    if (currentMode === "source") return source?.findRange(match.line, match.column, match.length);
-    const block = currentMode === "instant" ? await instant?.findBlock(match.line) : await preview.findBlock(match.line);
-    if (!block?.isConnected || currentMode !== mode) return;
+    if ("column" in match) return currentMode === "source" ? source?.findRange(match.line, match.column, match.length, move) : undefined;
+    const doc = current;
+    const block = currentMode === "instant" ? await instant?.findBlock(match.line, move) : await preview.findBlock(match.line, move);
+    if (!block?.isConnected || currentMode !== mode || doc !== current) return;
     const range = locateText(block, query, match.occurrence);
-    if (range) block.scrollIntoView({ block: "nearest" });
+    const rect = range?.getClientRects()[0];
+    const bounds = canvas.getBoundingClientRect();
+    if (move && rect && (rect.top < bounds.top + 28 || rect.bottom > bounds.bottom - 22)) {
+      canvas.scrollTop += rect.top - bounds.top - bounds.height / 3;
+    }
     return range;
   },
+  () => mode === "instant" ? instantElement : mode === "preview" ? previewElement : undefined,
+  () => mode === "instant" ? instantElement : mode === "preview" ? previewElement : sourceElement,
   () => canvas.focus({ preventScroll: true }),
   reportError,
 );
@@ -224,14 +316,17 @@ function updateStatus(): void {
 
 function useStatus(doc: DocumentInfo, status: DocumentStatus): void {
   if (current !== doc || status.sequence < doc.status.sequence) return;
-  if (doc.version !== status.version) scheduleOutline(doc);
+  const edited = doc.version !== status.version;
+  if (edited) scheduleOutline(doc);
   doc.status = status;
   doc.version = status.version;
+  if (edited) documentFind.refresh();
   updateStatus();
   scheduleSave();
 }
 
 function showMode(next: Mode): void {
+  editorTools.close();
   if (mode !== next) selectedCount = 0;
   if (mode !== next && mode === "preview") preview.suspend();
   if (mode !== next && mode === "instant") instant?.suspend();
@@ -254,7 +349,13 @@ function showMode(next: Mode): void {
 function renderPreview(doc: DocumentInfo, layout: PreviewLayout): void {
   const snapshot = { ...doc };
   previewVersion = snapshot.version;
-  preview.render(layout, (chunk) => readPreviewChunk(snapshot, chunk));
+  tableControls?.setFrontmatter(layout.tableFrontmatter, doc.id, false);
+  const { images, obsidian } = resources(doc);
+  const enabled = obsidianEnabled;
+  preview.render(layout, (chunk) => readPreviewChunk(snapshot, chunk), (root) => {
+    if (enabled) obsidian.decorate(root);
+    else images.decorate(root);
+  });
   tableControlsReady ??= import("./editor/table-controls").then(({ TableControls }) => tableControls = new TableControls(
     previewElement, instantElement, loadTable, (url) => { void openPreviewLink(url).catch(reportError); }, reportError,
   ));
@@ -273,14 +374,28 @@ async function loadTable(index: number, inline = false) {
   const write = async (edits: TextEdit[]) => {
     if (!edits.length) return;
     if (current !== doc || doc.version !== version || mode !== "instant") throw new Error("文档已更新，请重新打开表格操作。");
-    if (!inline) {
-      await applyInstantStructure(doc, edits, currentPosition().line);
-      return;
-    }
     const { line, atEnd, anchor } = currentPosition();
-    instant?.setEditable(false);
+    const editor = instant;
+    const tableScroll = tableControls?.tableScroll(index) ?? 0;
+    editor?.setEditable(false);
     try {
       useStatus(doc, await submitEdits(doc, edits));
+      try {
+        const frontmatter = inline ? undefined : (await readTableSource(doc, index)).frontmatter;
+        if (current !== doc || mode !== "instant") return;
+        if (frontmatter !== undefined) tableControls?.setFrontmatter(frontmatter, doc.id, false);
+        if (editor && await editor.refreshTableEdits(edits)) {
+          instantVersion = doc.version;
+          if (frontmatter !== undefined) tableControls?.setFrontmatter(frontmatter, doc.id);
+          if (tableScroll) tableControls?.tableScroll(index, tableScroll);
+          return;
+        }
+      } catch {
+        // An unusual edit can change page boundaries or remove the table from the parsed layout.
+      }
+      if (current !== doc || mode !== "instant") return;
+      const layout = await readPreview(doc);
+      tableControls?.setFrontmatter(layout.tableFrontmatter, doc.id, false);
       await mountInstant(doc, line, atEnd, anchor, false);
     } finally {
       instant?.setEditable(!busy);
@@ -288,13 +403,6 @@ async function loadTable(index: number, inline = false) {
     }
   };
   return { source, commit: (edits: TextEdit[]) => inline ? write(edits) : runAction(() => write(edits)) };
-}
-
-async function applyInstantStructure(doc: DocumentInfo, edits: TextEdit[], line: number): Promise<void> {
-  const status = await submitEdits(doc, edits);
-  useStatus(doc, status);
-  const preview = await readPreview(doc);
-  await showDocument({ ...doc, kind: "markdown", preview, watchError: null }, "instant", line);
 }
 
 async function exportCurrent(format: ExportFormat): Promise<void> {
@@ -311,13 +419,43 @@ async function exportCurrent(format: ExportFormat): Promise<void> {
   finally { exporting = false; updateStatus(); }
 }
 
+async function tableInsertionEdits(doc: DocumentInfo, patch: { edit: TextEdit; line: number }): Promise<TextEdit[]> {
+  const [plan, { shiftTableSchemas }] = await Promise.all([planTableInsertion(doc, patch.edit, patch.line), import("./editor/table-data")]);
+  return [...shiftTableSchemas(plan.frontmatter, plan.index), patch.edit];
+}
+
 function insertInstantTable(): void {
+  let inserted: HTMLTableElement | undefined;
   void runAction(async () => {
     const doc = current;
     if (!doc || mode !== "instant") return;
     const patch = instant?.tableEdit();
-    if (patch) await applyInstantStructure(doc, [patch.edit], patch.line);
-  });
+    if (!patch) return;
+    useStatus(doc, await submitEdits(doc, await tableInsertionEdits(doc, patch)));
+    const layout = await readPreview(doc);
+    if (current !== doc) return;
+    tableControls?.setFrontmatter(layout.tableFrontmatter, doc.id);
+    await mountInstant(doc, patch.line, false, undefined, false);
+    inserted = instant?.tableAtLine(patch.line);
+  }).then(async () => {
+    if (inserted?.isConnected && !busy) await tableControls?.editInsertedTable(inserted);
+  }).catch(reportError);
+}
+
+function insertSourceTable(): void {
+  const doc = current;
+  const editor = source;
+  if (!doc || !editor || mode !== "source") return;
+  let inserted = false;
+  void runAction(async () => {
+    if (current !== doc || mode !== "source" || source !== editor) return;
+    const patch = editor.tableEdit();
+    editor.applyTable(await tableInsertionEdits(doc, patch), patch.headerOffset);
+    inserted = await persistence.flush();
+    if (inserted) sourceVersion = doc.version;
+  }).then(() => {
+    if (inserted && mode === "source" && source === editor) focusEditor(editor);
+  }).catch(reportError);
 }
 
 function scheduleOutline(doc: DocumentInfo): void {
@@ -411,7 +549,7 @@ async function mountSource(doc: DocumentInfo, line: number, atEnd = false): Prom
   if (!source) {
     const [{ SourceEditor }, text] = await Promise.all([import("./editor/source/source-editor"), readSource(doc)]);
     showMode("source");
-    source = new SourceEditor(sourceElement, text, queueEdits);
+    source = new SourceEditor(sourceElement, text, queueEdits, (message) => notices.show(message));
     sourceVersion = doc.version;
   } else {
     showMode("source");
@@ -421,7 +559,7 @@ async function mountSource(doc: DocumentInfo, line: number, atEnd = false): Prom
 }
 
 async function fetchInstantPage(doc: DocumentInfo, page: InstantPage) {
-  while (current === doc && mode === "instant") {
+  while (current === doc) {
     if (!await persistence.flush()) throw new Error("当前编辑尚未同步。");
     const version = doc.version;
     try {
@@ -431,22 +569,24 @@ async function fetchInstantPage(doc: DocumentInfo, page: InstantPage) {
       if (!persistence.hasPending && doc.version === version) throw error;
     }
   }
-  throw new Error("当前文件或编辑模式已切换。");
+  throw new Error("当前文件已切换。");
 }
 
-async function mountInstant(doc: DocumentInfo, line: number, atEnd: boolean, anchor?: ReadingAnchor, focus = true): Promise<void> {
+async function getInstant(doc: DocumentInfo): Promise<InstantView> {
   if (!instant || instantVersion !== doc.version) {
     const [{ InstantView }, layout] = await Promise.all([import("./editor/wysiwyg/instant"), readInstantLayout(doc)]);
     instant?.suspend();
-    instant = undefined;
-    showMode("instant");
+    const { images, obsidian } = resources(doc);
     instant = new InstantView(instantElement, canvas, layout, (page) => fetchInstantPage(doc, page), queueEdits,
-      (text) => notices.show(text), (title, detail) => notices.show(title, detail));
+      (text) => notices.show(text), (title, detail) => notices.show(title, detail), images, obsidianEnabled ? obsidian : undefined);
     instantVersion = doc.version;
-  } else {
-    showMode("instant");
   }
-  const editor = instant;
+  return instant;
+}
+
+async function mountInstant(doc: DocumentInfo, line: number, atEnd: boolean, anchor?: ReadingAnchor, focus = true): Promise<void> {
+  const editor = await getInstant(doc);
+  showMode("instant");
   await editor.showLine(line, atEnd, false, anchor);
   if (focus) requestAnimationFrame(() => {
     if (!busy && mode === "instant" && instant === editor) editor.focusVisible(line, atEnd);
@@ -500,6 +640,7 @@ async function beforeDocumentSwitch(): Promise<void> {
 
 function clearMarkdownCanvas(): void {
   current = undefined;
+  openedResources = undefined;
   clearTimeout(outlineTimer);
   clearTimeout(refreshTimer);
   pendingAnchor = undefined;
@@ -697,6 +838,9 @@ function switchMode(next: Mode): void {
   editorModes.open = false;
   if (!current || mode === next) return;
   const { line, atEnd, anchor } = currentPosition();
+  const keepReadingAnchor = mode !== "source" && next !== "source" && anchor !== undefined;
+  const scrollToEnd = atEnd && !keepReadingAnchor;
+  const lastVisibleLine = mode === "preview" ? preview.lastVisibleLine() : mode === "instant" ? instant?.lastVisibleLine() : undefined;
   void runAction(async () => {
     const doc = current!;
     if (mode === "instant") instantVersion = doc.version;
@@ -704,16 +848,25 @@ function switchMode(next: Mode): void {
     if (next === "source") {
       await mountSource(doc, line, atEnd);
     } else if (next === "instant") {
-      await mountInstant(doc, line, atEnd, anchor);
+      const editor = await getInstant(doc);
+      const release = await editor.prepareLine(line, scrollToEnd, lastVisibleLine);
+      try {
+        await mountInstant(doc, line, scrollToEnd, anchor);
+      } finally {
+        release();
+      }
     } else {
       const layout = previewVersion !== doc.version ? await readPreview(doc) : undefined;
-      showMode(next);
-      if (layout) {
-        renderPreview(doc, layout);
-        outline.setAnchors(layout.anchors);
+      if (layout) renderPreview(doc, layout);
+      const release = await preview.prepareLine(line, scrollToEnd, lastVisibleLine);
+      try {
+        showMode(next);
+        if (layout) outline.setAnchors(layout.anchors);
+        await preview.showLine(line, scrollToEnd, anchor);
+        canvas.focus({ preventScroll: true });
+      } finally {
+        release?.();
       }
-      await preview.showLine(line, atEnd, anchor);
-      canvas.focus({ preventScroll: true });
     }
     if (next !== "preview") {
       preferredEditor = next;
@@ -730,8 +883,8 @@ function currentPosition(): ViewPosition {
     return { line: source?.visibleLine(viewport.top) ?? 1, atEnd: canvas.scrollTop > 0 && source?.isEndVisible(viewport.bottom) === true };
   }
   const view = mode === "instant" ? instant : preview;
-  const atEnd = view?.atEnd() ?? false;
-  const anchor = atEnd ? undefined : view?.readingAnchor();
+  const atEnd = canvas.scrollTop > 0 && view?.atEnd() === true;
+  const anchor = view?.readingAnchor();
   return { line: anchor?.line ?? view?.visibleLine() ?? 1, atEnd, anchor };
 }
 
@@ -923,14 +1076,19 @@ welcomeOpen.addEventListener("click", chooseFile);
 welcomeNew.addEventListener("click", createFile);
 folderButton.addEventListener("click", chooseFolder);
 for (const control of exports) control.addEventListener("click", () => { void exportCurrent(control.dataset.export as ExportFormat); });
+titleFindButton.addEventListener("mousedown", (event) => {
+  if (event.button === 0 && element("document-find").hidden) event.preventDefault();
+});
 titleFindButton.addEventListener("click", () => {
   if (!current || busy || documentFind.close(true)) return;
   workbench.closeMenus();
-  documentFind.open(titleFindButton);
+  editorTools.close();
+  documentFind.open();
 });
 findButton.addEventListener("click", () => {
   if (!current || busy) return;
   workbench.closeMenus();
+  editorTools.close();
   documentFind.open();
 });
 copyMarkdown.addEventListener("click", () => {
@@ -985,11 +1143,12 @@ window.addEventListener("focus", () => {
 window.addEventListener("resize", updateStatus);
 const ownWindow = { target: appWindow.label };
 void listen("document-disk-changed", scheduleDiskRefresh, ownWindow).catch(reportError);
+const dropTarget = { target: { kind: "Webview", label: appWindow.label } } as const;
 void listen<number>("document-drop-hover", ({ payload }) => {
-  canvas.toggleAttribute("data-file-hover", payload === 1 || (multipleDocuments && payload > 1));
-}, ownWindow).catch(reportError);
-void listen<number>("document-drop-ready", ({ payload }) => openDroppedFile(payload), ownWindow).catch(reportError);
-void listen<string>("document-drop-rejected", ({ payload }) => notices.show("无法打开拖入的文件", payload), ownWindow).catch(reportError);
+  element("reader-region").toggleAttribute("data-file-hover", payload === 1 || (multipleDocuments && payload > 1));
+}, dropTarget).catch(reportError);
+void listen<number>("document-drop-ready", ({ payload }) => openDroppedFile(payload), dropTarget).catch(reportError);
+void listen<string>("document-drop-rejected", ({ payload }) => notices.show("无法打开拖入的文件", payload), dropTarget).catch(reportError);
 void listen<number>("document-focus-draft", ({ payload }) => switchDocumentTab(payload), ownWindow).catch(reportError);
 void runAction(async () => {
   const result = await openInitialDrop();
@@ -1063,7 +1222,9 @@ highlightBlock.addEventListener("change", () => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !event.isComposing && !document.querySelector("dialog[open], :popover-open") && documentFind.close(true)) {
+  if (event.isComposing || document.querySelector("dialog[open], :popover-open")) return;
+  const handled = event.key === "Escape" ? documentFind.close(true) : event.key === "F3" && documentFind.navigate(event.shiftKey ? -1 : 1);
+  if (handled) {
     event.preventDefault();
     event.stopImmediatePropagation();
   }
@@ -1112,10 +1273,64 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+obsidianToggle.addEventListener("change", () => {
+  const next = obsidianToggle.checked;
+  if (busy || editorIsComposing()) { obsidianToggle.checked = obsidianEnabled; return; }
+  const doc = current;
+  obsidianEnabled = next;
+  localStorage.setItem(obsidianPreferenceKey, String(next));
+  previewVersion = undefined;
+  instantVersion = undefined;
+  if (!doc || mode === "source") return;
+  const { line, atEnd, anchor } = currentPosition();
+  void runAction(async () => {
+    if (mode === "instant") await mountInstant(doc, line, atEnd, anchor);
+    else {
+      renderPreview(doc, await readPreview(doc));
+      await preview.showLine(line, atEnd, anchor);
+    }
+  });
+});
+
+function followWikiLink(link: HTMLAnchorElement): void {
+  const doc = current;
+  if (!doc || !obsidianEnabled) return;
+  const file = link.dataset.obFile!;
+  const sourcePath = link.dataset.obSource;
+  const anchor = link.dataset.obAnchor;
+  void runAction(async () => {
+    if (file || sourcePath && sourcePath !== doc.path) {
+      await beforeDocumentSwitch();
+      const result = await invoke<DocumentSelection | null>("open_wiki_note", { id: doc.id, file, source: sourcePath });
+      if (!result) { notices.show("找不到笔记", file); return; }
+      await activateDocument(result, true);
+    }
+    if (!current || !anchor) return;
+    const section = findWikiAnchor(await readSource(current), anchor);
+    if (!section) { notices.show("找不到段落", anchor); return; }
+    const line = section.first + 1;
+    if (mode === "preview") await preview.showLine(line, false, { line, offset: 24 });
+    else if (mode === "instant") await instant?.showLine(line, false, false, { line, offset: 24 });
+    else source?.showLine(line, true, false);
+  });
+}
+
+canvas.addEventListener("click", (event) => {
+  if (!current || busy || mode === "preview" || event.defaultPrevented || event.button !== 0 ||
+      event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || !document.getSelection()?.isCollapsed ||
+      !(event.target instanceof Element) || event.target.closest("button,a,input,select,textarea,summary,[role=button],[contenteditable=false]")) return;
+  const tail = mode === "source" ? sourceElement.querySelector(".source-tail-lines") : instantElement.querySelector(".instant-tail-line");
+  const bounds = tail?.getBoundingClientRect();
+  if (!bounds || event.clientY < bounds.bottom || bounds.top > canvas.getBoundingClientRect().bottom) return;
+  if (mode === "source") source?.focusTail();
+  else instant?.focusTail();
+});
+
 previewElement.addEventListener("click", (event) => {
   const link = (event.target as Element | null)?.closest<HTMLAnchorElement>("a[href]");
   if (!link) return;
   event.preventDefault();
+  if (link.classList.contains("ob-link")) { followWikiLink(link); return; }
   const href = link.getAttribute("href");
   if (!href) return;
   if (href.startsWith("#")) {
@@ -1129,6 +1344,7 @@ instantElement.addEventListener("click", (event) => {
   const link = (event.target as Element | null)?.closest<HTMLAnchorElement>("a[href]");
   if (!link) return;
   event.preventDefault();
+  if (link.classList.contains("ob-link")) { followWikiLink(link); return; }
   const href = link.getAttribute("href");
   if (href && (event.ctrlKey || event.metaKey) && /^(https?|mailto):/i.test(href)) {
     void openPreviewLink(href).catch(reportError);
@@ -1150,12 +1366,18 @@ aboutDialog.addEventListener("click", (event) => {
   const bounds = aboutDialog.getBoundingClientRect();
   if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) aboutDialog.close();
 });
-element("about-github").addEventListener("click", (event) => {
+for (const id of ["about-github", "about-obsidian"]) element(id).addEventListener("click", (event) => {
   event.preventDefault();
   const url = (event.currentTarget as HTMLAnchorElement).href;
   void openPreviewLink(url).catch(reportError);
 });
-void getDocumentCoreStatus().then(({ version, app_updates }) => {
+element("settings-default-apps").addEventListener("click", (event) => {
+  if (!(event.target instanceof HTMLAnchorElement)) return;
+  event.preventDefault();
+  void invoke("open_default_apps").catch(reportError);
+});
+void getDocumentCoreStatus().then(({ version, app_updates, windows }) => {
+  element("settings-default-apps").hidden = !windows;
   element("about-version").textContent = version;
   coreStatus.hidden = true;
   if (app_updates) bindAppUpdates(version, () => workbench.closeMenus(), installAppUpdate);

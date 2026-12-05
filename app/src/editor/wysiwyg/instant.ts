@@ -4,15 +4,19 @@ import { inputRules, textblockTypeInputRule, undoInputRule, wrappingInputRule } 
 import { keymap } from "prosemirror-keymap";
 import type { Node as PMNode } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
-import { EditorState, Plugin, Selection, type Transaction } from "prosemirror-state";
-import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
+import { EditorState, Plugin, Selection, TextSelection, type Transaction } from "prosemirror-state";
+import { Decoration, DecorationSet, EditorView, type NodeView } from "prosemirror-view";
 import type { InstantLayout, InstantPage, InstantPiece, TextEdit } from "../../bridge/documents";
 import { estimateHeight, ViewportSections, type ReadingAnchor, type ReadingBlock } from "../viewport/sections";
 import { isBlankParagraph, lineBreaks, makeReferences, MarkdownPage, schema } from "./markdown";
 import { editLink } from "./link-editor";
 import type { Formatting } from "../formatting";
 import { newMarkdownTable } from "../table-data";
-import { editableCodeBlock } from "../code-blocks";
+import { slashPattern, type EditContext, type SlashContext } from "../edit-context";
+import type { DocumentImages } from "../document-images";
+import { editableQuote, type ObsidianView } from "../obsidian";
+import { codeTokens } from "../code-tokens";
+import { editableCodeBlock, waitForMermaid } from "../code-blocks";
 import "prosemirror-view/style/prosemirror.css";
 
 const documentTail = new Plugin({
@@ -31,6 +35,20 @@ const documentTail = new Plugin({
   },
 });
 
+
+function codeDecorations(doc: PMNode): DecorationSet {
+  const decorations: Decoration[] = [];
+  doc.descendants((node, position) => {
+    if (node.type !== schema.nodes.code_block) return;
+    const language = String(node.attrs.params ?? "").trim().split(/\s+/, 1)[0];
+    for (const { from, to, className } of codeTokens(node.textContent, language)) {
+      decorations.push(Decoration.inline(position + 1 + from, position + 1 + to, { class: className }));
+    }
+    return false;
+  });
+  return DecorationSet.create(doc, decorations);
+}
+
 interface Retained {
   model: MarkdownPage;
   state: EditorState;
@@ -46,6 +64,7 @@ export class InstantView {
   private readonly finishingComposition = new Set<number>();
   private editable = true;
   private lastFocused = 0;
+  private pageRevision = 0;
 
   constructor(
     root: HTMLElement,
@@ -55,6 +74,8 @@ export class InstantView {
     private readonly onEdit: (edits: TextEdit[]) => void,
     private readonly onError: (message: string) => void,
     private readonly notify: (title: string, detail?: string) => void,
+    private readonly images: DocumentImages,
+    private readonly obsidian?: ObsidianView,
   ) {
     this.pages = layout.pages.map((page) => ({ ...page }));
     this.references = makeReferences(layout.references);
@@ -78,6 +99,10 @@ export class InstantView {
 
   readingAnchor(): ReadingAnchor | undefined {
     return this.viewport.readingAnchor(this.readingBlocks(this.viewport.visibleIndex()));
+  }
+
+  mountedBlocks(): ReadingBlock[] {
+    return [...this.views.keys()].flatMap((index) => this.readingBlocks(index));
   }
 
   private readingBlocks(index: number): ReadingBlock[] {
@@ -105,9 +130,19 @@ export class InstantView {
     return this.viewport.endVisible();
   }
 
-  async showLine(line: number, atEnd: boolean, focus = false, anchor?: ReadingAnchor): Promise<void> {
+  lastVisibleLine(): number { return this.pages[this.viewport.lastVisibleIndex()].lastLine; }
+
+  prepareLine(line: number, atEnd: boolean, lastVisibleLine = line): Promise<() => void> {
+    return this.viewport.prepare(this.indexAt(line, atEnd), this.indexAt(lastVisibleLine, atEnd), waitForMermaid);
+  }
+
+  private indexAt(line: number, atEnd: boolean): number {
     const match = this.pages.findIndex(({ lastLine }) => lastLine >= line);
-    const index = atEnd || match < 0 ? this.pages.length - 1 : match;
+    return atEnd || match < 0 ? this.pages.length - 1 : match;
+  }
+
+  async showLine(line: number, atEnd: boolean, focus = false, anchor?: ReadingAnchor): Promise<void> {
+    const index = this.indexAt(line, atEnd);
     const { firstLine, lastLine } = this.pages[index];
     const fraction = Math.max(0, Math.min(1, (line - firstLine) / Math.max(1, lastLine - firstLine)));
     await this.viewport.scrollTo(index, fraction, atEnd);
@@ -116,14 +151,30 @@ export class InstantView {
     if (focus) this.focus(index, atEnd, line);
   }
 
+  focusTail(): void {
+    const index = this.pages.length - 1;
+    const view = this.views.get(index);
+    if (!view || !this.editable || this.isComposing()) return;
+    view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)));
+    view.focus();
+  }
+
   focusVisible(line: number, atEnd: boolean): void {
     const index = atEnd ? this.pages.length - 1 : this.viewport.visibleIndex();
     this.focus(index, atEnd, line);
   }
 
-  async findBlock(line: number): Promise<HTMLElement | undefined> {
+  tableAtLine(line: number): HTMLTableElement | undefined {
+    return this.readingBlocks(this.indexAt(line, false)).find((block) => block.line === line)
+      ?.element.querySelector<HTMLTableElement>("table[data-md-table]") ?? undefined;
+  }
+
+  async findBlock(line: number, move = true): Promise<HTMLElement | undefined> {
     const index = this.pages.findIndex((page) => page.lastLine >= line);
     if (index < 0) return;
+    const mounted = this.readingBlocks(index).find((block) => block.line === line);
+    if (mounted) return mounted.element;
+    if (!move) return;
     await this.showLine(line, false, false, { line, offset: 35 });
     return this.readingBlocks(index).reverse().find((block) => block.line <= line)?.element;
   }
@@ -151,16 +202,89 @@ export class InstantView {
     heading?.scrollIntoView({ block: "start", inline: "nearest" });
   }
 
+  context(point?: { x: number; y: number; target: Element }): EditContext | undefined {
+    const target = point && [...this.views.values()].find((view) => view.dom.contains(point.target));
+    const view = target || this.activeView();
+    if (!view || !this.editable || view.composing) return;
+    const doc = view.state.doc;
+    const active = view.state.selection;
+    const hit = point ? view.posAtCoords({ left: point.x, top: point.y }) : undefined;
+    const outside = hit && (active.empty || hit.pos < active.from || hit.pos > active.to);
+    if (point?.target.closest("[contenteditable=false]") && (active.empty || outside)) return;
+    const selection = hit && outside ? Selection.near(doc.resolve(hit.pos)) : active;
+    const { from, to, $head, $from, $to } = selection;
+    const valid = () => !view.isDestroyed && view.dom.isConnected && this.editable && view.state.doc === doc;
+    const restore = () => {
+      if (!valid()) return;
+      view.dispatch(view.state.tr.setSelection(selection));
+      view.focus();
+    };
+    const bounds = view.coordsAtPos(from);
+    return {
+      text: doc.textBetween(from, to, "\n"), rect: DOMRect.fromRect({ x: bounds.left, y: bounds.top, height: bounds.bottom - bounds.top }),
+      canFormat: $head.parent.isTextblock && $head.parent.type !== schema.nodes.code_block,
+      canCut: from !== to && $from.sameParent($to) && $from.parent.isTextblock, valid, restore,
+      replace: (text, select = false) => {
+        if (!valid()) return;
+        restore();
+        if (select && text) {
+          const transaction = view.state.tr.insertText(text);
+          view.dispatch(transaction.setSelection(TextSelection.create(transaction.doc, from, from + text.length)).scrollIntoView());
+        } else if (text) view.pasteText(text);
+        else view.dispatch(view.state.tr.deleteSelection().scrollIntoView());
+      },
+      selectAll: () => {
+        if (!valid() || !$head.parent.isTextblock) return;
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, $head.start(), $head.end())));
+        view.focus();
+      },
+    };
+  }
+
+  slashContext(): SlashContext | undefined {
+    const view = this.activeView();
+    if (!view?.hasFocus() || view.composing) return;
+    const { doc, selection } = view.state;
+    const head = selection.$head;
+    if (!selection.empty || head.parent.type !== schema.nodes.paragraph || head.parentOffset !== head.parent.content.size) return;
+    const text = head.parent.textContent;
+    const match = slashPattern.exec(text);
+    if (!match) return;
+    const start = head.start();
+    const bounds = view.coordsAtPos(head.pos);
+    return {
+      key: "instant:" + this.lastFocused + ":" + start + ":" + text, query: match[1],
+      rect: DOMRect.fromRect({ x: bounds.left, y: bounds.top, height: bounds.bottom - bounds.top }),
+      remove: () => {
+        if (view.state.doc !== doc) return;
+        view.dispatch(view.state.tr.delete(start, head.pos));
+        view.focus();
+      },
+    };
+  }
+
+  image(path: string, alt: string): void {
+    const view = this.activeView();
+    if (!view || !this.editable || view.composing) return;
+    const paragraph = schema.nodes.paragraph.create(null, schema.nodes.image.create({ src: path, alt }));
+    view.dispatch(this.insertBlock(view.state, paragraph, false).scrollIntoView());
+    view.focus();
+  }
+
+  insertDivider(): void {
+    const view = this.activeView();
+    if (!view || !this.editable) return;
+    view.dispatch(this.insertBlock(view.state, schema.nodes.horizontal_rule.create(), false).scrollIntoView());
+  }
+
   tableEdit(): { edit: TextEdit; line: number } | undefined {
     const view = this.activeView();
     if (!view || view.composing) return;
     const index = [...this.views].find(([, candidate]) => candidate === view)?.[0];
     if (index === undefined) return;
     const { model } = this.documents.get(index)!;
-    const { from, to } = view.state.selection;
-    const selected = view.state.doc.textBetween(from, to, "\n");
     const marker = "JustMDTable" + crypto.randomUUID().replaceAll("-", "");
-    const command = this.insertBlock(view.state, schema.nodes.paragraph.create(null, schema.text(marker)));
+    const command = this.insertBlock(view.state, schema.nodes.paragraph.create(null, schema.text(marker)), false);
     const candidate = model.previewUpdate(command.doc, this.pages[index].firstLine);
     const offset = candidate?.insert.indexOf(marker) ?? -1;
     if (!candidate || offset === -1) {
@@ -168,7 +292,7 @@ export class InstantView {
       return;
     }
     return {
-      edit: { ...candidate, insert: candidate.insert.replace(marker, newMarkdownTable(selected)) },
+      edit: { ...candidate, insert: candidate.insert.replace(marker, newMarkdownTable("内容\t内容")) },
       line: candidate.from.line + lineBreaks(candidate.insert.slice(0, offset)),
     };
   }
@@ -177,10 +301,10 @@ export class InstantView {
     return this.views.get(this.lastFocused) ?? this.views.get(this.viewport.visibleIndex());
   }
 
-  private insertBlock(state: EditorState, block: PMNode): Transaction {
+  private insertBlock(state: EditorState, block: PMNode, replaceSelection = true): Transaction {
     const { selection, tr } = state;
-    if (!selection.empty) return tr.replaceSelectionWith(block);
-    const { $head } = selection;
+    if (!selection.empty && replaceSelection) return tr.replaceSelectionWith(block);
+    const $head = selection.$to;
     const position = $head.depth ? $head.after(1) : $head.pos;
     const replace = $head.depth === 1 && isBlankParagraph($head.parent);
     const start = replace ? $head.before(1) : position;
@@ -188,7 +312,7 @@ export class InstantView {
     return tr.setSelection(Selection.near(tr.doc.resolve(start + 1)));
   }
 
-  format(command: Formatting): void {
+  format(command: Formatting, sample = ""): void {
     if (!this.editable || command === "table") return;
     const view = this.activeView();
     if (!view || view.composing) return;
@@ -197,28 +321,15 @@ export class InstantView {
     const { nodes, marks } = schema;
     const { selection } = view.state;
     if (command === "code" || command === "mermaid") {
-      const text = view.state.doc.textBetween(selection.from, selection.to, "\n");
-      const block = nodes.code_block.create({ params: command === "mermaid" ? "mermaid" : "" }, text ? schema.text(text) : null);
-      view.dispatch(this.insertBlock(view.state, block).scrollIntoView());
-      return;
-    }
-    if (selection.empty) {
-      const paragraph = nodes.paragraph.create();
-      const item = nodes.list_item.create(command === "task" ? { checked: false } : null, paragraph);
-      const levels = { heading1: 1, heading2: 2, heading3: 3 } as const;
-      const emptyBlocks = {
-        heading1: nodes.heading.create({ level: levels.heading1 }),
-        heading2: nodes.heading.create({ level: levels.heading2 }),
-        heading3: nodes.heading.create({ level: levels.heading3 }),
-        quote: nodes.blockquote.create(null, paragraph),
-        bullet: nodes.bullet_list.create(null, item),
-        ordered: nodes.ordered_list.create(null, item),
-        task: nodes.bullet_list.create(null, item),
-      };
-      if (Object.hasOwn(emptyBlocks, command)) {
-        view.dispatch(this.insertBlock(view.state, emptyBlocks[command as keyof typeof emptyBlocks]).scrollIntoView());
-        return;
+      const text = command === "code" ? view.state.doc.textBetween(selection.from, selection.to, "\n") || sample : "flowchart LR\n  A --> B";
+      const block = nodes.code_block.create({ params: command === "mermaid" ? "mermaid" : "js" }, text ? schema.text(text) : null);
+      const transaction = this.insertBlock(view.state, block, command === "code");
+      if (command === "code" && sample && selection.empty && transaction.selection.$from.parent.type === nodes.code_block) {
+        const start = transaction.selection.$from.start();
+        transaction.setSelection(TextSelection.create(transaction.doc, start, start + sample.length));
       }
+      view.dispatch(transaction.scrollIntoView());
+      return;
     }
     if (command === "task") {
       const markItem = (transaction: Transaction) => {
@@ -262,10 +373,73 @@ export class InstantView {
     view.focus();
   }
 
+  async refreshTableEdits(edits: TextEdit[]): Promise<boolean> {
+    const changed = new Map<number, number>();
+    const anchor = this.readingAnchor();
+    let anchorShift = 0;
+    for (const edit of edits) {
+      const index = this.pages.findIndex(({ firstLine, lastLine }) => edit.from.line >= firstLine && edit.from.line <= lastLine);
+      const page = this.pages[index];
+      if (!page || edit.to.line > page.lastLine) return false;
+      const delta = lineBreaks(edit.insert) - (edit.to.line - edit.from.line);
+      changed.set(index, (changed.get(index) ?? 0) + delta);
+      if (anchor && (edit.to.line < anchor.line ||
+          edit.to.line === anchor.line && edit.to.column === 0 && edit.from.line === edit.to.line)) anchorShift += delta;
+    }
+
+    // Keep the existing viewport sections and map their source ranges to the committed version.
+    ++this.pageRevision;
+    for (const [index, delta] of changed) this.shiftLines(index, delta);
+    const revisions = await Promise.all([...changed.keys()].map(async (index) => {
+      const page = this.documents.get(index);
+      if (!page) return undefined;
+      const pieces = await this.fetchPage(this.pages[index]);
+      return { index, page, model: new MarkdownPage(pieces, this.references, index === this.pages.length - 1) };
+    }));
+    for (const revision of revisions) {
+      if (!revision) continue;
+      const { index, page, model } = revision;
+      if (this.documents.get(index) !== page) continue;
+      this.updatePage(index, page, model);
+    }
+    if (anchor) {
+      const position = { line: anchor.line + anchorShift, offset: anchor.offset };
+      const page = this.pages.findIndex(({ firstLine, lastLine }) => position.line >= firstLine && position.line <= lastLine);
+      if (page >= 0) this.viewport.restoreAnchor(this.readingBlocks(page), position);
+    }
+    return true;
+  }
+
+  private updatePage(index: number, page: Retained, model: MarkdownPage): void {
+    const previous = page.state.doc;
+    const next = model.doc;
+    page.model = model;
+    if (previous.eq(next)) return;
+    let left = 0;
+    let leftSize = 0;
+    let previousRight = previous.childCount;
+    let nextRight = next.childCount;
+    let rightSize = 0;
+    while (left < previousRight && left < nextRight && previous.child(left).eq(next.child(left))) {
+      leftSize += previous.child(left++).nodeSize;
+    }
+    while (previousRight > left && nextRight > left && previous.child(previousRight - 1).eq(next.child(nextRight - 1))) {
+      rightSize += previous.child(--previousRight).nodeSize;
+      --nextRight;
+    }
+    const replacement = next.content.cut(leftSize, next.content.size - rightSize);
+    const transaction = page.state.tr.replaceWith(leftSize, previous.content.size - rightSize, replacement)
+      .setMeta("addToHistory", false);
+    page.state = page.state.apply(transaction);
+    this.views.get(index)?.updateState(page.state);
+  }
+
   private async load(index: number) {
     let page = this.documents.get(index);
-    if (!page) {
+    while (!page) {
+      const revision = this.pageRevision;
       const pieces = await this.fetchPage(this.pages[index]);
+      if (revision !== this.pageRevision) { page = this.documents.get(index); continue; }
       const model = new MarkdownPage(pieces, this.references, index === this.pages.length - 1);
       page = { model, state: EditorState.create({ doc: model.doc, plugins: this.plugins(index) }), preserve: false };
     }
@@ -292,7 +466,12 @@ export class InstantView {
       state: page.state,
       editable: () => this.editable,
       attributes: { "aria-label": "Markdown 即时编辑", spellcheck: "false" },
-      nodeViews: { protected_block: protectedBlock, list_item: listItem, code_block: (node) => editableCodeBlock(node, this.notify) },
+      nodeViews: {
+        protected_block: protectedBlock, list_item: listItem,
+        ...(this.obsidian ? { blockquote: editableQuote } : {}),
+        code_block: (node) => editableCodeBlock(node, this.notify),
+        image: (node) => this.images.nodeView(node.attrs.src, node.attrs.alt, node.attrs.title),
+      },
       handleClick(_view, _pos, event) {
         const link = (event.target as Element | null)?.closest("a[href]");
         if (link) event.preventDefault();
@@ -349,6 +528,16 @@ export class InstantView {
           },
         },
       }),
+      new Plugin({
+        state: {
+          init: (_config, state) => codeDecorations(state.doc),
+          apply: (transaction, previous) => transaction.docChanged ? codeDecorations(transaction.doc) : previous,
+        },
+        props: { decorations(state) { return this.getState(state); } },
+      }),
+      ...(this.obsidian ? [new Plugin({
+        props: { decorations: (state) => this.obsidian!.decorations(state) },
+      })] : []),
       inputRules({ rules: [
         textblockTypeInputRule(/^(#{1,6}) $/, nodes.heading, (match) => ({ level: match[1].length })),
         wrappingInputRule(/^\s*> $/, nodes.blockquote),
@@ -428,18 +617,19 @@ function listItem(node: PMNode, view: EditorView, getPos: () => number | undefin
   return { dom, contentDOM, update, stopEvent: (event: Event) => event.target === checkbox };
 }
 
-function protectedBlock(node: PMNode) {
+function protectedBlock(node: PMNode): NodeView {
   const template = document.createElement("template");
   template.innerHTML = node.attrs.html;
-  const table = node.attrs.table ? template.content.querySelector("table") : null;
-  const dom = table ?? document.createElement("div");
+  const dom = document.createElement("div");
   dom.contentEditable = "false";
   dom.className = "instant-readonly";
   dom.hidden = node.attrs.hidden;
-  if (!dom.matches("table[data-md-table]") && !dom.querySelector("table[data-md-table]")) dom.title = "在源码模式中编辑此区块";
-  if (!table) {
-    if (node.attrs.html) dom.append(template.content);
-    else dom.textContent = node.attrs.raw;
-  }
-  return { dom, stopEvent: (event: Event) => !!(event.target as Element).closest(".table-editor-ui") };
+  if (node.attrs.html) dom.append(template.content);
+  else dom.textContent = node.attrs.raw;
+  if (!dom.querySelector("table[data-md-table]")) dom.title = "在源码模式中编辑此区块";
+  return {
+    dom,
+    stopEvent: (event: Event) => event.target instanceof Element && Boolean(event.target.closest(".table-editor-ui")),
+    ignoreMutation: (mutation) => mutation.type !== "selection",
+  };
 }

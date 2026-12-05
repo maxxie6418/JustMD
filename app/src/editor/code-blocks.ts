@@ -1,6 +1,7 @@
 import type { Node as MarkdownNode } from "prosemirror-model";
 import type { NodeView } from "prosemirror-view";
 import { themeChanged } from "../features/workbench";
+import { highlightCode } from "./code-tokens";
 import "../styles/code-blocks.css";
 
 type Feedback = (title: string, detail?: string) => void;
@@ -8,6 +9,11 @@ type DiagramColors = Record<string, string | boolean>;
 let nextDiagram = 0;
 let diagramQueue = Promise.resolve();
 let renderer: Promise<(source: string, colors: DiagramColors) => Promise<string>> | undefined;
+const diagramReadiness = new WeakMap<Element, Promise<void>>();
+
+export async function waitForMermaid(section: HTMLElement): Promise<void> {
+  await Promise.all(Array.from(section.querySelectorAll("[data-mermaid]"), (card) => diagramReadiness.get(card)));
+}
 
 function renderMermaid(source: string): Promise<string> {
   const styles = getComputedStyle(document.documentElement);
@@ -64,7 +70,7 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
   const copy = document.createElement("button");
   copy.type = "button";
   copy.textContent = "复制代码";
-  copy.onclick = () => void navigator.clipboard.writeText(code.textContent ?? "").then(
+  copy.onclick = () => void navigator.clipboard.writeText(editable ? code.textContent ?? "" : (code.textContent ?? "").replace(/\n$/, "")).then(
     () => notify("已复制代码"), () => notify("无法复制代码"),
   );
   bar.append(label, copy);
@@ -74,10 +80,13 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
   let unbindTheme: (() => void) | undefined;
   if (language.toLowerCase() === "mermaid") {
     wrapper.dataset.mermaid = "";
+    copy.className = "mermaid-copy";
+    copy.setAttribute("aria-label", "复制 Mermaid 源码");
     const caption = document.createElement("span");
     caption.className = "mermaid-caption";
     caption.textContent = "矢量预览";
     caption.hidden = true;
+    if (editable) caption.setAttribute("aria-hidden", "true");
     const diagram = document.createElement("div");
     diagram.className = "mermaid-diagram";
     diagram.contentEditable = "false";
@@ -98,8 +107,8 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
         diagram.innerHTML = svg;
         diagram.hidden = false;
         pre.hidden = true;
-        caption.hidden = editable;
-        wrapper.toggleAttribute("data-mermaid-rendered", !editable);
+        caption.hidden = false;
+        wrapper.setAttribute("data-mermaid-rendered", "");
         toggle.removeAttribute("title");
         toggle.textContent = editable ? "编辑 Mermaid 源码" : "查看 Mermaid 源码";
       } catch {
@@ -114,8 +123,13 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
         }
       } finally { if (version === request) toggle.disabled = false; }
     };
+    const render = () => {
+      const ready = showDiagram();
+      diagramReadiness.set(wrapper, ready);
+      return ready;
+    };
     toggle.onclick = () => {
-      if (!pre.hidden) { void showDiagram(); return; }
+      if (!pre.hidden) { void render(); return; }
       ++request;
       showing = false;
       diagram.hidden = true;
@@ -129,10 +143,12 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
     actions.append(copy, toggle);
     bar.append(caption, actions);
     wrapper.append(diagram);
-    const onTheme = () => { if (showing && wrapper.isConnected) void showDiagram(); };
+    const onTheme = () => { if (showing && wrapper.isConnected) void render(); };
     document.documentElement.addEventListener(themeChanged, onTheme);
     unbindTheme = () => document.documentElement.removeEventListener(themeChanged, onTheme);
-    queueMicrotask(() => { if (wrapper.isConnected && code.textContent?.trim()) void showDiagram(); });
+    diagramReadiness.set(wrapper, Promise.resolve().then(() => {
+      if (wrapper.isConnected && code.textContent?.trim()) return render();
+    }));
   }
   return { wrapper, destroy: () => { ++request; unbindTheme?.(); } };
 }
@@ -142,6 +158,7 @@ export function decoratePreviewCode(root: HTMLElement, notify: Feedback): () => 
   for (const code of root.querySelectorAll<HTMLElement>("pre > code")) {
     const pre = code.parentElement as HTMLPreElement;
     const language = [...code.classList].find((name) => name.startsWith("language-"))?.slice(9) ?? "";
+    highlightCode(code, language);
     const position = document.createComment("");
     pre.replaceWith(position);
     const block = decorateCode(pre, code, language, false, notify);

@@ -222,11 +222,16 @@ impl MarkdownIndex {
 
     pub fn render(&self, text: &Rope, chunk: usize) -> Option<String> {
         let bytes = self.chunks.get(chunk)?.clone();
-        Some(self.render_range(text, bytes, true))
+        Some(self.render_range(text, bytes, true, &mut |_| None))
     }
 
-    pub fn render_entire(&self, text: &Rope) -> String {
-        self.render_range(text, 0..text.len_bytes(), false)
+    pub fn render_entire(
+        &self,
+        text: &Rope,
+        mark_lines: bool,
+        image: &mut dyn FnMut(&str) -> Option<String>,
+    ) -> String {
+        self.render_range(text, 0..text.len_bytes(), mark_lines, image)
     }
 
     pub fn instant_layout(&self, text: &Rope) -> InstantLayout {
@@ -282,7 +287,7 @@ impl MarkdownIndex {
                 InstantKind::Readonly
             };
             let html = (kind == InstantKind::Readonly || block.nested_tables > 0)
-                .then(|| self.render_range(text, start..end, false));
+                .then(|| self.render_range(text, start..end, false, &mut |_| None));
             pieces.push(InstantPiece {
                 kind,
                 raw: normalized(text, start..end),
@@ -297,7 +302,13 @@ impl MarkdownIndex {
         pieces
     }
 
-    fn render_range(&self, text: &Rope, bytes: Range<usize>, mark_lines: bool) -> String {
+    fn render_range(
+        &self,
+        text: &Rope,
+        bytes: Range<usize>,
+        mark_lines: bool,
+        image: &mut dyn FnMut(&str) -> Option<String>,
+    ) -> String {
         let source = text.byte_slice(bytes.clone()).to_string();
         let mut headings = self.headings[self
             .headings
@@ -366,6 +377,20 @@ impl MarkdownIndex {
                         id,
                         classes,
                         attrs,
+                    })
+                }
+                Event::Start(Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) => {
+                    let dest_url = image(&dest_url).map_or(dest_url, Into::into);
+                    Event::Start(Tag::Image {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
                     })
                 }
                 Event::Start(Tag::Link {

@@ -37,8 +37,8 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo fmt --all --check
-          cargo test --locked -p justmd-core
-          npm run typecheck
+          cargo test --locked --workspace
+          npm run typecheck -- --noUnusedLocals --noUnusedParameters
       - name: Build signed Windows x64 installer
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.JUSTMD_UPDATER_PRIVATE_KEY }}

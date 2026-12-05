@@ -1,0 +1,49 @@
+.editor-popover {
+  z-index: 12;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 8px 24px #0002;
+  font-size: 12px;
+}
+.editor-popover button { flex: none; min-width: 27px; min-height: 26px; padding: 2px 5px; border-radius: 5px; border: 0; }
+.editor-popover button:hover:not(:disabled), #insert-menu [aria-selected="true"] { background: var(--accent); }
+.editor-popover button:disabled { opacity: .36; }
+#rounded-text-selection { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+#rounded-text-selection span { position: absolute; border-radius: 2px; background: var(--document-selection); }
+#document-sheet { --document-selection: color-mix(in srgb, var(--primary) calc(23% + 8% * var(--is-dark, 0)), var(--content)); }
+#app[data-palette] #document-sheet[data-rounded-selection] ::selection { background: transparent; color: var(--foreground); }
+#document-sheet > .document-column { position: relative; }
+#selection-style-menu, #insert-menu { position: fixed; }
+#selection-style-menu { width: 158px; padding: 4px; }
+#selection-style-menu button { display: flex; align-items: center; width: 100%; gap: 9px; min-height: 28px; text-align: start; padding-inline: 8px; }
+#selection-style-menu :is(button, .context-menu-styles)[hidden] { display: none; }
+#selection-style-menu button:focus-visible { background: var(--accent, #ebedf0); outline: 1px solid var(--primary, #2563eb); outline-offset: -1px; }
+.context-menu-glyph { display: grid; place-items: center; width: 18px; color: var(--muted-foreground, #71717a); font: 600 12px/1.2 ui-monospace, monospace; }
+.context-menu-styles [role="separator"] { height: 1px; margin: 4px 5px; background: var(--border, #e4e4e7); }
+[data-context-format="italic"] .context-menu-glyph { font-style: italic; }
+[data-context-format="strike"] .context-menu-glyph { text-decoration: line-through; }
+#insert-menu { width: 172px; max-height: min(240px, 50cqh); overflow: auto; padding: 4px; }
+#insert-menu :is(button, span) { display: block; width: 100%; padding: 5px 9px; text-align: start; }
+#emoji-picker {
+  position: fixed; display: flex; flex-direction: column; overflow: hidden;
+  width: min(294px, calc(100cqw - 16px)); max-height: min(236px, calc(100cqh - 16px)); border-radius: 12px;
+}
+#emoji-picker[hidden] { display: none; }
+#emoji-picker button { width: 100%; min-width: 0; padding: 0; }
+#emoji-picker button:focus-visible { outline: 1px solid var(--primary, #2563eb); outline-offset: -1px; }
+#emoji-picker-title { flex: none; margin: 0; padding: 7px 10px 2px; color: var(--muted-foreground, #71717a); font-size: 12px; font-weight: 600; }
+#emoji-picker-panel { min-height: 0; max-height: 156px; overflow-y: auto; overscroll-behavior: contain; padding: 2px 8px 6px; }
+#emoji-picker-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 1px; }
+#emoji-picker-grid button {
+  display: grid; place-items: center; min-height: 33px; line-height: 1;
+  font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif; font-size: 20px;
+}
+.emoji-empty { grid-column: 1 / -1; margin: 0; padding: 8px 6px 10px; color: var(--muted-foreground, #71717a); text-align: center; }
+#emoji-picker-tabs {
+  flex: none; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px;
+  padding: 4px 6px; border-top: 1px solid var(--border, #e4e4e7); background: var(--sidebar, #f8f9fa);
+}
+#emoji-picker-tabs button { display: grid; place-items: center; min-height: 30px; color: var(--muted-foreground, #71717a); }
+#emoji-picker-tabs [aria-selected="true"] { color: var(--primary, #2563eb); background: color-mix(in srgb, var(--primary, #2563eb) 12%, transparent); }

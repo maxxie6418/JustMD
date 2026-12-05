@@ -3,12 +3,20 @@ export interface MountedSection {
   pinned?(): boolean;
 }
 
+export interface ReadingAnchor {
+  line: number;
+  offset: number;
+}
+
+export type ReadingBlock = { element: HTMLElement; line: number };
+
 type Attach = (element: HTMLElement) => MountedSection;
 
 interface Slot {
   element: HTMLElement;
   near: boolean;
   forced: boolean;
+  preparing?: boolean;
   height?: number;
   measuredWidth?: number;
   job?: Promise<MountedSection | undefined>;
@@ -60,24 +68,39 @@ export class ViewportSections {
     return this.slots[index].element;
   }
 
-  visibleIndex(): number {
-    const viewport = this.canvas.getBoundingClientRect();
+  visibleIndex(): number { return this.indexAt(this.canvas.getBoundingClientRect().top); }
+  lastVisibleIndex(): number { return this.indexAt(this.canvas.getBoundingClientRect().bottom - 1); }
+
+  private indexAt(y: number): number {
     let first = 0;
     let last = this.slots.length - 1;
     while (first < last) {
       const middle = (first + last) >> 1;
-      if (this.element(middle).getBoundingClientRect().bottom <= viewport.top) first = middle + 1;
+      if (this.element(middle).getBoundingClientRect().bottom <= y) first = middle + 1;
       else last = middle;
     }
     return first;
   }
 
   endVisible(): boolean {
-    const last = this.slots.at(-1);
-    if (!last?.mounted || this.canvas.scrollTop <= 0) return false;
-    const viewport = this.canvas.getBoundingClientRect();
-    const { bottom } = last.element.getBoundingClientRect();
-    return bottom > viewport.top && bottom <= viewport.bottom + 1;
+    return !!this.slots.at(-1)?.mounted && this.atBottom();
+  }
+
+  readingAnchor(blocks: ReadingBlock[]): ReadingAnchor | undefined {
+    if (!this.canvas.scrollTop) return undefined;
+    const top = this.canvas.getBoundingClientRect().top;
+    for (const { element, line } of blocks) {
+      const rect = element.getBoundingClientRect();
+      if (rect.height && rect.bottom > top) return { line, offset: rect.top - top };
+    }
+  }
+
+  restoreAnchor(blocks: ReadingBlock[], anchor: ReadingAnchor): boolean {
+    const block = blocks.find(({ line }) => line === anchor.line);
+    if (!block) return false;
+    const top = block.element.getBoundingClientRect().top - this.canvas.getBoundingClientRect().top;
+    this.canvas.scrollTop += top - anchor.offset;
+    return true;
   }
 
   remeasureText(): void {
@@ -106,6 +129,28 @@ export class ViewportSections {
     return mounted;
   }
 
+  async prepare(index: number, last: number, ready: (section: HTMLElement) => Promise<void>): Promise<() => void> {
+    const slots = this.slots.slice(index, Math.max(index, last) + 1);
+    this.resume();
+    for (const slot of slots) slot.preparing = true;
+    const release = () => {
+      for (const [offset, slot] of slots.entries()) {
+        slot.preparing = false;
+        this.release(index + offset);
+      }
+    };
+    try {
+      await Promise.all(slots.map(async (slot, offset) => {
+        if (!await this.ensure(index + offset)) throw new Error("暂时无法加载目标视图。");
+        await ready(slot.element);
+      }));
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   ensure(index: number, force = true): Promise<MountedSection | undefined> {
     const slot = this.slots[index];
     if (!slot || !this.running) return Promise.resolve(undefined);
@@ -121,7 +166,7 @@ export class ViewportSections {
 
     const job = this.load(index).then((attach) => {
       if (!this.running || (!slot.near && !slot.forced)) return undefined;
-      const atBottom = this.atBottom();
+      const atBottom = !this.root.hidden && this.atBottom();
       slot.element.replaceChildren();
       slot.mounted = attach(slot.element);
       slot.element.style.removeProperty("min-height");
@@ -148,7 +193,7 @@ export class ViewportSections {
 
   release(index: number): void {
     const slot = this.slots[index];
-    if (slot.near || slot.forced || slot.mounted?.pinned?.() || this.inBuffer(slot)) return;
+    if (slot.near || slot.forced || slot.preparing || slot.mounted?.pinned?.() || this.inBuffer(slot)) return;
     this.unmount(index);
   }
 
@@ -157,7 +202,7 @@ export class ViewportSections {
     this.intersection.disconnect();
     this.resize.disconnect();
     for (const [index, slot] of this.slots.entries()) {
-      slot.near = slot.forced = false;
+      slot.near = slot.forced = slot.preparing = false;
       this.unmount(index);
     }
   }

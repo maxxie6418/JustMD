@@ -17,7 +17,7 @@ pub enum BlockKind {
 pub struct Block {
     pub bytes: Range<usize>,
     pub kind: BlockKind,
-    instant: InstantKind,
+    pub(crate) instant: InstantKind,
     nested_tables: usize,
 }
 
@@ -94,6 +94,7 @@ type References = HashMap<UniCase<String>, Reference>;
 pub(crate) struct MarkdownIndex {
     pub blocks: Vec<Block>,
     pub headings: Vec<Heading>,
+    pub tables: Vec<Range<usize>>,
     chunks: Vec<Range<usize>>,
     references: References,
 }
@@ -119,12 +120,13 @@ impl MarkdownIndex {
                 )
             })
             .collect();
-        let (blocks, mut headings) = scan(parser.into_offset_iter());
+        let (blocks, mut headings, tables) = scan(parser.into_offset_iter());
         assign_heading_ids(&mut headings);
         let chunks = chunk_ranges(&blocks);
         Self {
             blocks,
             headings,
+            tables,
             chunks,
             references,
         }
@@ -150,9 +152,13 @@ impl MarkdownIndex {
         let old = &self.blocks[edit.block];
         let range = old.bytes.start..old.bytes.end.saturating_add_signed(edit.delta);
         let source = text.byte_slice(range.clone()).to_string();
-        let (mut blocks, mut headings) =
+        let (mut blocks, mut headings, tables) =
             scan(slice_parser(&source, &self.references, range.start).into_offset_iter());
-        if blocks.len() != 1 || blocks[0].kind != old.kind || blocks[0].bytes != (0..source.len()) {
+        if !tables.is_empty()
+            || blocks.len() != 1
+            || blocks[0].kind != old.kind
+            || blocks[0].bytes != (0..source.len())
+        {
             return false;
         }
 
@@ -170,6 +176,13 @@ impl MarkdownIndex {
             heading.byte += range.start;
         }
         self.headings.splice(old_headings, headings);
+        let first_table = self
+            .tables
+            .partition_point(|table| table.start < old.bytes.end);
+        for table in &mut self.tables[first_table..] {
+            table.start = table.start.saturating_add_signed(edit.delta);
+            table.end = table.end.saturating_add_signed(edit.delta);
+        }
         self.blocks[edit.block] = blocks.remove(0);
         for block in &mut self.blocks[edit.block + 1..] {
             block.bytes.start = block.bytes.start.saturating_add_signed(edit.delta);
@@ -209,7 +222,16 @@ impl MarkdownIndex {
 
     pub fn render(&self, text: &Rope, chunk: usize) -> Option<String> {
         let bytes = self.chunks.get(chunk)?.clone();
-        Some(self.render_range(text, bytes))
+        Some(self.render_range(text, bytes, true, &mut |_| None))
+    }
+
+    pub fn render_entire(
+        &self,
+        text: &Rope,
+        mark_lines: bool,
+        image: &mut dyn FnMut(&str) -> Option<String>,
+    ) -> String {
+        self.render_range(text, 0..text.len_bytes(), mark_lines, image)
     }
 
     pub fn instant_layout(&self, text: &Rope) -> InstantLayout {
@@ -265,7 +287,7 @@ impl MarkdownIndex {
                 InstantKind::Readonly
             };
             let html = (kind == InstantKind::Readonly || block.nested_tables > 0)
-                .then(|| self.render_range(text, start..end));
+                .then(|| self.render_range(text, start..end, false, &mut |_| None));
             pieces.push(InstantPiece {
                 kind,
                 raw: normalized(text, start..end),
@@ -280,22 +302,62 @@ impl MarkdownIndex {
         pieces
     }
 
-    fn render_range(&self, text: &Rope, bytes: Range<usize>) -> String {
+    fn render_range(
+        &self,
+        text: &Rope,
+        bytes: Range<usize>,
+        mark_lines: bool,
+        image: &mut dyn FnMut(&str) -> Option<String>,
+    ) -> String {
         let source = text.byte_slice(bytes.clone()).to_string();
         let mut headings = self.headings[self
             .headings
             .partition_point(|heading| heading.byte < bytes.start)..]
             .iter()
             .peekable();
-        let mut table_lines = Vec::new();
+        let mut table_ids = Vec::new();
+        let mut depth = 0;
         let events = slice_parser(&source, &self.references, bytes.start)
             .into_offset_iter()
-            .map(|(event, range)| match event {
-                Event::InlineHtml(value) if is_underline(&value) => Event::InlineHtml(value),
+            .flat_map(|(event, range)| {
+                let block = depth == 0
+                    && matches!(
+                        event,
+                        Event::Start(ref tag)
+                            if !matches!(tag, Tag::HtmlBlock | Tag::MetadataBlock(_))
+                    )
+                    || depth == 0 && matches!(event, Event::Rule);
+                match event {
+                    Event::Start(_) => depth += 1,
+                    Event::End(_) => depth -= 1,
+                    _ => (),
+                }
+                let marker = (mark_lines && block).then(|| {
+                    let line = text.byte_to_line(bytes.start + range.start) + 1;
+                    (
+                        Event::Html(format!("<!--justmd-line:{line}-->").into()),
+                        range.clone(),
+                    )
+                });
+                // Generated markers bypass the escaping applied to source HTML below.
+                [
+                    marker.map(|(marker, range)| (marker, range, true)),
+                    Some((event, range, false)),
+                ]
+                .into_iter()
+                .flatten()
+            })
+            .map(|(event, range, marker)| match event {
+                Event::Html(_) if marker => event,
                 Event::Html(value) | Event::InlineHtml(value) => Event::Text(value),
-                Event::Start(Tag::Table(alignments)) => {
-                    table_lines.push(text.byte_to_line(bytes.start + range.start) + 1);
-                    Event::Start(Tag::Table(alignments))
+                Event::Start(Tag::Table(alignment)) => {
+                    let byte = bytes.start + range.start;
+                    table_ids.push(
+                        self.tables
+                            .binary_search_by_key(&byte, |table| table.start)
+                            .ok(),
+                    );
+                    Event::Start(Tag::Table(alignment))
                 }
                 Event::Start(Tag::Heading {
                     level,
@@ -315,6 +377,20 @@ impl MarkdownIndex {
                         id,
                         classes,
                         attrs,
+                    })
+                }
+                Event::Start(Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) => {
+                    let dest_url = image(&dest_url).map_or(dest_url, Into::into);
+                    Event::Start(Tag::Image {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
                     })
                 }
                 Event::Start(Tag::Link {
@@ -339,21 +415,22 @@ impl MarkdownIndex {
             });
         let mut result = String::new();
         html::push_html(&mut result, events);
-        if table_lines.is_empty() {
+        if table_ids.is_empty() {
             return result;
         }
-        let mut pieces = result.split("<table>");
-        let mut tagged = pieces.next().unwrap_or_default().to_string();
-        for (line, piece) in table_lines.into_iter().zip(pieces) {
-            use std::fmt::Write as _;
-            let _ = write!(tagged, "<table data-table-line=\"{line}\">{piece}");
+        let mut parts = result.split("<table>");
+        let mut annotated = parts.next().unwrap_or_default().to_owned();
+        for (id, rest) in table_ids.into_iter().zip(parts) {
+            if let Some(id) = id {
+                use std::fmt::Write;
+                let _ = write!(annotated, "<table data-md-table=\"{id}\">");
+            } else {
+                annotated.push_str("<table>");
+            }
+            annotated.push_str(rest);
         }
-        tagged
+        annotated
     }
-}
-
-fn is_underline(value: &str) -> bool {
-    value.eq_ignore_ascii_case("<u>") || value.eq_ignore_ascii_case("</u>")
 }
 
 fn normalized(text: &Rope, range: Range<usize>) -> String {
@@ -406,15 +483,21 @@ fn slice_parser<'a>(
     )
 }
 
-fn scan<'a>(events: impl Iterator<Item = (Event<'a>, Range<usize>)>) -> (Vec<Block>, Vec<Heading>) {
+fn scan<'a>(
+    events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
+) -> (Vec<Block>, Vec<Heading>, Vec<Range<usize>>) {
     let mut depth = 0;
     let mut in_table = false;
     let mut blocks = Vec::<Block>::new();
     let mut headings = Vec::new();
+    let mut tables = Vec::new();
     let mut heading = None::<Heading>;
     for (event, bytes) in events {
         match event {
             Event::Start(tag) => {
+                if matches!(tag, Tag::Table(_)) {
+                    tables.push(bytes.clone());
+                }
                 let kind = match tag {
                     Tag::Heading { level, .. } => {
                         heading = Some(Heading {
@@ -471,7 +554,6 @@ fn scan<'a>(events: impl Iterator<Item = (Event<'a>, Range<usize>)>) -> (Vec<Blo
             Event::SoftBreak | Event::HardBreak if heading.is_some() => {
                 heading.as_mut().unwrap().text.push(' ');
             }
-            Event::InlineHtml(value) if is_underline(&value) => {}
             Event::Html(_) | Event::InlineHtml(_) if depth > 0 && !in_table => {
                 if let Some(block) = blocks.last_mut()
                     && block.instant == InstantKind::Editable
@@ -488,7 +570,7 @@ fn scan<'a>(events: impl Iterator<Item = (Event<'a>, Range<usize>)>) -> (Vec<Blo
             _ => (),
         }
     }
-    (blocks, headings)
+    (blocks, headings, tables)
 }
 
 fn chunk_ranges(blocks: &[Block]) -> Vec<Range<usize>> {

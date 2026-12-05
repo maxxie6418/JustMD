@@ -4,13 +4,32 @@ import { Schema } from "prosemirror-model";
 import type { Node as PMNode } from "prosemirror-model";
 import { MarkdownParser, MarkdownSerializer, defaultMarkdownParser, defaultMarkdownSerializer, schema as commonmark } from "prosemirror-markdown";
 import type { InstantLayout, InstantPiece, TextEdit, TextPoint } from "../../bridge/documents";
+import { callout } from "../obsidian";
 
 export const schema = new Schema({
   nodes: commonmark.spec.nodes.update("list_item", {
     ...commonmark.nodes.list_item.spec,
     attrs: { checked: { default: null } },
-    toDOM(node) { return ["li", { "data-task-item": node.attrs.checked === null ? null : String(node.attrs.checked) }, 0]; },
+    parseDOM: [{
+      tag: "li[data-task]",
+      contentElement: ".task-item-content",
+      getAttrs: (node) => ({ checked: node.getAttribute("data-task") === "true" }),
+    }, { tag: "li" }],
+    toDOM(node) {
+      if (node.attrs.checked === null) return ["li", 0];
+      return ["li", { "data-task": String(node.attrs.checked) },
+        ["input", { type: "checkbox", checked: node.attrs.checked ? "" : null, disabled: "" }],
+        ["div", { class: "task-item-content" }, 0]];
+    },
   }).append({
+    callout_break: {
+      inline: true,
+      group: "inline",
+      selectable: false,
+      leafText: () => " ",
+      parseDOM: [{ tag: "span[data-ob-callout-break]" }],
+      toDOM: () => ["span", { "data-ob-callout-break": "", contenteditable: "false" }, " "],
+    },
     protected_block: {
       group: "block",
       atom: true,
@@ -20,7 +39,10 @@ export const schema = new Schema({
       toDOM: () => ["div", { contenteditable: "false" }],
     },
   }),
-  marks: commonmark.spec.marks.update("link", {
+  marks: commonmark.spec.marks.addToEnd("strike", {
+    parseDOM: [{ tag: "s" }, { tag: "del" }],
+    toDOM: () => ["s", 0],
+  }).update("link", {
     ...commonmark.marks.link.spec,
     parseDOM: [{ tag: "a[href]", getAttrs(node) {
       const href = safeHref(node.getAttribute("href") ?? "");
@@ -29,51 +51,25 @@ export const schema = new Schema({
     toDOM(mark) {
       return ["a", { href: safeHref(mark.attrs.href) || null, title: mark.attrs.title }, 0];
     },
-  }).append({
-    strike: { parseDOM: [{ tag: "s" }, { tag: "del" }], toDOM: () => ["s", 0] },
-    underline: { parseDOM: [{ tag: "u" }], toDOM: () => ["u", 0] },
   }),
 });
 
-const tokenizer = MarkdownIt("commonmark", { html: true }).enable(["table", "strikethrough"]);
-tokenizer.core.ruler.before("inline", "task_marker", (state) => {
-  const tokens = state.tokens;
-  for (const [i, token] of tokens.entries()) {
-    if (token.type !== "list_item_open" || tokens[i + 1]?.type !== "paragraph_open" || tokens[i + 2]?.type !== "inline") continue;
-    const inline = tokens[i + 2];
-    const marker = inline.content.match(/^\[([ xX])\][ \t]+/);
-    if (!marker) continue;
-    token.meta = { checked: marker[1] !== " " };
-    inline.content = inline.content.slice(marker[0].length);
-  }
-});
-tokenizer.core.ruler.after("inline", "safe_underline", (state) => {
-  for (const token of state.tokens) {
-    const opened = [];
-    for (const child of token.children ?? []) {
-      if (child.type !== "html_inline") continue;
-      if (/^<u>$/i.test(child.content)) opened.push(child);
-      else if (/^<\/u>$/i.test(child.content) && opened.length) {
-        const start = opened.pop()!;
-        start.type = "u_open";
-        child.type = "u_close";
-      } else child.type = "text";
-    }
-    for (const child of opened) child.type = "text";
-  }
-});
+const tokenizer = MarkdownIt("commonmark", { html: false }).enable(["table", "strikethrough"]);
+tokenizer.core.ruler.before("inline", "task_items", parseTasks);
 tokenizer.core.ruler.after("text_join", "protected_tables", protectTables);
+tokenizer.core.ruler.after("inline", "callout_line", keepCalloutLine);
 
 const parser = new MarkdownParser(schema, tokenizer, {
   ...defaultMarkdownParser.tokens,
+  list_item: { block: "list_item", getAttrs: (token) => token.meta },
   s: { mark: "strike" },
-  u: { mark: "underline" },
-  list_item: { block: "list_item", getAttrs: (token) => token.meta ?? {} },
+  callout_break: { node: "callout_break" },
   protected_table: { node: "protected_block", getAttrs: (token) => token.meta },
 });
 
 const serializer = new MarkdownSerializer({
   ...defaultMarkdownSerializer.nodes,
+  callout_break(state) { state.write("\n"); },
   list_item(state, node) {
     if (node.attrs.checked !== null) state.write(node.attrs.checked ? "[x] " : "[ ] ");
     state.renderContent(node);
@@ -84,10 +80,36 @@ const serializer = new MarkdownSerializer({
     state.text(lines.map((line) => line.startsWith(prefix) ? line.slice(prefix.length) : line).join("\n"), false);
     state.closeBlock(node);
   },
-}, { ...defaultMarkdownSerializer.marks, strike: { open: "~~", close: "~~", mixable: true }, underline: { open: "<u>", close: "</u>", mixable: true } });
+}, { ...defaultMarkdownSerializer.marks, strike: { open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true } });
+
+function keepCalloutLine(state: StateCore): void {
+  const tokens = state.tokens;
+  for (const [index, token] of tokens.entries()) {
+    if (token.type !== "blockquote_open" || tokens[index + 1]?.type !== "paragraph_open") continue;
+    const inline = tokens[index + 2];
+    if (inline?.type !== "inline" || !callout.test(inline.content)) continue;
+    const firstBreak = inline.children?.find((child) => child.type === "softbreak" || child.type === "hardbreak");
+    if (firstBreak?.type === "softbreak") firstBreak.type = "callout_break";
+  }
+}
+
+function parseTasks(state: StateCore): void {
+  const taskLines = (state.env as { taskLines?: number[] }).taskLines;
+  for (const [index, item] of state.tokens.entries()) {
+    if (item.type !== "list_item_open" || state.tokens[index + 1]?.type !== "paragraph_open") continue;
+    const inline = state.tokens[index + 2];
+    if (inline?.type !== "inline") continue;
+    const marker = /^\[([ xX])\](?:[ \t]+|(?=\n|$))/.exec(inline.content);
+    if (!marker) continue;
+    taskLines?.push(inline.map?.[0] ?? -1);
+    item.meta = { checked: marker[1] !== " " };
+    inline.content = inline.content.slice(marker[0].length);
+    if (inline.content.startsWith("\n")) inline.content = inline.content.slice(1);
+  }
+}
 
 function protectTables(state: StateCore): void {
-  if (state.env.kind === "location" || !state.tokens.some((token) => token.type === "table_open")) return;
+  if (!state.tokens.some((token) => token.type === "table_open")) return;
   const { tableHtml } = state.env as { tableHtml: readonly string[] };
   const lines = state.src.split("\n");
   let tableIndex = 0;
@@ -141,11 +163,15 @@ export function safeHref(value: string): string {
   }
 }
 
+export function isBlankParagraph(node: PMNode | null): boolean {
+  return node?.type === schema.nodes.paragraph && node.childCount === 0;
+}
+
 export class MarkdownPage {
   private records: Record[] = [];
   private tail = "";
 
-  constructor(pieces: InstantPiece[], private readonly references: References) {
+  constructor(pieces: InstantPiece[], private readonly references: References, private readonly finalPage = false) {
     let prefix = "";
     for (const piece of pieces) {
       if (piece.kind === "space") {
@@ -165,7 +191,7 @@ export class MarkdownPage {
       this.records.push({ node, raw, prefix });
       prefix = piece.raw.slice(raw.length);
     }
-    if (!this.records.some(({ node }) => node.type !== schema.nodes.protected_block)) {
+    if (!this.finalPage && !this.records.some(({ node }) => node.type !== schema.nodes.protected_block)) {
       this.records.push({ node: schema.nodes.paragraph.create(), raw: "", prefix });
       prefix = "";
     }
@@ -173,7 +199,9 @@ export class MarkdownPage {
   }
 
   get doc(): PMNode {
-    return schema.topNodeType.create(null, this.records.map(({ node }) => node));
+    const nodes = this.records.map(({ node }) => node);
+    if (this.finalPage) nodes.push(schema.nodes.paragraph.create());
+    return schema.topNodeType.create(null, nodes);
   }
 
   lineAt(nodeIndex: number, firstLine: number): number {
@@ -186,24 +214,21 @@ export class MarkdownPage {
     return line;
   }
 
-  tableLine(node: PMNode, marker: number, firstLine: number): number {
-    const index = this.records.findIndex((record) => record.node === node || protectedTables(record.node).includes(node));
-    if (index < 0) return marker;
-    const record = this.records[index];
-    const line = this.lineAt(index, firstLine);
-    if (record.node === node) {
-      if (node.attrs.hidden || !node.attrs.html) return line;
-      const markers = [...String(node.attrs.html).matchAll(/data-table-line="(\d+)"/g)].map((match) => Number(match[1]));
-      return line + (marker - markers[0]);
+  previewUpdate(doc: PMNode, firstLine: number): TextEdit | null | undefined {
+    const records = this.records;
+    const tail = this.tail;
+    try {
+      return this.update(doc, firstLine);
+    } finally {
+      this.records = records;
+      this.tail = tail;
     }
-    const relative = protectedTables(record.node).indexOf(node);
-    const tokens = tokenizer.parse(record.raw, { kind: "location" }).filter((token) => token.type === "table_open");
-    return line + (tokens[relative]?.map?.[0] ?? 0);
   }
 
   update(doc: PMNode, firstLine: number): TextEdit | null | undefined {
     const nodes: PMNode[] = [];
     doc.forEach((node) => nodes.push(node));
+    if (this.finalPage && isBlankParagraph(doc.lastChild)) nodes.pop();
     const old = this.records;
     let start = 0;
     while (start < old.length && start < nodes.length && old[start].node.eq(nodes[start])) start++;
@@ -295,13 +320,13 @@ function serializeChange(record: Record | undefined, node: PMNode, refs: Referen
   if (!record || record.node.type !== node.type) return fallback;
   const matches = (raw: string) => {
     const parsed = parse(raw, refs, tables);
-    return parsed.childCount === 1 && parsed.firstChild?.eq(node);
+    return parsed.childCount === 1 && parsed.firstChild?.eq(node) === true;
   };
   const previous = serialize(record.node);
   if (previous === record.raw) return !protect || matches(next) ? next : undefined;
   const change = difference(previous, next);
   const alignment = diffChars(record.raw, previous, { maxEditLength: 128 });
-  if (!alignment) return fallback;
+  if (!alignment) return preserveTaskMarkers(record, node, refs, matches) ?? fallback;
   let rawAt = 0;
   let canonicalAt = 0;
   for (const part of alignment) {
@@ -315,7 +340,36 @@ function serializeChange(record: Record | undefined, node: PMNode, refs: Referen
     if (!part.added) rawAt += size;
     if (!part.removed) canonicalAt += size;
   }
-  return fallback;
+  return preserveTaskMarkers(record, node, refs, matches) ?? fallback;
+}
+
+function taskChecks(node: PMNode): boolean[] {
+  const checks: boolean[] = [];
+  node.descendants((child) => {
+    if (child.type === schema.nodes.list_item && child.attrs.checked !== null) checks.push(child.attrs.checked);
+  });
+  return checks;
+}
+
+function preserveTaskMarkers(
+  record: Record, node: PMNode, refs: References, matches: (raw: string) => boolean,
+): string | undefined {
+  const before = taskChecks(record.node);
+  const after = taskChecks(node);
+  if (before.length !== after.length || !before.some((checked, index) => checked !== after[index])) return;
+  const taskLines: number[] = [];
+  tokenizer.parse(record.raw, { references: Object.assign(Object.create(null), refs), tableHtml: [], taskLines });
+  if (taskLines.length !== before.length) return;
+  const lines = record.raw.split("\n");
+  for (const [index, checked] of after.entries()) {
+    if (checked === before[index]) continue;
+    const line = taskLines[index];
+    const offset = lines[line]?.search(before[index] ? /\[[xX]\]/ : /\[ \]/) ?? -1;
+    if (offset < 0) return;
+    lines[line] = lines[line].slice(0, offset + 1) + (checked ? "x" : " ") + lines[line].slice(offset + 2);
+  }
+  const candidate = lines.join("\n");
+  return matches(candidate) ? candidate : undefined;
 }
 
 function pointAt(text: string, offset: number, firstLine: number): TextPoint {

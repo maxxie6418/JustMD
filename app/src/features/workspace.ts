@@ -32,11 +32,12 @@ export class WorkspaceTree {
   private readonly list = document.querySelector<HTMLElement>("#file-tree")!;
   private readonly filter = document.querySelector<HTMLInputElement>("#tree-filter")!;
 
-  constructor(private readonly open: (generation: number, index: number) => void) {
+  constructor(private readonly open: (generation: number, index: number) => void, private readonly choose: () => void) {
     this.filter.addEventListener("input", () => this.rebuild(true));
     this.list.addEventListener("scroll", () => this.scheduleRender(), { passive: true });
     this.list.addEventListener("keydown", (event) => this.keydown(event));
     new ResizeObserver(() => this.scheduleRender()).observe(this.list);
+    this.render();
   }
 
   load(listing: WorkspaceListing): void {
@@ -59,7 +60,9 @@ export class WorkspaceTree {
     const title = document.querySelector<HTMLElement>("#workspace-name")!;
     title.textContent = listing.name;
     title.title = listing.path;
-    document.querySelector<HTMLElement>("#workspace-count")!.textContent = listing.files.length + (listing.files.every((path) => /\.m(?:d|arkdown)$/i.test(path.at(-1)!)) ? " md" : " 项");
+    const count = document.querySelector<HTMLElement>("#workspace-count")!;
+    count.textContent = listing.files.length + " md";
+    count.hidden = this.filter.hidden = !listing.files.length;
     this.rebuild(true);
   }
 
@@ -114,7 +117,18 @@ export class WorkspaceTree {
     if (!this.rows.length) {
       const empty = document.createElement("p");
       empty.className = "tree-empty";
-      empty.textContent = this.listing?.files.length ? "没有匹配的文件" : "此文件夹没有 Markdown 文件";
+      if (this.listing) {
+        empty.textContent = this.listing.files.length ? "没有匹配的文件" : "此文件夹没有 Markdown 文件";
+      } else {
+        empty.classList.add("tree-empty-unopened");
+        const message = document.createElement("span");
+        message.textContent = "尚未打开文件夹";
+        const open = document.createElement("button");
+        open.type = "button";
+        open.textContent = "打开文件夹";
+        open.addEventListener("click", this.choose);
+        empty.append(message, open);
+      }
       this.list.replaceChildren(empty);
       this.list.removeAttribute("aria-activedescendant");
       return;
@@ -134,8 +148,7 @@ export class WorkspaceTree {
       button.toggleAttribute("data-keyboard-current", index === this.focusedRow);
       button.setAttribute("role", "treeitem");
       button.setAttribute("aria-level", String(row.depth + 1));
-      button.dataset.kind = "folder" in row ? "folder" : "file";
-      button.style.paddingInlineStart = ("folder" in row ? 8 : 20) + Math.min(row.depth, 10) * 12 + "px";
+      button.style.paddingInlineStart = 6 + Math.min(row.depth, 10) * 14 + "px";
       const icon = document.createElement("span");
       icon.className = "tree-icon";
       icon.setAttribute("aria-hidden", "true");
@@ -143,16 +156,15 @@ export class WorkspaceTree {
       if ("folder" in row) {
         const expanded = Boolean(this.filter.value.trim()) || row.folder.expanded;
         button.setAttribute("aria-expanded", String(expanded));
-        icon.classList.add("tree-chevron");
-        icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
+        icon.textContent = expanded ? "▾" : "▸";
         const folderIcon = document.createElement("span");
         folderIcon.className = "tree-icon";
         folderIcon.setAttribute("aria-hidden", "true");
-        folderIcon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+        folderIcon.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M2 4h5l1.5 1.5H14v7H2z"/></svg>';
         button.append(icon, folderIcon);
         label.textContent = row.folder.name;
       } else {
-        icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6"/></svg>';
+        icon.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M4 2.5h5l3 3v8H4z M9 2.5V6h3 M6 8h4 M6 10.5h4"/></svg>';
         label.textContent = row.file.name;
         if (row.file.index === this.activeIndex) button.setAttribute("aria-current", "page");
       }

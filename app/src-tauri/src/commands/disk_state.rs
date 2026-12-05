@@ -5,7 +5,7 @@ use std::{
 
 use justmd_core::disk::{DiskSnapshot, DiskStamp};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use tauri::{AppHandle, Emitter};
+use tauri::{Emitter, Window};
 
 pub struct ExternalVersion {
     pub token: u64,
@@ -83,7 +83,7 @@ impl ActiveWatch {
         }
     }
 
-    pub fn bind(&self, app: AppHandle, path: &Path) -> Result<(), String> {
+    pub fn bind(&self, window: Window, path: &Path) -> Result<(), String> {
         let parent = path.parent().ok_or("无法定位监听目录。")?;
         let mut slot = self.0.lock().map_err(|_| "源文件监听不可用。")?;
         if slot.as_ref().is_some_and(|(active, _)| active == path) {
@@ -103,7 +103,7 @@ impl ActiveWatch {
                 Err(_) => true,
             };
             if changed {
-                let _ = app.emit("document-disk-changed", ());
+                let _ = window.emit_to(window.label(), "document-disk-changed", ());
             }
         })
         .map_err(|error| format!("无法启动源文件监听（{error}）。"))?;

@@ -1,0 +1,195 @@
+:is(#app, .theme-preview-card)[data-theme="quiet"][data-color-mode="light"],
+#app[data-theme="quiet"][data-color-mode="light"] ~ #proto-console {
+  color-scheme: light;
+  --background: #fafbfd;
+  --sidebar: #f1f4f8;
+  --card: #ffffff;
+  --paper-desk: #edf1f7;
+  --paper-sheet: #fdfdff;
+  --border: #dce4ef;
+  --subtle-rule: #e7edf5;
+  --foreground: #252d38;
+  --muted-foreground: #526175;
+  --placeholder: #647288;
+  --code-foreground: #3c4c65;
+  --primary: #3b5f89;
+  --primary-foreground: #ffffff;
+  --secondary: #eef2f8;
+  --accent: #e5edf7;
+  --tag-0-bg: #e2edfa;
+  --tag-0-fg: #345879;
+  --tag-1-bg: #e8eff5;
+  --tag-1-fg: #466179;
+  --tag-2-bg: #dce8f7;
+  --tag-2-fg: #3e5981;
+  --tag-3-bg: #e7ecf7;
+  --tag-3-fg: #4b5e82;
+  --tag-4-bg: #edf1f6;
+  --tag-4-fg: #506178;
+  --floating-shadow: 0 2px 10px rgb(28 41 60 / .08);
+  --panel-shadow: 0 8px 30px rgb(28 41 60 / .12);
+}
+
+:is(#app, .theme-preview-card)[data-theme="quiet"][data-color-mode="dark"],
+#app[data-theme="quiet"][data-color-mode="dark"] ~ #proto-console {
+  color-scheme: dark;
+  --background: #222731;
+  --sidebar: #282f3b;
+  --card: #2d3543;
+  --paper-desk: #1b2028;
+  --paper-sheet: #252c37;
+  --border: #3b475a;
+  --subtle-rule: #313b4b;
+  --foreground: #e3eaf3;
+  --muted-foreground: #acb8cb;
+  --placeholder: #9ca9bf;
+  --code-foreground: #c5d2e5;
+  --primary: #a8c3e9;
+  --primary-foreground: #20324a;
+  --secondary: #2c3544;
+  --accent: #354255;
+  --tag-0-bg: #2c4057;
+  --tag-0-fg: #bad4f0;
+  --tag-1-bg: #303f4e;
+  --tag-1-fg: #bacfe4;
+  --tag-2-bg: #31415c;
+  --tag-2-fg: #bfcee9;
+  --tag-3-bg: #353f56;
+  --tag-3-fg: #c7d1e9;
+  --tag-4-bg: #343f4d;
+  --tag-4-fg: #c3cfde;
+  --floating-shadow: 0 2px 10px rgb(0 0 0 / .22);
+  --panel-shadow: 0 8px 30px rgb(0 0 0 / .29);
+}
+
+/* Theme personality tokens (radius, hairline strategy, thumbnail preview cues) */
+:is(#app, .theme-preview-card)[data-theme="quiet"],
+#app[data-theme="quiet"] ~ #proto-console {
+  --content: var(--background);
+  --quiet-current: color-mix(in srgb, var(--primary) 14%, var(--background));
+  --current-surface: var(--quiet-current);
+  --theme-radius-sm: 7px;
+  --theme-radius-md: 12px;
+  --theme-radius-lg: 14px;
+  --theme-topbar-bg: var(--content);
+  --theme-topbar-border: transparent;
+  --theme-sidebar-border: transparent;
+  --theme-block-border: transparent;
+  --theme-h1-rule: transparent;
+}
+
+/* Share the layout and surfaces across both colors of the theme. */
+#app[data-theme="quiet"],
+#app[data-theme="quiet"] ~ #proto-console {
+  & ::selection { color: var(--primary-foreground); background: var(--primary); }
+  & :is(button, a, select, input, [tabindex="0"]):focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+  }
+
+  & #topbar { background: var(--content); border-bottom-color: transparent; }
+  & #top-edit-toolbar {
+    background: var(--content);
+    border-bottom-color: transparent;
+  }
+  &.glass-enabled #top-edit-toolbar {
+    background: color-mix(in srgb, var(--content) 92%, transparent);
+  }
+  & :is(.wide-topbar-divider, #window-controls-divider, .toolbar-divider),
+  & #document-tabs::before { background: transparent; }
+  & .toolbar-appearance { border-inline-start: 0; }
+  & #app-mode-switch { background: transparent; gap: 2px; }
+  & #app-mode-switch button { border-radius: 6px; }
+  & #app-mode-switch button:hover { background: var(--accent); }
+  & #app-mode-switch button[aria-pressed="true"] {
+    color: var(--primary);
+    background: var(--quiet-current);
+    box-shadow: none;
+  }
+  & .document-tab {
+    background: transparent;
+    border-color: transparent;
+    border-radius: 7px;
+  }
+  & .document-tab:hover { background: var(--accent); }
+  & .document-tab.is-current {
+    background: var(--quiet-current);
+    border-color: transparent;
+    font-weight: 600;
+  }
+  & :is(.appearance-select, .toolbar-body-size, .toolbar-theme-btn, .toolbar-mode-toggle, #file-filter) {
+    background: var(--secondary);
+    border-color: transparent;
+    border-radius: 7px;
+  }
+  & :is(.appearance-select, .toolbar-body-size, .toolbar-theme-btn, .toolbar-mode-toggle):hover,
+  & :is(.toolbar-body-size, .toolbar-theme-btn)[aria-expanded="true"] { background: var(--accent); }
+
+  & #left-sidebar {
+    background: var(--sidebar);
+    border-right-color: transparent;
+    border-radius: 0 12px 12px 0;
+    box-shadow: var(--panel-shadow);
+  }
+  & #sidebar-controls { border-bottom-color: transparent; padding: 14px 14px 5px; }
+  & #file-tree { padding-inline: 10px 14px; }
+  & #file-tree button { min-height: 28px; border-radius: 7px; }
+  @container workbench (min-width: 768px) {
+    & #left-sidebar {
+      border-radius: 0;
+      box-shadow: none;
+    }
+    & #doc-container { padding-block-start: 2.75rem; }
+  }
+
+  & :is(#floating-edit-toolbar, #focus-exit-wrap > div:first-child, .dock-capsule) {
+    border-color: transparent;
+    box-shadow: var(--floating-shadow);
+  }
+  & .notice-actions { border-left-color: transparent; }
+  & #floating-outline-wrap.is-expanded { box-shadow: var(--floating-shadow); }
+  & :is(.menu-dropdown, #cell-tag-popover, #cell-date-popover, #col-schema-popover, #theme-picker-menu, #body-layout-menu) {
+    border-color: transparent;
+    border-radius: 12px;
+    box-shadow: var(--panel-shadow);
+  }
+  & :is(#file-document-divider, .view-section + .view-section, .preference-group + .preference-group,
+       #style-editor-elements, #style-editor-body) { border-color: transparent; }
+  & .view-section + .view-section { padding-block-start: 8px; }
+
+  & .welcome-actions button {
+    border-color: transparent;
+    border-radius: 10px;
+    background: var(--secondary);
+  }
+  & .welcome-actions #welcome-open {
+    border-color: transparent;
+    background: var(--quiet-current);
+  }
+  & .welcome-actions button:hover, & .welcome-actions #welcome-open:hover { background: var(--accent); }
+  & #welcome-recents { margin-block-start: 32px; }
+  & :is(.welcome-recent-list, .welcome-recent-list li) { border: 0; }
+  & .welcome-recent-list li + li { margin-block-start: 2px; }
+  & .welcome-recent-list button { padding-inline: 10px; border-radius: 7px; }
+  @container workbench (max-height: 430px) {
+    & #welcome-recents { margin-block-start: 16px; }
+  }
+
+  & .doc-styled h1 { text-wrap: balance; }
+  & .doc-styled h2 { padding-block-start: 1rem; }
+  & .doc-styled blockquote { padding-block: .25rem; }
+  & :is(.doc-figure, .doc-code-sample) {
+    border-color: transparent;
+    border-radius: 9px;
+    background: var(--secondary);
+  }
+  & .doc-figure > :first-child { background: transparent; border-bottom-color: transparent; }
+  & .doc-table-frame {
+    border-color: transparent;
+    border-radius: 9px;
+    background: transparent;
+  }
+  & #doc-active-table :is(th, td) { border-inline-width: 0; }
+  & #doc-active-table thead { background: var(--secondary); }
+  & #doc-active-table :is(th, td) { padding-block: 8px; }
+}

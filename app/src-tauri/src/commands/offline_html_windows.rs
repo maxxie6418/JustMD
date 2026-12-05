@@ -33,8 +33,8 @@ use windows::{
 
 use super::ReaderBounds;
 use crate::commands::documents::active_html_file;
+use crate::commands::window_sessions::{WindowSession, window_session};
 
-const LABEL: &str = "offline-html";
 const HOST: &str = "justmd-reader.invalid";
 const ORIGIN: &str = "https://justmd-reader.invalid";
 const OFFLINE_ARGS: &str = concat!(
@@ -74,6 +74,10 @@ pub struct OfflineHtmlState {
     operation: Mutex<()>,
     configured: AtomicBool,
     reading: Mutex<Option<Reading>>,
+}
+
+fn reader_label(window: &Window) -> String {
+    format!("offline-html-{}", window.label())
 }
 
 #[derive(Clone)]
@@ -251,7 +255,8 @@ fn rect(bounds: ReaderBounds) -> Rect {
 }
 
 pub(super) fn show(window: Window, id: u64, bounds: ReaderBounds) -> Result<(), String> {
-    let state = window.state::<OfflineHtmlState>();
+    let session = window_session(&window)?;
+    let state = &session.offline_html;
     let _operation = state
         .operation
         .lock()
@@ -279,7 +284,8 @@ pub(super) fn position(
     id: u64,
     bounds: Option<ReaderBounds>,
 ) -> Result<(), String> {
-    let state = window.state::<OfflineHtmlState>();
+    let session = window_session(window)?;
+    let state = &session.offline_html;
     if !state
         .reading
         .lock()
@@ -289,7 +295,7 @@ pub(super) fn position(
     {
         return Ok(());
     }
-    if let Some(reader) = window.get_webview(LABEL) {
+    if let Some(reader) = window.get_webview(&reader_label(window)) {
         if let Some(bounds) = bounds {
             reader
                 .set_bounds(rect(bounds))
@@ -307,12 +313,13 @@ pub(super) fn hide(window: &Window) -> Result<(), String> {
 }
 
 fn clear(window: &Window) -> Result<(), String> {
-    let state = window.state::<OfflineHtmlState>();
+    let session = window_session(window)?;
+    let state = &session.offline_html;
     *state
         .reading
         .lock()
         .map_err(|_| "离线 HTML 阅读器不可用。")? = None;
-    if let Some(reader) = window.get_webview(LABEL) {
+    if let Some(reader) = window.get_webview(&reader_label(window)) {
         reader.hide().map_err(web_error)?;
         reader
             .navigate(Url::parse("about:blank").unwrap())
@@ -322,8 +329,10 @@ fn clear(window: &Window) -> Result<(), String> {
 }
 
 fn ensure(window: &Window) -> Result<Webview, String> {
-    let state = window.state::<OfflineHtmlState>();
-    if let Some(reader) = window.get_webview(LABEL) {
+    let session = window_session(window)?;
+    let state = &session.offline_html;
+    let label = reader_label(window);
+    if let Some(reader) = window.get_webview(&label) {
         if state.configured.load(Ordering::Relaxed) {
             return Ok(reader);
         }
@@ -337,9 +346,9 @@ fn ensure(window: &Window) -> Result<Webview, String> {
         .app_local_data_dir()
         .map_err(web_error)?
         .join("offline-html");
-    let nav_app = app.clone();
+    let nav_session = session.clone();
     let builder = WebviewBuilder::new(
-        LABEL,
+        label,
         WebviewUrl::External(Url::parse("about:blank").unwrap()),
     )
     .data_directory(profile.clone())
@@ -351,8 +360,8 @@ fn ensure(window: &Window) -> Result<Webview, String> {
     .on_permission_request(|_, _| PermissionResponse::Deny)
     .on_navigation(move |url| {
         url.as_str() == "about:blank"
-            || nav_app
-                .state::<OfflineHtmlState>()
+            || nav_session
+                .offline_html
                 .reading
                 .lock()
                 .is_ok_and(|reading| reading.as_ref().is_some_and(|reading| reading.entry(url)))
@@ -361,9 +370,11 @@ fn ensure(window: &Window) -> Result<Webview, String> {
         .add_child(builder, LogicalPosition::new(0, 0), LogicalSize::new(1, 1))
         .map_err(web_error)?;
     let (sender, receiver) = mpsc::sync_channel(1);
+    let request_session = session.clone();
     let configured = reader
         .with_webview(move |webview| {
-            let result = install(webview, app, &profile).map_err(|error| error.to_string());
+            let result =
+                install(webview, request_session, &profile).map_err(|error| error.to_string());
             let _ = sender.send(result);
         })
         .map_err(web_error)
@@ -383,7 +394,7 @@ fn ensure(window: &Window) -> Result<Webview, String> {
 
 fn install(
     webview: PlatformWebview,
-    app: tauri::AppHandle,
+    session: std::sync::Arc<WindowSession>,
     profile: &Path,
 ) -> windows::core::Result<()> {
     let environment = webview.environment();
@@ -420,7 +431,7 @@ fn install(
         core.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, event| {
                 if let Some(event) = event {
-                    respond(&event, &environment, &app)?;
+                    respond(&event, &environment, &session.offline_html)?;
                 }
                 Ok(())
             })),
@@ -462,7 +473,7 @@ fn install(
 fn respond(
     event: &ICoreWebView2WebResourceRequestedEventArgs,
     environment: &ICoreWebView2Environment,
-    app: &tauri::AppHandle,
+    state: &OfflineHtmlState,
 ) -> windows::core::Result<()> {
     unsafe {
         let request = event.Request()?;
@@ -472,7 +483,6 @@ fn respond(
         let url = Url::parse(&take_pwstr(raw_url)).ok();
         request.Method(&mut method)?;
         let method = take_pwstr(method);
-        let state = app.state::<OfflineHtmlState>();
         let reading = state
             .reading
             .lock()

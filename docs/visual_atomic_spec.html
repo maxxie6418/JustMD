@@ -4,7 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>JustMD — 视觉原子规范清单（Design Tokens & Atomic Specs）</title>
-  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -32,6 +31,7 @@
         0 2px 0 0 color-mix(in srgb, var(--border, #e4e4e7) 85%, transparent);
     }
   </style>
+  <link rel="stylesheet" href="./prototype-utilities.css" />
 </head>
 <body class="bg-[var(--background,#ffffff)] text-[var(--foreground,#18181b)] antialiased">
   <div id="spec-root" class="min-h-screen bg-[var(--background,#f8fafc)] text-[var(--foreground,#18181b)] transition-colors duration-150">
@@ -144,7 +144,7 @@
             <div class="grid grid-cols-2 gap-3">
               <div class="rounded-lg border border-[var(--border,#e4e4e7)] p-3 bg-[var(--background,#ffffff)] space-y-1">
                 <div class="font-medium">顶部标题栏 & 侧栏</div>
-                <div class="font-mono text-[var(--muted-foreground,#71717a)]">高 40px · 侧栏 180–460px 可拖拽</div>
+                <div class="font-mono text-[var(--muted-foreground,#71717a)]">高 34px · 侧栏 180–460px 可拖拽</div>
                 <div class="text-[var(--muted-foreground,#71717a)]">侧栏开关推送顶栏、底胶囊与画布安全区</div>
               </div>
               <div class="rounded-lg border border-[var(--border,#e4e4e7)] p-3 bg-[var(--background,#ffffff)] space-y-1">
@@ -225,15 +225,15 @@
             </thead>
             <tbody class="divide-y divide-[var(--border,#eceef1)]">
               <tr>
-                <td class="px-4 py-2.5 font-medium">顶部标题栏 (`40px`)</td>
-                <td class="px-4 py-2.5 text-[var(--muted-foreground,#71717a)]">左轻菜单 + 右「保存态｜预览编辑｜专注｜窗控」</td>
+                <td class="px-4 py-2.5 font-medium">顶部标题栏 (`34px`)</td>
+                <td class="px-4 py-2.5 text-[var(--muted-foreground,#71717a)]">左轻菜单 + 右「保存态｜专注｜预览编辑｜窗控」</td>
                 <td class="px-4 py-2.5">「设置」以左上方正下方浮层弹出（非居中遮罩）</td>
                 <td class="px-4 py-2.5">隐藏，鼠标贴顶悬停时以 `position: absolute` 滑下，不推挤正文</td>
               </tr>
               <tr>
                 <td class="px-4 py-2.5 font-medium">编辑工具栏 Dock</td>
                 <td class="px-4 py-2.5 text-[var(--muted-foreground,#71717a)]">预览态自动隐藏</td>
-                <td class="px-4 py-2.5">可切换「顶部吸顶（被文档树右推）」或「底部浮动胶囊」</td>
+                <td class="px-4 py-2.5">顶部工具栏避让文档树。外观区的字号按钮打开正文排版下拉面板，字号、行高、段距和文字透明度在当前页面即时生效。底部浮动胶囊保留编辑图标。</td>
                 <td class="px-4 py-2.5">专注胶囊中开启后仅允许固定在底部，隐藏切换顶部按钮</td>
               </tr>
               <tr>
@@ -250,8 +250,8 @@
               </tr>
               <tr id="default-modal-size" class="scroll-mt-20">
                 <td class="px-4 py-2.5 font-medium">主题样式编辑器</td>
-                <td class="px-4 py-2.5 text-[var(--muted-foreground,#71717a)]">通过「设置 → 自定义样式」呼出</td>
-                <td class="px-4 py-2.5">居中三栏布局。此窗口定义默认弹窗尺寸：宽 94vw、高 84vh，上限 72rem × 780px，窄屏保留两侧边距。</td>
+                <td class="px-4 py-2.5 text-[var(--muted-foreground,#71717a)]">通过「设置 → 自定义文档样式」或顶部工具栏打开。</td>
+                <td class="px-4 py-2.5">宽窗采用三栏布局，矮窄窗可切换参数与预览。标题底线与圆头竖线可调长度、粗细与颜色。默认弹窗宽 94vw、高 84vh，上限 72rem × 780px。</td>
                 <td class="px-4 py-2.5">采用草稿隔离机制：点击「保存并应用」后才同步主文档</td>
               </tr>
               <tr>
@@ -314,22 +314,22 @@
         '--tag-4-bg': '#ffe4e6', '--tag-4-fg': '#9f1239'
       },
       paper: {
-        '--background': '#f5f0e6',
-        '--content': '#faf7f0',
-        '--paper-desk': '#efe8d7',
-        '--paper-sheet': '#faf7f0',
-        '--card': '#faf7f0',
-        '--sidebar': '#f3ede1',
-        '--border': '#e5dec9',
-        '--foreground': '#2c2720',
-        '--muted-foreground': '#7a7062',
-        '--primary': '#b45309',
-        '--secondary': '#efe8d8',
-        '--tag-0-bg': '#e8f0fe', '--tag-0-fg': '#1e40af',
-        '--tag-1-bg': '#e6f4ea', '--tag-1-fg': '#166534',
-        '--tag-2-bg': '#fef3c7', '--tag-2-fg': '#92400e',
-        '--tag-3-bg': '#f3e8ff', '--tag-3-fg': '#6b21a8',
-        '--tag-4-bg': '#ffe4e6', '--tag-4-fg': '#9f1239'
+        '--background': '#faf9f5',
+        '--content': '#faf9f5',
+        '--paper-desk': '#efece3',
+        '--paper-sheet': '#fdfbf7',
+        '--card': '#fdfbf6',
+        '--sidebar': '#f1efe7',
+        '--border': '#e2ded3',
+        '--foreground': '#28251f',
+        '--muted-foreground': '#665f54',
+        '--primary': '#a64c36',
+        '--secondary': '#eeeae0',
+        '--tag-0-bg': '#e6edf0', '--tag-0-fg': '#35566a',
+        '--tag-1-bg': '#e8eadf', '--tag-1-fg': '#465a35',
+        '--tag-2-bg': '#f2e8d5', '--tag-2-fg': '#754b23',
+        '--tag-3-bg': '#eee8ef', '--tag-3-fg': '#624c69',
+        '--tag-4-bg': '#f5e5dd', '--tag-4-fg': '#803f32'
       },
       dark: {
         '--background': '#111215',

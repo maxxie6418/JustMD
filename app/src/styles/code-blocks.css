@@ -1,0 +1,45 @@
+.code-block { min-width: 0; margin: 0 0 20px; border: 1px solid var(--border); border-radius: 8px; background: var(--accent); overflow: clip; }
+.code-block-bar { display: flex; align-items: center; gap: 5px; padding: 3px 7px 3px 12px; color: var(--muted-foreground); font: 11px var(--mono-font); border-bottom: 1px solid var(--border); }
+.code-block-bar span { margin-inline-end: auto; }
+.code-block-bar button { padding: 2px 5px; color: var(--muted-foreground); }
+.code-block-bar button:is(:hover, :focus-visible) { color: var(--primary); background: var(--card); }
+.markdown-preview .code-block pre { margin: 0; border: 0; border-radius: 0; }
+.code-block[data-mermaid] {
+  border-color: color-mix(in srgb, var(--foreground) 5%, transparent);
+  background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
+}
+.code-block[data-mermaid] .code-block-bar {
+  position: relative;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-bottom-color: transparent;
+  font: 12px/16px var(--mono-font);
+}
+.code-block[data-mermaid] .code-block-bar .mermaid-caption { margin-inline-end: 0; font-family: var(--app-font, system-ui); }
+.mermaid-actions { display: flex; flex-wrap: wrap; gap: 5px; max-width: 100%; }
+.mermaid-actions button { border: 0; background: color-mix(in srgb, var(--foreground) 6%, transparent); }
+.mermaid-actions .mermaid-copy { min-height: 23px; padding: 1px 6px; background: transparent; font-size: 11px; }
+.mermaid-actions .mermaid-copy:is(:hover,:focus-visible) { color: var(--foreground); background: var(--accent); }
+.code-block[data-mermaid-rendered] .mermaid-caption { margin-inline-end: auto; }
+.mermaid-caption[aria-hidden="true"] { visibility: hidden; }
+.mermaid-diagram {
+  display: grid;
+  place-items: center;
+  min-height: 55px;
+  padding: 16px;
+  background: transparent;
+}
+.mermaid-diagram svg { display: block; width: auto; height: auto; max-width: 100%; max-inline-size: min(100%, 660px); }
+.mermaid-diagram svg[aria-roledescription="flowchart-v2"] .node > rect.basic.label-container { rx: 8px; ry: 8px; }
+
+#document-sheet {
+  --syntax-keyword: color-mix(in srgb, var(--primary) 12%, light-dark(#773d9a, #d8adf3));
+  --syntax-string: color-mix(in srgb, var(--primary) 12%, light-dark(#365e27, #a6d0a4));
+  --syntax-number: color-mix(in srgb, var(--primary) 12%, light-dark(#804117, #edb68c));
+  --syntax-comment: var(--muted-foreground);
+}
+.syntax-keyword { color: var(--syntax-keyword); }
+.syntax-string { color: var(--syntax-string); }
+.syntax-number { color: var(--syntax-number); }
+.syntax-comment { color: var(--syntax-comment); }

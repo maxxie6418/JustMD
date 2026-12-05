@@ -29,6 +29,22 @@ pub struct PreviewLayout {
     pub chunks: Vec<PreviewChunk>,
     pub anchors: Vec<PreviewAnchor>,
     pub first_html: String,
+    pub table_frontmatter: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct TableInsertion {
+    index: usize,
+    frontmatter: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableSource {
+    pub first_line: usize,
+    pub last_line: usize,
+    pub source: String,
+    pub frontmatter: String,
 }
 
 pub struct DocumentSession {
@@ -90,12 +106,88 @@ impl DocumentSession {
         &self.markdown.headings
     }
 
+    pub fn outline(&self) -> Vec<PreviewAnchor> {
+        self.markdown.anchors(&self.text)
+    }
+
     pub fn preview_layout(&self) -> PreviewLayout {
         PreviewLayout {
             chunks: self.markdown.preview_chunks(&self.text),
-            anchors: self.markdown.anchors(&self.text),
+            anchors: self.outline(),
             first_html: self.render_chunk(0).unwrap_or_default(),
+            table_frontmatter: if self.markdown.tables.is_empty() {
+                String::new()
+            } else {
+                self.frontmatter()
+            },
         }
+    }
+
+    fn frontmatter(&self) -> String {
+        self.markdown
+            .blocks
+            .first()
+            .filter(|block| block.instant == crate::markdown::InstantKind::Hidden)
+            .map(|block| self.text.byte_slice(block.bytes.clone()).to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn table_insertion(&self, edit: &TextEdit, line: usize) -> Result<TableInsertion, String> {
+        let start = self.point_to_char(edit.from).ok_or("表格插入起点无效。")?;
+        let end = self.point_to_char(edit.to).ok_or("表格插入终点无效。")?;
+        if start > end || edit.insert.contains('\r') {
+            return Err("表格插入范围无效。".into());
+        }
+        let mut text = self.text.clone();
+        text.remove(start..end);
+        text.insert(
+            start,
+            &edit
+                .insert
+                .replace('\n', self.format.inserted_line_ending()),
+        );
+        let parsed = MarkdownIndex::parse(&text.to_string());
+        let index = parsed
+            .tables
+            .iter()
+            .position(|table| text.byte_to_line(table.start) + 1 == line)
+            .filter(|_| parsed.tables.len() == self.markdown.tables.len() + 1)
+            .ok_or("无法在这里插入独立表格，请在正文或空行中重试。")?;
+        for (old, new) in self.markdown.tables.iter().zip(
+            parsed
+                .tables
+                .iter()
+                .enumerate()
+                .filter_map(|(position, table)| (position != index).then_some(table)),
+        ) {
+            if self.text.byte_slice(old.clone()).to_string().trim_end()
+                != text.byte_slice(new.clone()).to_string().trim_end()
+            {
+                return Err("插入表格会改变现有表格，请在正文或空行中重试。".into());
+            }
+        }
+        Ok(TableInsertion {
+            index,
+            frontmatter: self.frontmatter(),
+        })
+    }
+
+    pub fn table_source(&self, index: usize) -> Option<TableSource> {
+        let bytes = self.markdown.tables.get(index)?;
+        let first = self.text.byte_to_line(bytes.start);
+        let last = self.text.byte_to_line(bytes.end.saturating_sub(1));
+        let start = self.text.line_to_byte(first);
+        let end = self.text.line_to_byte(last + 1);
+        Some(TableSource {
+            first_line: first + 1,
+            last_line: last + 1,
+            source: self.text.byte_slice(start..end).to_string(),
+            frontmatter: self.frontmatter(),
+        })
+    }
+
+    pub fn render_search_html(&self) -> String {
+        self.markdown.render_entire(&self.text, true, &mut |_| None)
     }
 
     pub fn render_chunk(&self, chunk: usize) -> Option<String> {
@@ -336,8 +428,94 @@ mod tests {
         assert_eq!(pieces[0].nested_tables, 1);
         assert_eq!(pieces[0].raw, source);
         let html = pieces[0].html.as_deref().unwrap();
-        assert!(html.contains("<table data-table-line=\"5\">"));
+        assert!(html.contains("<table data-md-table=\"0\">"));
         assert!(html.contains("<p>表后说明</p>"));
+    }
+
+    #[test]
+    fn table_insertion_finds_the_new_ordinal_and_rejects_replacing_an_old_table() {
+        let document =
+            open("---\r\ntitle: Keep\r\n---\r\n\r\nIntro\r\n\r\n| A |\r\n| --- |\r\n| kept |\r\n");
+        let patch = edit(6, 0, 0, "| A |\n| --- |\n| new |\n\n");
+        let planned = document.table_insertion(&patch, 6).unwrap();
+        assert_eq!(planned.index, 0);
+        assert_eq!(planned.frontmatter, "---\r\ntitle: Keep\r\n---");
+        assert_eq!(document.version(), 0);
+        assert!(document.table_source(0).unwrap().source.contains("kept"));
+        assert!(
+            document
+                .table_insertion(&edit(7, 0, 5, "| B |"), 7)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn table_ordinals_survive_local_edits_and_joint_schema_patches() {
+        let mut document = open(
+            "\u{feff}---\r\ntitle: 保留\r\n---\r\n\r\n# 标题\r\n\r\n| 状态 |\r\n| --- |\r\n| 待办 |\r\n\r\n> | B |\r\n> | --- |\r\n> | C |\r\n",
+        );
+        assert!(
+            document
+                .preview_layout()
+                .first_html
+                .contains("data-md-table=\"1\"")
+        );
+        assert!(
+            document
+                .preview_layout()
+                .table_frontmatter
+                .contains("title: 保留")
+        );
+        assert_eq!(
+            document.table_source(1).unwrap().source,
+            "> | B |\r\n> | --- |\r\n> | C |\r\n"
+        );
+        document
+            .apply_edits(0, vec![edit(5, 2, 4, "更长的标题")])
+            .unwrap();
+        assert_eq!(document.table_source(0).unwrap().first_line, 7);
+        document
+            .apply_edits(
+                1,
+                vec![
+                    edit(
+                        3,
+                        0,
+                        0,
+                        "litemark_tables:\n  0:\n    columns: { 状态: { type: single_select } }\n",
+                    ),
+                    edit(9, 2, 4, "完成"),
+                ],
+            )
+            .unwrap();
+        let raw = document.text();
+        assert!(raw.contains("title: 保留\r\nlitemark_tables:\r\n"));
+        assert!(raw.contains("| 完成 |\r\n\r\n> | B |"));
+        assert_eq!(document.table_source(1).unwrap().first_line, 14);
+        assert!(document.format.bom);
+    }
+
+    #[test]
+    fn task_lists_are_editable_in_instant_view() {
+        let raw = "- [ ] **待办**，emoji 😀\r\n  1. [X] 嵌套\r\n- 普通项\r\n";
+        let mut document = open(raw);
+        let pieces = document.instant_pieces(1, None).unwrap();
+        assert_eq!(pieces[0].kind, crate::markdown::InstantKind::Editable);
+        assert_eq!(pieces[0].raw, raw.replace("\r\n", "\n"));
+        let preview = document.preview_layout().first_html;
+        assert!(preview.contains("type=\"checkbox\""));
+        assert!(preview.contains("disabled"));
+        document
+            .apply_edits(
+                0,
+                vec![TextEdit {
+                    from: TextPoint { line: 1, column: 3 },
+                    to: TextPoint { line: 1, column: 4 },
+                    insert: "x".into(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(document.text(), raw.replacen("[ ]", "[x]", 1));
     }
 
     #[test]

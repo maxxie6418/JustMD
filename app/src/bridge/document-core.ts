@@ -4,6 +4,7 @@ interface DocumentCoreStatus {
   core: string;
   version: string;
   app_updates: boolean;
+  windows: boolean;
 }
 
 export function getDocumentCoreStatus(): Promise<DocumentCoreStatus> {

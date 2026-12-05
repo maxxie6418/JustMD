@@ -3,7 +3,7 @@ use std::time::Duration;
 use tauri::{AppHandle, State, async_runtime::Mutex, ipc::Channel};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-use super::DocumentsState;
+use super::WindowSessions;
 
 #[derive(Default)]
 pub struct AppUpdates(Mutex<Option<PendingUpdate>>);
@@ -76,12 +76,12 @@ pub async fn download_app_update(
 #[tauri::command]
 pub async fn install_app_update(
     updates: State<'_, AppUpdates>,
-    documents: State<'_, DocumentsState>,
+    windows: State<'_, WindowSessions>,
 ) -> Result<(), String> {
     let pending = updates.0.try_lock().map_err(|_| "应用更新操作正在进行。")?;
     let candidate = pending.as_ref().ok_or("请先检查应用更新。")?;
     let installer = candidate.installer.as_deref().ok_or("请先下载安装包。")?;
-    documents.install_when_documents_are_safe(|| {
+    windows.install_when_documents_are_safe(|| {
         candidate
             .update
             .install(installer)

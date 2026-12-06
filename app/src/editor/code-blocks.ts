@@ -6,13 +6,40 @@ import "../styles/code-blocks.css";
 
 type Feedback = (title: string, detail?: string) => void;
 type DiagramColors = Record<string, string | boolean>;
+const mermaidRendererKey = "justmd.mermaidRenderer";
+const mermaidRendererChanged = "justmd-mermaid-renderer-change";
 let nextDiagram = 0;
 let diagramQueue = Promise.resolve();
 let renderer: Promise<(source: string, colors: DiagramColors) => Promise<string>> | undefined;
 const diagramReadiness = new WeakMap<Element, Promise<void>>();
 
+function mermaidRenderer(): "mermaid" | "pele" {
+  return localStorage.getItem(mermaidRendererKey) === "pele" ? "pele" : "mermaid";
+}
+
+export function bindMermaidRenderer(select: HTMLSelectElement): void {
+  const sync = () => {
+    select.value = mermaidRenderer();
+    document.documentElement.dispatchEvent(new Event(mermaidRendererChanged));
+  };
+  select.value = mermaidRenderer();
+  select.addEventListener("change", () => {
+    localStorage.setItem(mermaidRendererKey, select.value);
+    sync();
+  });
+  window.addEventListener("storage", (event) => {
+    if (event.key === mermaidRendererKey || event.key === null) sync();
+  });
+}
+
 export async function waitForMermaid(section: HTMLElement): Promise<void> {
-  await Promise.all(Array.from(section.querySelectorAll("[data-mermaid]"), (card) => diagramReadiness.get(card)));
+  await Promise.all(Array.from(section.querySelectorAll("[data-mermaid]"), async (card) => {
+    let pending;
+    do {
+      pending = diagramReadiness.get(card);
+      await pending;
+    } while (pending !== diagramReadiness.get(card));
+  }));
 }
 
 function renderMermaid(source: string): Promise<string> {
@@ -59,6 +86,15 @@ function renderMermaid(source: string): Promise<string> {
   return renderer.then((render) => render(source, colors));
 }
 
+async function renderPele(source: string, fontFamily: string): Promise<string> {
+  const [{ renderAsync }, { default: purifier }] = await Promise.all([import("pele/lazy"), import("dompurify")]);
+  const { svg } = await renderAsync(source, {
+    fontFamily, idPrefix: `justmd-diagram-${++nextDiagram}`,
+    limit: 32_000, maxEdges: 400, links: false, images: false,
+  });
+  return purifier.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true } });
+}
+
 function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, editable: boolean, notify: Feedback) {
   const wrapper = document.createElement("div");
   wrapper.className = "code-block";
@@ -77,7 +113,7 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
   wrapper.append(bar, pre);
 
   let request = 0;
-  let unbindTheme: (() => void) | undefined;
+  let unbindDiagram: (() => void) | undefined;
   if (language.toLowerCase() === "mermaid") {
     wrapper.dataset.mermaid = "";
     copy.className = "mermaid-copy";
@@ -96,13 +132,14 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
     const toggle = document.createElement("button");
     toggle.type = "button";
     toggle.textContent = "渲染图表";
-    let showing = false;
+    let wantsDiagram = true;
     const showDiagram = async () => {
-      showing = true;
       const version = ++request;
+      const engine = mermaidRenderer();
       toggle.disabled = true;
       try {
-        const svg = await renderMermaid(code.textContent ?? "");
+        const source = code.textContent ?? "";
+        const svg = await (engine === "pele" ? renderPele(source, getComputedStyle(diagram).fontFamily) : renderMermaid(source));
         if (version !== request || !wrapper.isConnected) return;
         diagram.innerHTML = svg;
         diagram.hidden = false;
@@ -113,13 +150,14 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
         toggle.textContent = editable ? "编辑 Mermaid 源码" : "查看 Mermaid 源码";
       } catch {
         if (version === request && wrapper.isConnected) {
-          showing = false;
           diagram.hidden = true;
           pre.hidden = false;
           caption.hidden = true;
           wrapper.removeAttribute("data-mermaid-rendered");
-          toggle.title = "无法渲染 Mermaid，请检查语法。";
-          notify("无法渲染 Mermaid", "请检查图表源码。");
+          toggle.textContent = "渲染图表";
+          const detail = engine === "pele" ? "请检查图表源码，或在设置中切回 Mermaid。" : "请检查图表源码。";
+          toggle.title = detail;
+          notify(engine === "pele" ? "Pele 无法渲染图表" : "无法渲染 Mermaid", detail);
         }
       } finally { if (version === request) toggle.disabled = false; }
     };
@@ -129,9 +167,9 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
       return ready;
     };
     toggle.onclick = () => {
-      if (!pre.hidden) { void render(); return; }
+      if (!pre.hidden) { wantsDiagram = true; void render(); return; }
       ++request;
-      showing = false;
+      wantsDiagram = false;
       diagram.hidden = true;
       pre.hidden = false;
       caption.hidden = true;
@@ -143,14 +181,22 @@ function decorateCode(pre: HTMLPreElement, code: HTMLElement, language: string, 
     actions.append(copy, toggle);
     bar.append(caption, actions);
     wrapper.append(diagram);
-    const onTheme = () => { if (showing && wrapper.isConnected) void render(); };
-    document.documentElement.addEventListener(themeChanged, onTheme);
-    unbindTheme = () => document.documentElement.removeEventListener(themeChanged, onTheme);
-    diagramReadiness.set(wrapper, Promise.resolve().then(() => {
-      if (wrapper.isConnected && code.textContent?.trim()) return render();
-    }));
+    const refresh = () => {
+      if (wantsDiagram && wrapper.isConnected && code.textContent?.trim()) return render();
+    };
+    const root = document.documentElement;
+    const onTheme = () => {
+      if (mermaidRenderer() === "mermaid" && (!diagram.hidden || toggle.disabled)) void refresh();
+    };
+    root.addEventListener(themeChanged, onTheme);
+    root.addEventListener(mermaidRendererChanged, refresh);
+    unbindDiagram = () => {
+      root.removeEventListener(themeChanged, onTheme);
+      root.removeEventListener(mermaidRendererChanged, refresh);
+    };
+    diagramReadiness.set(wrapper, Promise.resolve().then(refresh));
   }
-  return { wrapper, destroy: () => { ++request; unbindTheme?.(); } };
+  return { wrapper, destroy: () => { ++request; unbindDiagram?.(); } };
 }
 
 export function decoratePreviewCode(root: HTMLElement, notify: Feedback): () => void {

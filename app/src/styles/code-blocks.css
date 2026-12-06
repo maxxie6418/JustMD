@@ -32,6 +32,17 @@
 }
 .mermaid-diagram svg { display: block; width: auto; height: auto; max-width: 100%; max-inline-size: min(100%, 660px); }
 .mermaid-diagram svg[aria-roledescription="flowchart-v2"] .node > rect.basic.label-container { rx: 8px; ry: 8px; }
+.mermaid-diagram > svg.pele {
+  --pele-bg: var(--background);
+  --pele-fg: var(--foreground);
+  --pele-muted: var(--muted-foreground);
+  --pele-line: var(--diagram-line, var(--muted-foreground));
+  --pele-surface: var(--diagram-node, var(--card));
+  --pele-surface-alt: var(--card);
+  --pele-border: var(--primary);
+  --pele-accent: var(--primary);
+  --pele-radius: 8px;
+}
 
 #document-sheet {
   --syntax-keyword: color-mix(in srgb, var(--primary) 12%, light-dark(#773d9a, #d8adf3));

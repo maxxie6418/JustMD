@@ -10,6 +10,7 @@ import {
 } from "./bridge/documents";
 import type { DocumentInfo, DocumentSelection, DocumentStatus, DocumentTab, ExportFormat, HtmlDocument, InstantPage, OpenedDocument, PreviewLayout, TextEdit, UnsavedDocument } from "./bridge/documents";
 import { DocumentImages } from "./editor/document-images";
+import { bindMermaidRenderer } from "./editor/code-blocks";
 import { findWikiAnchor, ObsidianView } from "./editor/obsidian";
 import { PreviewView } from "./editor/preview/preview";
 import type { SourceEditor } from "./editor/source/source-editor";
@@ -1237,6 +1238,7 @@ gutters.addEventListener("change", () => {
   instantElement.dataset.gutters = String(gutters.checked);
   localStorage.setItem("justmd.instantGutters", gutters.checked ? "yes" : "no");
 });
+bindMermaidRenderer(element("mermaid-renderer") as HTMLSelectElement);
 
 document.addEventListener("keydown", (event) => {
   if (event.isComposing || (!event.ctrlKey && !event.metaKey) || event.altKey) return;

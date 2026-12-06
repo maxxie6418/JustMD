@@ -83,15 +83,37 @@ function prototypeTableParts(line, obsidian) {
   return parts;
 }
 
-function renderPrototypeMarkdown(markdown, editable, escape, lineOffset = 0, images, obsidian) {
+function prototypeQuoteLine(line) {
+  return /^( {0,3}(?:>[\t ]?)+)(.*)$/.exec(line);
+}
+
+function renderPrototypeQuote(lines, index, inline, attributes) {
+  let depth = 0;
+  let last = index;
+  const html = [];
+  for (let current = index; current < lines.length; current++) {
+    const match = prototypeQuoteLine(lines[current]);
+    if (!match) break;
+    last = current;
+    const level = match[1].split('>').length - 1;
+    while (level < depth) { html.push('</blockquote>'); depth--; }
+    while (level > depth) { html.push('<blockquote class="prototype-md-quote">'); depth++; }
+    if (match[2].trim()) html.push('<p' + attributes(current) + '>' + inline(match[2], current, match[1].length) + '</p>');
+  }
+  html.push('</blockquote>'.repeat(depth));
+  return { html: html.join(''), last };
+}
+
+function renderPrototypeMarkdown(markdown, editable, escape, lineOffset = 0, images, obsidian, fragment = Boolean(obsidian?.fragment), depth = 0) {
   const lines = markdown.split(/\r\n|\n|\r/);
-  const yamlEnd = lineOffset === 0 && lines[0]?.replace(/^\uFEFF/, '') === '---' ? lines.indexOf('---', 1) : -1;
+  const firstLine = !lineOffset && !fragment ? prototypeFrontmatter(markdown)?.nextLine ?? 0 : 0;
   const tick = String.fromCharCode(96);
   const fenceStart = /^ {0,3}([\x60]{3,}|~{3,})(.*)$/;
   const pattern = new RegExp(prototypeImagePattern.source + '|' + tick + '[^' + tick + ']+' + tick +
+    '|' + prototypeInlineMath.source + '|' + prototypeFootnoteReference.source + '|' + prototypeReferenceLink.source +
     '|\\*\\*[^*]+\\*\\*|~~[^~]+~~|\\*[^*]+\\*' +
     (obsidian ? '|' + prototypeObsidianInlinePattern.source : ''), obsidian ? 'gu' : 'g');
-  const inline = (text, depth = 0) => {
+  const inline = (text, row, column = 0, nesting = 0) => {
     let html = '';
     let end = 0;
     for (const match of text.matchAll(pattern)) {
@@ -103,17 +125,35 @@ function renderPrototypeMarkdown(markdown, editable, escape, lineOffset = 0, ima
         html += src ? '<img class="prototype-md-image" src="' + escape(src) +
           '" alt="' + escape(alt.replace(/\\([\\[\]])/g, '$1')) +
           '" data-md-image="' + escape(path) + '" contenteditable="false">' : escape(piece);
+      } else if (piece.startsWith('$')) {
+        const range = editable && !fragment && row !== undefined ? [lineOffset + row, column + match.index, piece.length] : null;
+        html += renderPrototypeMath(piece.slice(1, -1), piece, false, range, escape);
+      } else if (piece.startsWith('[^')) {
+        html += '<span data-footnote-source="' + escape(piece) + '">' + escape(piece) + '</span>';
       } else {
-        const nested = value => obsidian && depth < 6 ? inline(value, depth + 1) : escape(value);
+        const nested = value => nesting < 6 ? inline(value, undefined, 0, nesting + 1) : escape(value);
+        const reference = prototypeReferenceParts.exec(piece);
+        if (reference) {
+          const key = prototypeReferenceKey(reference[2] || reference[1]);
+          html += '<span data-reference-label="' + escape(key) + '" data-reference-source="' + escape(piece) + '">' +
+            nested(prototypeReferenceUnescape(reference[1])) + '</span>';
+          continue;
+        }
         const extension = obsidian ? renderPrototypeObsidianInline(piece, nested, escape, obsidian, images) : null;
         if (extension !== null) {
           html += extension;
           continue;
         }
+        if (piece.startsWith('![')) {
+          html += escape(piece);
+          continue;
+        }
         const [tag, size] = piece.startsWith('**') ? ['strong', 2] : piece.startsWith('~~')
           ? ['s', 2] : piece.startsWith(tick) ? ['code', 1] : ['em', 1];
         const value = piece.slice(size, -size);
-        html += '<' + tag + '>' + (tag === 'code' ? escape(value) : nested(value)) + '</' + tag + '>';
+        const formatted = tag === 'code' || nesting >= 6
+          ? escape(value) : inline(value, row, column + match.index + size, nesting + 1);
+        html += '<' + tag + '>' + formatted + '</' + tag + '>';
       }
     }
     return html + escape(text.slice(end));
@@ -123,19 +163,25 @@ function renderPrototypeMarkdown(markdown, editable, escape, lineOffset = 0, ima
     const first = parts[0].trim() ? 0 : 1;
     const end = parts.at(-1).trim() ? parts.length : parts.length - 1;
     return parts.slice(first, end).map((cell, offset) => '<' + tag +
-      (obsidian?.fragment ? '' : ' data-md-line="' + (lineOffset + index) + '" data-md-cell="' + (first + offset) + '" ') + editable +
-      '>' + inline(cell.trim()) + '</' + tag + '>').join('');
+      (fragment ? '' : ' data-md-line="' + (lineOffset + index) + '" data-md-cell="' + (first + offset) + '" ') + editable +
+      '>' + inline(cell.trim(), index, parts.slice(0, first + offset).reduce((sum, part) => sum + part.length + 1, 0) +
+        cell.length - cell.trimStart().length) + '</' + tag + '>').join('');
   };
+  const attributes = row => fragment ? '' : ' data-md-line="' + (lineOffset + row) + '" ' + editable;
   const html = [];
   let heading = 0;
-  for (let i = yamlEnd + 1; i < lines.length; i++) {
+  for (let i = firstLine; i < lines.length; i++) {
     const line = lines[i].replace(/^\uFEFF/, '');
     if (!line.trim()) continue;
-    const attr = obsidian?.fragment ? '' : ' data-md-line="' + (lineOffset + i) + '" ' + editable;
-    const title = (obsidian ? /^(#{1,6})[\t ]+(.*)$/ : /^(#{1,3})[\t ]+(.*)$/).exec(line);
+    const attr = attributes(i);
+    const title = /^( {0,3}(#{1,6})[\t ]+)(.*)$/.exec(line);
     const list = /^([-*]|\d+\.)(?:\s+\[([ xX])\])?\s+(.*)$/.exec(line);
     const opening = fenceStart.exec(line);
-    const extension = obsidian && !opening ? renderPrototypeObsidianBlock(lines, i, inline, escape, images, obsidian) : null;
+    const extension = !opening && (renderPrototypeCallout(lines, i, inline, escape, images, obsidian, depth) ||
+      (obsidian && renderPrototypeObsidianBlock(lines, i, inline, escape, images, obsidian)));
+    const formula = !opening && !extension && renderPrototypeDisplayMath(lines, i, editable && !fragment, lineOffset, escape);
+    const footnote = !fragment && !opening && !extension && !formula && prototypeReadFootnote(lines, i);
+    const reference = !fragment && !opening && !extension && !formula && !footnote && prototypeReadReference(lines, i);
     if (extension) {
       i = extension.last;
       html.push(extension.html);
@@ -145,10 +191,23 @@ function renderPrototypeMarkdown(markdown, editable, escape, lineOffset = 0, ima
       const first = i + 1;
       const content = [];
       while (++i < lines.length && !close.test(lines[i])) content.push(lines[i]);
-      const codeAttributes = content.length && !obsidian?.fragment ? ' data-md-line="' + (first + lineOffset) +
+      const codeAttributes = content.length && !fragment ? ' data-md-line="' + (first + lineOffset) +
         '" data-md-end="' + (i - 1 + lineOffset) + '" ' + editable : '';
       html.push('<div class="doc-figure prototype-md-code"><span>' + escape(language) + '</span><pre data-code-language="' +
         escape(language) + '"' + codeAttributes + '>' + highlightPrototypeCode(content.join('\n'), language, escape) + '</pre></div>');
+    } else if (formula) {
+      html.push(formula.html);
+      i = formula.last;
+    } else if (footnote) {
+      const content = renderPrototypeMarkdown(footnote.body, '', escape, 0, images, obsidian, true, depth);
+      html.push('<template data-footnote-definition="' + escape(footnote.label) + '">' + content + '</template>');
+      i = footnote.last;
+    } else if (reference) {
+      html.push('<template data-reference-definition="' + escape(reference.key) + '" data-reference-href="' +
+        escape(reference.href) + '" data-reference-title="' + escape(reference.title) + '"></template>');
+      i = reference.last;
+    } else if (!fragment && /^ {0,3}\[toc\][\t ]*$/i.test(line)) {
+      html.push('<nav class="prototype-toc" aria-label="文内目录"></nav>');
     } else if (line.trim().startsWith('|') && /^\s*\|[\s|:-]+\|\s*$/.test(lines[i + 1] ?? '')) {
       const header = cells(line, 'th', i);
       const rows = [];
@@ -160,21 +219,24 @@ function renderPrototypeMarkdown(markdown, editable, escape, lineOffset = 0, ima
       i--;
       html.push('<table class="prototype-md-table"><thead><tr>' + header + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>');
     } else if (title) {
-      const tag = 'h' + title[1].length;
-      const id = obsidian?.fragment ? '' : ' id="h-local-' + (lineOffset ? lineOffset + '-' : '') + heading++ + '"';
-      html.push('<' + tag + id + attr + '>' + inline(title[2]) + '</' + tag + '>');
+      const tag = 'h' + title[2].length;
+      const id = fragment ? '' : ' id="h-local-' + (lineOffset ? lineOffset + '-' : '') + heading++ + '"';
+      html.push('<' + tag + id + attr + '>' + inline(title[3], i, title[1].length) + '</' + tag + '>');
     } else if (list) {
       const marker = list[2] === undefined ? '<span aria-hidden="true">' + (/^\d/.test(list[1]) ? list[1] : '•') + '</span>'
         : '<input aria-label="待办事项" type="checkbox" data-md-task="' + (lineOffset + i) + '" ' +
           (editable ? '' : 'disabled ') + (list[2] !== ' ' ? 'checked' : '') + '>';
-      html.push('<div class="prototype-md-list">' + marker + '<span' + attr + '>' + inline(list[3]) + '</span></div>');
-    } else if (line.startsWith('> ')) {
-      html.push('<blockquote class="prototype-md-quote"' + attr + '>' + inline(line.slice(2)) + '</blockquote>');
+      html.push('<div class="prototype-md-list">' + marker + '<span' + attr + '>' +
+        inline(list[3], i, line.length - list[3].length) + '</span></div>');
+    } else if (prototypeQuoteLine(line)) {
+      const quote = renderPrototypeQuote(lines, i, inline, attributes);
+      i = quote.last;
+      html.push(quote.html);
     } else if (/^\s*(?:-{3,}|\*{3,})\s*$/.test(line)) {
       html.push('<hr>');
     } else {
       const hidden = obsidian && /^\^[a-zA-Z0-9-]+$/.test(line.trim()) ? ' hidden' : '';
-      html.push('<p' + attr + hidden + '>' + inline(line) + '</p>');
+      html.push('<p' + attr + hidden + '>' + inline(line, i) + '</p>');
     }
   }
   return html.join('');
@@ -1657,23 +1719,56 @@ editor.addEventListener('beforeinput', event => {
   const reposition = () => { closeEditorMenu(true); schedule(); };
   canvas.addEventListener('scroll', reposition, { passive: true });
   window.addEventListener('resize', reposition);
-  return { onKey, runToolbarAction, refresh() { schedule(); if (context.id === getDocument().id) updateFind(); } };
+  return {
+    onKey, runToolbarAction,
+    refresh() { schedule(); if (context.id === getDocument().id) updateFind(); },
+    revealSource(start, end) {
+      source.focus({ preventScroll: true });
+      source.setSelectionRange(start, end);
+      const rect = sourceRects(start, end)[0];
+      const bounds = canvas.getBoundingClientRect();
+      if (rect) canvas.scrollTop += rect.top - bounds.top - bounds.height / 3;
+    }
+  };
 }
 
 
 
 function buildPrototypeExportHtml(fileName, markdown, escape, images, obsidian) {
-  const content = renderPrototypeMarkdown(markdown, '', escape, 0, images, obsidian ? { ...obsidian, exporting: true } : null);
+  const content = document.createElement('template');
+  content.innerHTML = renderPrototypeMarkdown(markdown, '', escape, 0, images, obsidian ? { ...obsidian, exporting: true } : null);
+  prototypePopulateFootnotes(content.content);
+  prototypePopulateReferenceLinks(content.content);
+  prototypePopulateToc(content.content, prototypeDocumentHeadings(content.content));
   const css = [
     ':root { color-scheme: light; color: #20262d; background: #fff; }',
-    'body { margin: 0; font: 14px/1.7 "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif; }',
+    'body { margin: 0; font: 15px/1.68 "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif; }',
     'main { box-sizing: border-box; max-width: 760px; margin: auto; padding: 44px 28px; }',
     'h1, h2, h3, h4, h5, h6 { margin: 1.25em 0 .5em; line-height: 1.3; break-after: avoid; }',
+    'h4, h5, h6 { margin: .85em 0 .25em; font-size: 1em; }',
+    'h4 { font-weight: 650; } h5 { font-weight: 600; } h6 { font-weight: 550; }',
     'main > :first-child { margin-top: 0; }',
     'p, blockquote, .prototype-md-code, table { margin: .8em 0; }',
     'p, blockquote, td { overflow-wrap: anywhere; }',
+    'p { widows: 2; orphans: 2; }',
     '.prototype-md-image { display: block; max-inline-size: 100%; height: auto; }',
-    'blockquote { border-left: 3px solid #afbdcb; padding-left: .9em; color: #4a5662; }',
+    'blockquote { position: relative; padding-inline-start: 1.8rem; color: #4a5662; }',
+    'blockquote::before { content: "“"; position: absolute; inset-inline-start: .3rem; inset-block-start: .1rem; color: #536a80; font: 700 22px/1 Georgia, serif; }',
+    'blockquote > p:first-child { margin-block-start: 0; }',
+    '.prototype-toc { border-inline-start: 1px solid #d6dfe8; padding-inline-start: 12px; }',
+    '.prototype-toc ol { margin: 0; padding: 0; list-style: none; }',
+    '.prototype-toc li { padding-inline-start: var(--toc-indent, 0px); }',
+    '.prototype-toc a { color: #24569c; }',
+    '.prototype-footnotes { border-top: 1px solid #d6dfe8; margin-block-start: 1.5em; padding-block-start: .6em; font-size: .92em; }',
+    '.prototype-footnotes header { font-weight: 600; }',
+    '.prototype-footnotes ol { padding-inline-start: 1.5em; }',
+    '.prototype-footnotes li { break-inside: avoid; }',
+    '.prototype-footnotes li > p { margin-block: .25em; }',
+    '.prototype-footnote-link { color: #24569c; }',
+    '.prototype-footnote-back { margin-inline-start: .5em; }',
+    '.prototype-math-block { overflow-x: auto; text-align: center; padding-block: .35em; break-inside: avoid; }',
+    '.ob-callout { margin-block: .65em; break-inside: avoid; }',
+    '.ob-callout-body > p { margin-block: 0; }',
     'hr { border: 0; border-top: 1px solid #d6dfe8; margin: 1.5em 0; }',
     'code, pre { font-family: Consolas, "Cascadia Mono", "Microsoft YaHei", monospace; font-size: .92em; }',
     'code { background: #eef2f6; border-radius: 3px; padding: 0 3px; }',
@@ -1695,8 +1790,8 @@ function buildPrototypeExportHtml(fileName, markdown, escape, images, obsidian) 
   ].join('\n');
   return '<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-    '<title>' + escape(fileName) + '</title><style>' + css + (obsidian ? '\n' + prototypeObsidianStyles : '') + '</style></head><body><main>' +
-    content + '</main></body></html>';
+    '<title>' + escape(fileName) + '</title><style>' + css + '\n' + prototypeObsidianStyles + '</style></head><body><main>' +
+    content.innerHTML + '</main></body></html>';
 }
 
 function exportPrototypeDocument(format, fileName, markdown, escape, images, obsidian) {

@@ -17,6 +17,7 @@ const prototypeObsidianStyles = [
   '.ob-callout[data-ob-tone="danger"] { --ob-color: #ca4545; }',
   '.ob-callout[data-ob-tone="special"] { --ob-color: #8056bc; }',
   '.ob-callout-title { font-weight: 650; }',
+  '.ob-callout-icon { display: inline-grid; place-items: center; inline-size: 1.25em; block-size: 1.25em; margin-inline-end: .45em; border: 1px solid currentColor; border-radius: 5px; color: var(--ob-color); font: 700 .82em/1 system-ui, sans-serif; vertical-align: .1em; }',
   '.ob-callout summary { cursor: pointer; }',
   '.ob-callout-body, .ob-embed-body { display: grid; gap: .45em; margin-block-start: .4em; }',
   '.ob-callout-body:empty { display: none; }',
@@ -144,26 +145,18 @@ function findPrototypeObsidianAnchor(markdown, name) {
   return found ? { first, last, lines } : null;
 }
 
-function renderPrototypeObsidianBlock(lines, index, inline, escape, images, options) {
-  const line = lines[index].replace(/^\uFEFF/, '');
-  if (/^[\t ]*%%/.test(line)) {
-    const opening = line.indexOf('%%');
-    let last = index;
-    let closing = /(?<!\\)%%/.exec(line.slice(opening + 2));
-    let suffix = closing ? line.slice(opening + 2 + closing.index + 2) : '';
-    while (!closing && ++last < lines.length) {
-      closing = /(?<!\\)%%/.exec(lines[last]);
-      if (closing) suffix = lines[last].slice(closing.index + 2);
-    }
-    const html = suffix.trim() ? '<p contenteditable="false">' + inline(suffix) + '</p>' : '';
-    return { html, last };
-  }
+const standardPrototypeCallouts = {
+  note: ['note', 'i'], tip: ['success', '✦'], important: ['special', '◆'],
+  warning: ['warning', '!'], caution: ['danger', '×']
+};
 
-  const callout = prototypeObsidianCallout.exec(line);
-  if (callout && (options.depth ?? 0) < 8) {
+function renderPrototypeCallout(lines, index, inline, escape, images, options, depth) {
+  const callout = prototypeObsidianCallout.exec(lines[index]);
+  const standard = callout && Object.hasOwn(standardPrototypeCallouts, callout[1].toLowerCase());
+  if (callout && depth < 8 && (options || (standard && !callout[2]))) {
     const [, kind, fold, title] = callout;
     const type = kind.toLowerCase();
-    const group = [
+    const group = (!options && standard ? standardPrototypeCallouts[type][0] : null) ?? [
       ['info', 'info|abstract|summary|tldr|todo'],
       ['success', 'tip|hint|important|success|check|done'],
       ['warning', 'warning|caution|attention|question|help|faq'],
@@ -180,14 +173,32 @@ function renderPrototypeObsidianBlock(lines, index, inline, escape, images, opti
     const name = title || type.charAt(0).toUpperCase() + type.slice(1);
     const container = fold ? 'details' : 'aside';
     const header = fold ? 'summary' : 'div';
+    const icon = standard ? standardPrototypeCallouts[type][1]
+      : { info: 'i', success: '✓', warning: '!', danger: '×', special: '◆', note: 'i' }[group];
     const html = '<' + container + ' class="ob-callout" data-ob-tone="' + group + '" contenteditable="false"' +
-      (fold === '+' ? ' open' : '') + '><' + header + ' class="ob-callout-title">' + inline(name) + '</' + header +
-      '><div class="ob-callout-body">' + renderPrototypeMarkdown(body.join('\n'), '', escape, 0, images, {
-        ...options, fragment: true, depth: (options.depth ?? 0) + 1
-      }) + '</div></' + container + '>';
+      (fold === '+' ? ' open' : '') + '><' + header + ' class="ob-callout-title">' +
+      '<span class="ob-callout-icon" aria-hidden="true">' + icon + '</span>' + inline(name) + '</' + header +
+      '><div class="ob-callout-body">' + renderPrototypeMarkdown(body.join('\n'), '', escape, 0, images,
+        options, true, depth + 1) + '</div></' + container + '>';
     return { html, last };
   }
+  return null;
+}
 
+function renderPrototypeObsidianBlock(lines, index, inline, escape, images, options) {
+  const line = lines[index].replace(/^\uFEFF/, '');
+  if (/^[\t ]*%%/.test(line)) {
+    const opening = line.indexOf('%%');
+    let last = index;
+    let closing = /(?<!\\)%%/.exec(line.slice(opening + 2));
+    let suffix = closing ? line.slice(opening + 2 + closing.index + 2) : '';
+    while (!closing && ++last < lines.length) {
+      closing = /(?<!\\)%%/.exec(lines[last]);
+      if (closing) suffix = lines[last].slice(closing.index + 2);
+    }
+    const html = suffix.trim() ? '<p contenteditable="false">' + inline(suffix) + '</p>' : '';
+    return { html, last };
+  }
   const token = line.trim();
   const link = parsePrototypeWiki(token);
   if (!link?.embed) return null;

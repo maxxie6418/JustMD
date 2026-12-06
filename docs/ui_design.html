@@ -360,7 +360,7 @@
       display: grid; justify-items: start; gap: 8px; padding: 10px;
       color: var(--muted-foreground, #71717a);
     }
-    .tree-empty button, .prototype-md-quote { border-left: 2px solid var(--primary, #2563eb); padding-left: 8px; }
+    .tree-empty button { border-left: 2px solid var(--primary, #2563eb); padding-left: 8px; }
     .tree-empty button { color: var(--primary, #2563eb); }
     #rendered-view [data-editor-empty] { min-height: 1.5em; }
     #rendered-view [data-editor-empty]:is(:empty, :has(> br:only-child))::before {
@@ -589,6 +589,7 @@
     .ghost-bar.lvl-1 { width: 12px; }
     .ghost-bar.lvl-2 { width: 8px; }
     .ghost-bar.lvl-3 { width: 5px; }
+    .ghost-bar:is(.lvl-4, .lvl-5, .lvl-6) { width: 4px; }
     .outline-row.is-near-2 .ghost-bar {
       width: 13px;
       background: color-mix(in srgb, var(--foreground, #18181b) 38%, transparent);
@@ -1129,16 +1130,14 @@
     }
     .doc-styled p,
     .doc-styled li {
-      font-size: var(--doc-body-size, 14px);
-      line-height: var(--doc-body-lh, 1.72);
+      font-size: var(--doc-body-size, 15px);
+      line-height: var(--doc-body-lh, 1.68);
       color: color-mix(in srgb, var(--foreground, #18181b) var(--doc-body-alpha, 92%), transparent);
     }
     :is(#rendered-view, #style-preview-stage) > :not([hidden]) ~ p:not([hidden]) {
-      margin-block-start: var(--doc-paragraph-gap, 20px);
+      margin-block-start: var(--doc-paragraph-gap, 16px);
     }
     .doc-styled blockquote {
-      border-left-width: var(--doc-quote-w, 3px);
-      border-left-color: color-mix(in srgb, var(--doc-quote-color, var(--primary, #2563eb)) var(--doc-quote-alpha, 85%), transparent);
       color: color-mix(in srgb, var(--muted-foreground, #71717a) var(--doc-quote-text-alpha, 95%), transparent);
     }
     .doc-styled a.doc-link {
@@ -1250,6 +1249,7 @@
   -->
   <link rel="stylesheet" href="./prototype-utilities.css" />
   <link rel="stylesheet" href="./prototype-themes.css" />
+  <link rel="stylesheet" href="./prototype-document.css" />
 </head>
 <body class="bg-[var(--background,#ffffff)] text-[var(--foreground,#18181b)] antialiased selection:bg-[var(--primary,#2563eb)] selection:text-[var(--primary-foreground,#ffffff)]">
   <div id="desktop-stage" class="h-screen w-full overflow-hidden">
@@ -1326,7 +1326,7 @@
                   <select data-appearance="font" class="appearance-select"></select>
                 </label>
                 <button id="view-body-layout" type="button" class="view-menu-row" aria-controls="body-layout-menu">
-                  <span>正文与段落</span><span data-body-size-display class="view-value">14 px</span>
+                  <span>正文与段落</span><span data-body-size-display class="view-value">15 px</span>
                 </button>
                 <label class="view-menu-row cursor-pointer">
                   <span>毛玻璃效果</span>
@@ -1667,7 +1667,7 @@
               <span aria-hidden="true" class="toolbar-font-sample">Aa 文</span>
               <label><span class="toolbar-appearance-label">字体</span><select data-appearance="font" aria-label="文档字体" title="文档字体" class="appearance-select"></select></label>
               <button id="btn-body-layout" type="button" class="toolbar-body-size" aria-expanded="false" aria-controls="body-layout-menu" title="调整正文与段落">
-                <span class="toolbar-appearance-label">字号</span><span data-body-size-display>14 px</span>
+                <span class="toolbar-appearance-label">字号</span><span data-body-size-display>15 px</span>
                 <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6 4 4 4-4" /></svg>
               </button>
               <div class="toolbar-theme-group">
@@ -1725,9 +1725,11 @@
 
           <!-- Bottom-Left Minimalist Floating Dock: Status Capsule + Right-Adjacent Non-Pushing Notice Capsule -->
           <div id="bottom-left-dock" class="absolute bottom-3.5 right-3.5 z-40 flex items-end gap-2 pointer-events-none text-xs transition-[left] duration-200 ease-out" style="left: 14px;">
-            <div id="status-capsule-wrap" class="group/status relative shrink-0 pointer-events-auto">
-              <!-- Hover Expanded Info Card -->
-              <div class="absolute bottom-full left-0 mb-1.5 w-52 rounded-xl border border-[var(--border,#e4e4e7)] glass-card shadow-xl p-2.5 space-y-1.5 opacity-0 translate-y-1 pointer-events-none group-hover/status:opacity-100 group-hover/status:translate-y-0 group-hover/status:pointer-events-auto transition-all duration-150">
+            <div id="status-capsule-wrap" class="relative shrink-0 pointer-events-auto">
+              <button id="status-details-trigger" type="button" class="dock-capsule glass-card select-none" aria-expanded="false" aria-controls="status-details">
+                <span class="sr-only">文档状态，</span><span id="capsule-words" class="font-mono tabular-nums text-[var(--foreground,#3f3f46)]">0 字</span>
+              </button>
+              <section id="status-details" class="absolute bottom-full left-0 rounded-xl border border-[var(--border,#e4e4e7)] glass-card shadow-xl p-2.5 space-y-1.5" aria-label="文档状态" hidden>
                 <div class="flex items-center justify-between">
                   <span class="text-[var(--muted-foreground,#71717a)]">预计阅读</span>
                   <span id="capsule-read-time" class="font-mono text-[var(--foreground,#18181b)]">约 2 分钟</span>
@@ -1744,12 +1746,13 @@
                   <span class="text-[var(--muted-foreground,#71717a)]">编码格式</span>
                   <span class="font-mono text-[var(--muted-foreground,#71717a)]">.md · UTF-8</span>
                 </div>
-              </div>
-
-              <!-- Compact Idle Word-Count Pill -->
-              <div class="dock-capsule glass-card cursor-default select-none">
-                <span id="capsule-words" class="font-mono tabular-nums text-[var(--foreground,#3f3f46)]">0 字</span>
-              </div>
+                <div id="status-properties" class="pt-1 border-t border-[var(--border,#eceef1)]" hidden>
+                  <button id="status-properties-toggle" class="status-properties-toggle" type="button" role="switch" aria-checked="true">
+                    <span>在文档头部显示属性</span><span class="status-properties-track" aria-hidden="true"></span>
+                  </button>
+                  <div id="status-properties-values" aria-label="文档属性" hidden></div>
+                </div>
+              </section>
             </div>
 
             <div id="notice-capsule-wrap" class="relative flex-1 min-w-0">
@@ -1799,18 +1802,18 @@
         </div>
         <label class="body-layout-row">
           <span>字号</span>
-          <input id="body-size" data-body-layout="size" type="range" min="12" max="24" step="1" value="14" />
-          <output for="body-size" class="font-mono">14 px</output>
+          <input id="body-size" data-body-layout="size" type="range" min="12" max="24" step="1" value="15" />
+          <output for="body-size" class="font-mono">15 px</output>
         </label>
         <label class="body-layout-row">
           <span>行高</span>
-          <input id="body-line-height" data-body-layout="lineHeight" type="range" min="1.35" max="2.2" step="0.01" value="1.72" />
-          <output for="body-line-height" class="font-mono">1.72</output>
+          <input id="body-line-height" data-body-layout="lineHeight" type="range" min="1.35" max="2.2" step="0.01" value="1.68" />
+          <output for="body-line-height" class="font-mono">1.68</output>
         </label>
         <label class="body-layout-row">
           <span>段落间距</span>
-          <input id="body-paragraph-gap" data-body-layout="paragraphGap" type="range" min="0" max="40" step="1" value="20" />
-          <output for="body-paragraph-gap" class="font-mono">20 px</output>
+          <input id="body-paragraph-gap" data-body-layout="paragraphGap" type="range" min="0" max="40" step="1" value="16" />
+          <output for="body-paragraph-gap" class="font-mono">16 px</output>
         </label>
         <label class="body-layout-row">
           <span>透明度</span>
@@ -2154,9 +2157,9 @@
               <!-- Quote Params -->
               <div id="se-group-quote" class="hidden space-y-3">
                 <label class="flex items-center gap-2">
-                  <span class="text-[var(--muted-foreground,#71717a)] w-14 shrink-0">竖线粗细</span>
+                  <span class="text-[var(--muted-foreground,#71717a)] w-14 shrink-0">引号大小</span>
                   <input id="se-quote-w" type="range" min="2" max="6" step="1" class="flex-1 min-w-0 accent-[var(--primary,#2563eb)]" />
-                  <span id="se-quote-w-val" class="font-mono w-9 text-right">3px</span>
+                  <span id="se-quote-w-val" class="font-mono w-9 text-right">22px</span>
                 </label>
                 <label class="flex items-center gap-2">
                   <span class="text-[var(--muted-foreground,#71717a)] w-14 shrink-0">透明度</span>
@@ -2164,11 +2167,11 @@
                   <span id="se-quote-alpha-val" class="font-mono w-9 text-right">85%</span>
                 </label>
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-[var(--muted-foreground,#71717a)]">竖线颜色</span>
+                  <span class="text-[var(--muted-foreground,#71717a)]">引号颜色</span>
                   <div class="flex items-center gap-1.5">
                     <button type="button" data-se-quote-color="primary" class="px-2 py-0.5 rounded border border-[var(--border,#e4e4e7)] hover:bg-[var(--accent,#f4f4f5)] text-[var(--primary,#2563eb)]">主色</button>
                     <button type="button" data-se-quote-color="border" class="px-2 py-0.5 rounded border border-[var(--border,#e4e4e7)] hover:bg-[var(--accent,#f4f4f5)]">边框色</button>
-                    <input id="se-quote-color" type="color" class="w-5 h-5 p-0 border-0 rounded cursor-pointer bg-transparent" title="自定义引用线颜色" />
+                    <input id="se-quote-color" type="color" class="w-5 h-5 p-0 border-0 rounded cursor-pointer bg-transparent" title="自定义引号颜色" />
                   </div>
                 </div>
               </div>
@@ -2393,6 +2396,8 @@
     </div>
   </div>
 
+  <script src="./vendor/prototype-markup.js"></script>
+  <script src="./prototype-document.js"></script>
   <script src="./prototype-obsidian.js"></script>
   <script src="./prototype-editor-tools.js"></script>
   <script>
@@ -2587,6 +2592,7 @@
       windowed: false,
       windowBounds: null,
       showStatusCapsule: true,
+      showPropertiesInDocument: true,
       showGutters: true,
       uiStyle: 'seamless',
       palette: 'pure',
@@ -2603,6 +2609,8 @@
       editingColIdx: null,
       customSources: {}
     };
+    const prototypePropertiesLocationKey = 'justmd.prototypePropertiesLocation';
+    try { state.showPropertiesInDocument = localStorage.getItem(prototypePropertiesLocationKey) !== 'status'; } catch {}
 
     // --- DOM Refs ---
     const el = {
@@ -2638,6 +2646,11 @@
       btnFloatToDock: document.getElementById('btn-float-to-dock'),
       bottomLeftDock: document.getElementById('bottom-left-dock'),
       statusCapsuleWrap: document.getElementById('status-capsule-wrap'),
+      statusDetailsTrigger: document.getElementById('status-details-trigger'),
+      statusDetails: document.getElementById('status-details'),
+      statusProperties: document.getElementById('status-properties'),
+      statusPropertiesToggle: document.getElementById('status-properties-toggle'),
+      statusPropertiesValues: document.getElementById('status-properties-values'),
       noticeCapsuleWrap: document.getElementById('notice-capsule-wrap'),
       noticePillShell: document.getElementById('notice-pill-shell'),
       noticePillBtn: document.getElementById('notice-pill-btn'),
@@ -3555,6 +3568,7 @@
     // --- Render Whisper Ghost Rail + Outline (Ticks & Titles aligned row-by-row) ---
     function renderOutlines() {
       const doc = DOCUMENTS[state.activeDocId];
+      prototypePopulateToc(el.renderedView, doc.headings);
       el.ticksOutlineCount.textContent = `${doc.headings.length}`;
       el.floatingOutlineList.innerHTML = '';
 
@@ -3882,6 +3896,7 @@
     function setPrototypeMarkdown(markdown) {
       state.customSources[state.activeDocId] = markdown;
       el.sourceEditor.value = markdown;
+      if (!el.statusDetails.hidden) syncStatusProperties(markdown);
     }
 
     function shiftPrototypeDockRegions(doc, first, last, delta) {
@@ -3959,6 +3974,9 @@
       if (node.nodeType === Node.TEXT_NODE) return node.data;
       if (node.nodeName === 'BR') return '\n';
       if (node.nodeName === 'IMG' && node.dataset.mdImage) return prototypeImageMarkdown(node.alt, node.dataset.mdImage);
+      if (node.nodeType === Node.ELEMENT_NODE && node.dataset.mathSource !== undefined) return node.dataset.mathSource;
+      if (node.nodeName === 'A' && node.dataset.referenceSource !== undefined) return node.dataset.referenceSource;
+      if (node.nodeType === Node.ELEMENT_NODE && node.classList.contains('prototype-footnote-ref')) return node.dataset.footnoteSource;
       if (node.nodeType === Node.ELEMENT_NODE && node.dataset.obSource !== undefined) return node.dataset.obSource;
       const content = [...node.childNodes].map(inlinePrototypeMarkdown).join('');
       if (node.nodeName === 'MARK' && node.classList.contains('ob-highlight')) return '==' + (node.dataset.obColor ?? '') + content + '==';
@@ -3986,8 +4004,9 @@
         replacePrototypeLines(line, line, cells.join('|'));
         return;
       }
-      const heading = /^H[1-6]$/.test(block.tagName) ? /^(\uFEFF?#{1,6}[\t ]+)/.exec(original)?.[0] : null;
-      const prefix = block.tagName === 'PRE' ? '' : heading ??
+      const heading = /^H[1-6]$/.test(block.tagName) ? /^(?:\uFEFF)? {0,3}#{1,6}[\t ]+/.exec(original)?.[0] : null;
+      const quote = block.closest('.prototype-md-quote') ? prototypeQuoteLine(original)?.[1] : null;
+      const prefix = block.tagName === 'PRE' ? '' : heading ?? quote ??
         /^(?:\uFEFF)?(?:#{1,3}[\t ]+|>[\t ]+|(?:[-*]|\d+\.)(?:[\t ]+\[[ xX]\])?[\t ]+)?/.exec(original)[0];
       const body = block.tagName === 'PRE' ? block.innerText.replace(/\n$/, '') : text;
       replacePrototypeLines(line, last, prefix + body);
@@ -4003,6 +4022,10 @@
         for (const checkbox of el.renderedView.querySelectorAll('[data-md-task]')) {
           if (Number(checkbox.dataset.mdTask) > last) checkbox.dataset.mdTask = Number(checkbox.dataset.mdTask) + delta;
         }
+        for (const formula of el.renderedView.querySelectorAll('.prototype-math-block [data-math-edit]')) {
+          const [row, column, length] = formula.dataset.mathEdit.split(':').map(Number);
+          if (row > last) formula.dataset.mathEdit = [row + delta, column, length].join(':');
+        }
       }
     }
 
@@ -4013,7 +4036,7 @@
       block.spellcheck = false;
       block.dataset.editorEmpty = '';
       block.setAttribute('aria-label', '新增段落');
-      el.renderedView.append(block);
+      el.renderedView.insertBefore(block, el.renderedView.querySelector('.prototype-footnotes'));
     }
 
     function preparePrototypeBlocks(doc, markdown, editable, obsidian) {
@@ -4048,12 +4071,11 @@
             regions.some(region => region.first <= index + doc.prototypeTailLine && index + doc.prototypeTailLine <= region.last) ? '' : line);
           el.renderedView.insertAdjacentHTML('beforeend', renderPrototypeMarkdown(tail.join('\n'), editable, escapeHtml, doc.prototypeTailLine, doc.prototypeImages, obsidian));
         }
-      } else {
-        doc.headings = [...el.renderedView.querySelectorAll(obsidian ? 'h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]' : 'h1[id], h2[id], h3[id]')].map(heading => ({
-          id: heading.id, level: Number(heading.tagName[1]), text: heading.textContent
-        }));
       }
       if (editable) appendPrototypeInput();
+      prototypePopulateFootnotes(el.renderedView);
+      prototypePopulateReferenceLinks(el.renderedView);
+      if (doc.rawMarkdown !== undefined) doc.headings = prototypeDocumentHeadings(el.renderedView);
       el.renderedView.querySelectorAll('input[data-md-task]:not(:disabled)').forEach(checkbox => {
         checkbox.onchange = () => {
           const line = Number(checkbox.dataset.mdTask);
@@ -4470,6 +4492,49 @@
       return { id, ancestors: [id], resolve: resolvePrototypeObsidianNote, resolveImage: resolvePrototypeObsidianImage };
     }
 
+    function openPrototypeSourceSelection(from, to) {
+      state.appMode = 'edit';
+      state.editSubMode = 'source';
+      closeAllMenus();
+      renderDocument();
+      syncLayout();
+      editorTools.revealSource(from, to);
+    }
+
+    el.renderedView.addEventListener('click', event => {
+      const link = event.target.closest('.prototype-toc a, .prototype-footnote-link');
+      if (link) {
+        event.preventDefault();
+        const target = document.getElementById(link.getAttribute('href').slice(1));
+        if (!target || !el.renderedView.contains(target)) return;
+        const toc = link.matches('.prototype-toc a');
+        if (toc) {
+          state.activeHeadingId = target.id;
+          updateOutlineActiveStates();
+          target.tabIndex = -1;
+        }
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: toc ? 'start' : 'center' });
+        return;
+      }
+      const formula = event.target.closest('[data-math-edit]');
+      if (!formula) return;
+      const host = formula.closest('[data-md-line]');
+      const [row, column, length] = formula.dataset.mathEdit.split(':').map(Number);
+      const lines = el.sourceEditor.value.split('\n');
+      const line = Number(host?.dataset.mdLine ?? row);
+      let offset = column;
+      if (host && lines[line]?.slice(column, column + length) !== formula.dataset.mathSource) {
+        const same = [...host.querySelectorAll('[data-math-source]')].filter(node => node.dataset.mathSource === formula.dataset.mathSource);
+        const formulaOrCode = new RegExp('[\\x60][^\\x60]+[\\x60]|' + prototypeInlineMath.source, 'g');
+        const matches = [...(lines[line] ?? '').matchAll(formulaOrCode)]
+          .filter(match => match[0] === formula.dataset.mathSource);
+        offset = matches[same.indexOf(formula)]?.index ?? column;
+      }
+      const from = lines.slice(0, line).reduce((sum, value) => sum + value.length + 1, offset);
+      openPrototypeSourceSelection(from, from + length);
+    });
+
     el.renderedView.addEventListener('click', event => {
       const anchor = event.target.closest('a[data-ob-doc][data-ob-source]');
       if (!anchor || !el.optObsidianSyntax.checked) return;
@@ -4501,6 +4566,87 @@
       target.focus({ preventScroll: true });
       target.scrollIntoView({ block: 'start' });
     });
+
+    function mountActiveDocumentProperties(doc, editable) {
+      if (!state.showPropertiesInDocument || doc.rawMarkdown === undefined) return;
+      const read = () => generateMarkdownSource(state.activeDocId);
+      mountPrototypeProperties(el.renderedView, {
+        read, editable, expanded: doc.prototypePropertiesExpanded, escape: escapeHtml,
+        setExpanded: expanded => { doc.prototypePropertiesExpanded = expanded; },
+        editSource: (from, to) => {
+          const normalized = end => read().slice(0, end).replace(/\r\n|\r/g, '\n').length;
+          openPrototypeSourceSelection(normalized(from), normalized(to));
+        },
+        write: (source, redraw = true) => {
+          const scroll = el.canvasScroll.scrollTop;
+          setPrototypeMarkdown(source);
+          triggerSaveStatusPulse();
+          if (redraw) {
+            doc.prototypePropertiesExpanded = true;
+            renderDocument();
+            renderOutlines();
+            el.canvasScroll.scrollTop = scroll;
+          }
+        }
+      });
+    }
+
+    function syncStatusProperties(markdown = generateMarkdownSource(state.activeDocId)) {
+      const available = !state.showHome && DOCUMENTS[state.activeDocId].rawMarkdown !== undefined;
+      const showValues = available && !state.showPropertiesInDocument;
+      el.statusProperties.hidden = !available;
+      el.statusPropertiesToggle.setAttribute('aria-checked', String(state.showPropertiesInDocument));
+      el.statusPropertiesValues.hidden = !showValues;
+      if (showValues && !el.statusDetails.hidden) {
+        el.statusPropertiesValues.innerHTML = prototypePropertyRows(prototypeProperties(markdown), { escape: escapeHtml });
+      } else {
+        el.statusPropertiesValues.replaceChildren();
+      }
+    }
+
+    let statusDetailsPinned = false;
+    function setStatusDetailsOpen(open) {
+      el.statusDetails.hidden = !open;
+      el.statusDetailsTrigger.setAttribute('aria-expanded', String(open));
+      if (open) syncStatusProperties();
+      else el.statusPropertiesValues.replaceChildren();
+    }
+
+    function closeStatusDetails() {
+      statusDetailsPinned = false;
+      setStatusDetailsOpen(false);
+    }
+
+    el.statusCapsuleWrap.addEventListener('pointerenter', event => {
+      if (event.pointerType === 'mouse') setStatusDetailsOpen(true);
+    });
+    el.statusCapsuleWrap.addEventListener('pointerleave', () => {
+      if (!statusDetailsPinned && !el.statusDetails.contains(document.activeElement)) setStatusDetailsOpen(false);
+    });
+    el.statusCapsuleWrap.addEventListener('focusout', event => {
+      if (event.relatedTarget && !el.statusCapsuleWrap.contains(event.relatedTarget)) closeStatusDetails();
+    });
+    el.statusCapsuleWrap.addEventListener('click', event => event.stopPropagation());
+    el.statusDetailsTrigger.onclick = () => {
+      if (statusDetailsPinned) closeStatusDetails();
+      else {
+        statusDetailsPinned = true;
+        setStatusDetailsOpen(true);
+      }
+    };
+    el.statusPropertiesToggle.onclick = () => {
+      const doc = DOCUMENTS[state.activeDocId];
+      state.showPropertiesInDocument = !state.showPropertiesInDocument;
+      try { localStorage.setItem(prototypePropertiesLocationKey, state.showPropertiesInDocument ? 'document' : 'status'); } catch {}
+      const body = el.renderedView.querySelector(':scope > :not(.prototype-properties)');
+      const top = body?.getBoundingClientRect().top;
+      const scrolledPastTop = el.renderedView.offsetWidth && top < el.canvasScroll.getBoundingClientRect().top;
+      el.renderedView.querySelector(':scope > .prototype-properties')?.remove();
+      if (state.showPropertiesInDocument) doc.prototypePropertiesExpanded = true;
+      mountActiveDocumentProperties(doc, state.appMode === 'edit' && state.editSubMode === 'wysiwyg');
+      if (scrolledPastTop) el.canvasScroll.scrollTop += body.getBoundingClientRect().top - top;
+      syncStatusProperties();
+    };
 
     function renderDocument() {
       const doc = DOCUMENTS[state.activeDocId];
@@ -4705,6 +4851,9 @@
       }
       bindTableButtons(doc);
       preparePrototypeBlocks(doc, mdSource, editableAttr, obsidian);
+      prototypePopulateToc(el.renderedView, doc.headings);
+      mountActiveDocumentProperties(doc, isWysiwyg);
+      syncStatusProperties(mdSource);
       bindPrototypeMermaidCopy(sampleMermaidSource);
       editorTools?.refresh();
     }
@@ -5329,6 +5478,7 @@
 
       const showStatus = state.focusMode ? state.focusShowCapsule : state.showStatusCapsule;
       el.statusCapsuleWrap.classList.toggle('hidden', !showStatus);
+      if (!showStatus || state.showHome) closeStatusDetails();
       positionBottomDock();
 
       el.focusExitWrap.classList.toggle('hidden', !state.focusMode);
@@ -5478,6 +5628,7 @@
     }
 
     function closeAllMenus() {
+      closeStatusDetails();
       closeFileExportMenu();
       closeBodyLayout();
       closeThemePicker();
@@ -5889,7 +6040,7 @@
     function registerLocalDocument(fileName, rawMarkdown) {
       const headings = [];
       for (const line of rawMarkdown.split(/\r?\n/)) {
-        const match = line.match(/^(#{1,3})\s+(.+)$/);
+        const match = line.match(/^ {0,3}(#{1,6})\s+(.+)$/);
         if (match) headings.push({ level: match[1].length, id: `h-local-${headings.length}`, text: match[2].trim() });
       }
       if (!headings.length && rawMarkdown.trim()) headings.push({ level: 1, id: 'h-local-0', text: fileName });
@@ -6163,6 +6314,11 @@
       }
       if (e.key === 'Escape') {
         if (state.notice.dialog || el.aboutDialog.open) return; // Native dialogs handle Escape.
+        if (!el.statusDetails.hidden && el.statusCapsuleWrap.contains(document.activeElement)) {
+          closeStatusDetails();
+          el.statusDetailsTrigger.focus({ preventScroll: true });
+          return;
+        }
         if (activeCustomSelect) {
           const trigger = activeCustomSelect.trigger;
           closeCustomSelect();
@@ -6307,6 +6463,7 @@
     }
 
     el.renderedView.addEventListener('input', event => {
+      if (event.target.closest('.prototype-properties')) return;
       const block = event.target.closest('[data-md-line], [data-editor-empty]');
       const demo = event.target.closest('[data-demo-block]');
       if (!block && demo && !event.isComposing && /^insert(Text|HTML|CompositionText)$/.test(event.inputType)) {
@@ -6315,6 +6472,10 @@
       if (block && !event.isComposing) {
         updatePrototypeLine(block);
         if (block.dataset.codeLanguage) block.dataset.codeNeedsColor = '';
+      }
+      if (!event.isComposing && /^H[1-6]$/.test((block ?? demo)?.tagName ?? '')) {
+        DOCUMENTS[state.activeDocId].headings = prototypeDocumentHeadings(el.renderedView);
+        renderOutlines();
       }
       triggerSaveStatusPulse();
     });
@@ -6329,6 +6490,7 @@
 
     el.sourceEditor.addEventListener('input', (e) => {
       updatePrototypeSourceInput(e.target.value);
+      if (!el.statusDetails.hidden) syncStatusProperties();
       autoSizeSourceEditor();
       triggerSaveStatusPulse();
       const charCount = e.target.value.replace(/\s+/g, '').length;
@@ -6908,7 +7070,7 @@
 
 
       document.getElementById('se-quote-w').value = cs.quoteW;
-      document.getElementById('se-quote-w-val').textContent = `${cs.quoteW}px`;
+      document.getElementById('se-quote-w-val').textContent = (16 + 2 * cs.quoteW) + 'px';
       document.getElementById('se-quote-alpha').value = cs.quoteAlpha;
       document.getElementById('se-quote-alpha-val').textContent = `${cs.quoteAlpha}%`;
       syncStyleSwatch('se-quote-color', cs.quoteColor);

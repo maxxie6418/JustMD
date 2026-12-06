@@ -37,14 +37,16 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo fmt --all --check
-          cargo test --locked --workspace
+          cargo test --locked --workspace --features portable
           npm run typecheck -- --noUnusedLocals --noUnusedParameters
+      - name: Build Windows x64 portable executable
+        run: npm run package:windows:portable
       - name: Build signed Windows x64 installer
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.JUSTMD_UPDATER_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.JUSTMD_UPDATER_KEY_PASSWORD }}
         run: npm run package:windows:release
-      - name: Publish update and installer
+      - name: Publish update manifest, installer and portable executable
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/publish-windows-release.ps1 -Repository $env:GITHUB_REPOSITORY -Commit $env:GITHUB_SHA

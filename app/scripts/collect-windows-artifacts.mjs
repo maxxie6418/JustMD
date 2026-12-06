@@ -15,11 +15,18 @@ const metadata = execFileSync("cargo", ["metadata", "--offline", "--no-deps", "-
 const { target_directory: targetDir } = JSON.parse(metadata);
 
 const fileName = `${productName}_${version}_x64-setup.exe`;
-const bundleDir = join(targetDir, "x86_64-pc-windows-msvc", "release", "bundle", "nsis");
+const portableName = `${productName}_${version}_x64-portable.exe`;
+const buildDir = join(targetDir, "x86_64-pc-windows-msvc", "release");
+const bundleDir = join(buildDir, "bundle", "nsis");
+const includePortable = process.argv.includes("--portable");
 const includeUpdater = process.argv.includes("--updater");
 
 await mkdir(releaseDir, { recursive: true });
-await collectArtifact(fileName, (destination) => copyFile(join(bundleDir, fileName), destination));
+if (includePortable) {
+  await collectArtifact(portableName, (destination) => copyFile(join(buildDir, `${productName}.exe`), destination));
+} else {
+  await collectArtifact(fileName, (destination) => copyFile(join(bundleDir, fileName), destination));
+}
 
 if (includeUpdater) {
   const signatureName = `${fileName}.sig`;
@@ -29,6 +36,7 @@ if (includeUpdater) {
   const url = new URL(`../../download/v${version}/${encodeURIComponent(fileName)}`, updater.endpoints[0]);
   const manifest = {
     version,
+    portable_url: new URL(`../../download/v${version}/${encodeURIComponent(portableName)}`, updater.endpoints[0]).href,
     platforms: { "windows-x86_64": { signature, url: url.href } },
   };
   await collectArtifact(signatureName, (destination) => copyFile(join(bundleDir, signatureName), destination));

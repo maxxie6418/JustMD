@@ -5,6 +5,8 @@ mod documents;
 #[cfg(windows)]
 mod export_pdf;
 mod offline_html;
+#[cfg(all(windows, target_arch = "x86_64", feature = "portable"))]
+pub mod portable_update;
 mod recent_documents;
 mod window_sessions;
 mod workspace;
@@ -21,12 +23,29 @@ pub use workspace::*;
 pub struct DocumentCoreStatus {
     core: &'static str,
     version: String,
-    app_updates: bool,
+    app_updates: Option<UpdateMode>,
     windows: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum UpdateMode {
+    Installer,
+    Portable,
 }
 
 pub fn updates_configured(config: &tauri::Config) -> bool {
     cfg!(all(windows, target_arch = "x86_64")) && config.plugins.0.contains_key("updater")
+}
+
+fn update_mode(config: &tauri::Config) -> Option<UpdateMode> {
+    if updates_configured(config) {
+        Some(UpdateMode::Installer)
+    } else if cfg!(all(windows, target_arch = "x86_64", feature = "portable")) {
+        Some(UpdateMode::Portable)
+    } else {
+        None
+    }
 }
 
 #[tauri::command]
@@ -34,7 +53,7 @@ pub fn document_core_status(app: tauri::AppHandle) -> DocumentCoreStatus {
     DocumentCoreStatus {
         core: justmd_core::name(),
         version: app.package_info().version.to_string(),
-        app_updates: updates_configured(app.config()),
+        app_updates: update_mode(app.config()),
         windows: cfg!(windows),
     }
 }

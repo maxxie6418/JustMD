@@ -16,9 +16,6 @@
   line-height: 16px;
 }
 #theme-picker-menu:popover-open { display: grid; gap: 10px; }
-#theme-picker-menu::-webkit-scrollbar { width: 6px; }
-#theme-picker-menu::-webkit-scrollbar-track { background: transparent; }
-#theme-picker-menu::-webkit-scrollbar-thumb { border-radius: 999px; background: var(--border); }
 #theme-picker-menu > section { display: grid; gap: 6px; }
 #theme-picker-menu > section + section { border-top: 1px solid var(--border); padding-top: 8px; }
 .theme-picker-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

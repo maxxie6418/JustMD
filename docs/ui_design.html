@@ -224,6 +224,12 @@
     }
     :is(#notice-detail-modal, #about-dialog)[open] { display: flex; }
     :is(#notice-detail-modal, #about-dialog)::backdrop { background: transparent; }
+    .about-version-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    #about-update-action { min-height: 24px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--primary); font-size: 12px; }
+    #about-update-action:hover { background: var(--accent); }
+    #about-update-status, #about-update-notes { margin: 6px 0 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
+    #about-update-status:empty { display: none; }
+    #about-update-notes { max-height: min(28vh, 180px); overflow: auto; white-space: pre-wrap; }
     #about-card {
       width: min(26rem, 100%);
       max-height: 100%;
@@ -2319,8 +2325,14 @@
           <dl class="p-5 space-y-3 text-xs">
             <div>
               <dt class="text-[var(--muted-foreground,#71717a)]">项目版本</dt>
-              <!-- Offline prototype snapshot of app/package.json version. -->
-              <dd id="about-version" class="font-mono mt-1">0.6.38</dd>
+              <dd class="mt-1">
+                <div class="about-version-row">
+                  <span id="about-version" class="font-mono">0.6.54</span>
+                  <button id="about-update-action" type="button">检查更新</button>
+                </div>
+                <p id="about-update-status" role="status"></p>
+                <p id="about-update-notes" hidden></p>
+              </dd>
             </div>
             <div>
               <dt class="text-[var(--muted-foreground,#71717a)]">GitHub 仓库</dt>
@@ -6337,6 +6349,21 @@
       if (event.target === el.aboutDialog) el.aboutDialog.close();
     });
     el.aboutDialog.addEventListener('close', () => el.btnOpenAbout.focus({ preventScroll: true }));
+    const aboutUpdateAction = document.getElementById('about-update-action');
+    const aboutUpdateStatus = document.getElementById('about-update-status');
+    const aboutUpdateNotes = document.getElementById('about-update-notes');
+    let aboutUpdateAvailable = false;
+    aboutUpdateAction.onclick = () => {
+      if (aboutUpdateAvailable) {
+        aboutUpdateStatus.textContent = '已在浏览器中打开 0.6.55 单文件版下载。';
+        return;
+      }
+      aboutUpdateAvailable = true;
+      aboutUpdateAction.textContent = '下载更新';
+      aboutUpdateStatus.textContent = '发现新版本 0.6.55。';
+      aboutUpdateNotes.textContent = '此处显示更新说明。';
+      aboutUpdateNotes.hidden = false;
+    };
     el.optGutters.onchange = (e) => { state.showGutters = e.target.checked; renderDocument(); };
     const highlightEditingBlockKey = 'justmd.prototypeHighlightEditingBlock';
     try { el.optHighlightEditingBlock.checked = localStorage.getItem(highlightEditingBlockKey) === 'true'; } catch {}

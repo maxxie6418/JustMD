@@ -142,7 +142,6 @@
               </select>
             </label>
           </details>
-          <button id="check-app-update" type="button" aria-haspopup="dialog" hidden>检查更新</button>
           </div>
         </div>
       </details>
@@ -365,10 +364,21 @@
       <header>
         <img src="./src-tauri/icons/icon.png?no-inline" width="28" height="28" alt="" />
         <h2 id="about-title">关于 JustMD</h2>
-        <form method="dialog"><button autofocus title="关闭（Esc）" aria-label="关闭关于页">✕</button></form>
+        <form method="dialog"><button id="about-close" autofocus title="关闭（Esc）" aria-label="关闭关于页">✕</button></form>
       </header>
       <dl>
-        <div><dt>项目版本</dt><dd id="about-version">—</dd></div>
+        <div>
+          <dt>项目版本</dt>
+          <dd>
+            <div class="about-version-row">
+              <span id="about-version">—</span>
+              <button id="about-update-action" type="button" hidden>检查更新</button>
+            </div>
+            <p id="about-update-status" role="status"></p>
+            <p id="about-update-notes" hidden></p>
+            <progress id="about-update-progress" aria-label="安装包下载进度" hidden></progress>
+          </dd>
+        </div>
         <div><dt>GitHub 仓库</dt><dd><a id="about-github" href="https://github.com/maxxie6418/JustMD">https://github.com/maxxie6418/JustMD</a></dd></div>
         <div><dt>Obsidian 语法文档</dt><dd><a id="about-obsidian" href="https://obsidian.md/help/syntax">https://obsidian.md/help/syntax</a></dd></div>
       </dl>
@@ -430,19 +440,6 @@
           <button type="submit" value="save">保存并关闭</button>
         </footer>
       </form>
-    </dialog>
-    <dialog id="app-update" class="instant-link-editor app-update-dialog" aria-labelledby="app-update-title">
-      <h2 id="app-update-title">JustMD 更新</h2>
-      <p id="app-update-version"></p>
-      <p id="app-update-status" role="status"></p>
-      <p id="app-update-notes" hidden></p>
-      <progress id="app-update-progress" aria-label="安装包下载进度" hidden></progress>
-      <form method="dialog"><div>
-        <button id="app-update-recheck" type="button">重新检查</button>
-        <button id="app-update-download" class="notice-primary" type="button" hidden>下载更新</button>
-        <button id="app-update-install" class="notice-primary" type="button" hidden>安装并重启</button>
-        <button id="app-update-close" type="submit" autofocus>关闭</button>
-      </div></form>
     </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>

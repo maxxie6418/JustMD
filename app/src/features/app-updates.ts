@@ -1,8 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { AppUpdateMode } from "../bridge/document-core";
+import { openPreviewLink } from "../bridge/documents";
 
 interface AppUpdate {
   version: string;
   notes: string | null;
+  download_url?: string;
 }
 
 interface DownloadProgress {
@@ -12,17 +15,22 @@ interface DownloadProgress {
 
 type Phase = "idle" | "checking" | "available" | "downloading" | "downloaded" | "installing";
 
-export function bindAppUpdates(version: string, closeMenus: () => void, installUpdate: () => Promise<void>): void {
-  const openButton = document.querySelector<HTMLButtonElement>("#check-app-update")!;
-  const dialog = document.querySelector<HTMLDialogElement>("#app-update")!;
-  const status = dialog.querySelector<HTMLElement>("#app-update-status")!;
-  const notes = dialog.querySelector<HTMLElement>("#app-update-notes")!;
-  const progress = dialog.querySelector<HTMLProgressElement>("#app-update-progress")!;
-  const recheck = dialog.querySelector<HTMLButtonElement>("#app-update-recheck")!;
-  const download = dialog.querySelector<HTMLButtonElement>("#app-update-download")!;
-  const install = dialog.querySelector<HTMLButtonElement>("#app-update-install")!;
-  const close = dialog.querySelector<HTMLButtonElement>("#app-update-close")!;
-  dialog.querySelector("#app-update-version")!.textContent = `当前版本 ${version}`;
+const labels: Record<Phase, string> = {
+  idle: "检查更新",
+  checking: "检查中…",
+  available: "下载更新",
+  downloading: "下载中…",
+  downloaded: "安装并重启",
+  installing: "正在安装…",
+};
+
+export function bindAppUpdates(mode: AppUpdateMode, installUpdate: () => Promise<void>): void {
+  const dialog = document.querySelector<HTMLDialogElement>("#about-dialog")!;
+  const action = dialog.querySelector<HTMLButtonElement>("#about-update-action")!;
+  const close = dialog.querySelector<HTMLButtonElement>("#about-close")!;
+  const status = dialog.querySelector<HTMLElement>("#about-update-status")!;
+  const notes = dialog.querySelector<HTMLElement>("#about-update-notes")!;
+  const progress = dialog.querySelector<HTMLProgressElement>("#about-update-progress")!;
   let phase: Phase = "idle";
   let update: AppUpdate | null = null;
 
@@ -31,15 +39,10 @@ export function bindAppUpdates(version: string, closeMenus: () => void, installU
     status.textContent = message;
     notes.textContent = update?.notes ?? "";
     notes.hidden = !notes.textContent;
-    recheck.disabled = next === "checking" || next === "downloading" || next === "installing";
-    download.hidden = next !== "available";
-    progress.hidden = next !== "downloading";
-    install.hidden = next !== "downloaded";
+    action.textContent = labels[next];
+    action.setAttribute("aria-disabled", String(next === "checking" || next === "downloading" || next === "installing"));
+    progress.hidden = next !== "downloading" || mode !== "installer";
     close.disabled = next === "installing";
-    if (dialog.open && document.activeElement instanceof HTMLButtonElement
-      && (document.activeElement.hidden || document.activeElement.disabled)) {
-      close.focus();
-    }
   }
 
   function describe(error: unknown): string {
@@ -50,7 +53,7 @@ export function bindAppUpdates(version: string, closeMenus: () => void, installU
     update = null;
     show("checking", "正在检查更新…");
     try {
-      update = await invoke<AppUpdate | null>("check_app_update");
+      update = await invoke<AppUpdate | null>(mode === "portable" ? "check_portable_update" : "check_app_update");
       if (update) show("available", `发现新版本 ${update.version}。`);
       else show("idle", "当前已是最新版本。");
     } catch (error) {
@@ -58,14 +61,7 @@ export function bindAppUpdates(version: string, closeMenus: () => void, installU
     }
   }
 
-  openButton.hidden = false;
-  openButton.addEventListener("click", () => {
-    closeMenus();
-    dialog.showModal();
-    if (phase === "idle") void check();
-  });
-  recheck.addEventListener("click", () => { void check(); });
-  download.addEventListener("click", async () => {
+  async function download(): Promise<void> {
     progress.removeAttribute("value");
     show("downloading", `正在下载 ${update?.version}…`);
     const onProgress = new Channel<DownloadProgress>();
@@ -81,14 +77,34 @@ export function bindAppUpdates(version: string, closeMenus: () => void, installU
     } catch (error) {
       show("available", describe(error));
     }
-  });
-  install.addEventListener("click", async () => {
+  }
+
+  async function downloadPortable(): Promise<void> {
+    const url = update?.download_url;
+    if (!url) return;
+    show("downloading", "正在打开浏览器…");
+    try {
+      await openPreviewLink(url);
+      show("available", `已在浏览器中打开 ${update?.version} 单文件版下载。`);
+    } catch (error) {
+      show("available", describe(error));
+    }
+  }
+
+  async function install(): Promise<void> {
     show("installing", "正在准备安装…");
     try {
       await installUpdate();
     } catch (error) {
       show("downloaded", describe(error));
     }
+  }
+
+  action.hidden = false;
+  action.addEventListener("click", () => {
+    if (phase === "idle") void check();
+    else if (phase === "available") void (mode === "portable" ? downloadPortable() : download());
+    else if (phase === "downloaded") void install();
   });
   dialog.addEventListener("cancel", (event) => {
     if (phase === "installing") event.preventDefault();

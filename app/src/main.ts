@@ -1362,7 +1362,7 @@ button("open-about").addEventListener("click", () => {
   aboutDialog.showModal();
 });
 aboutDialog.addEventListener("click", (event) => {
-  if (event.target !== aboutDialog) return;
+  if (event.target !== aboutDialog || button("about-close").disabled) return;
   const bounds = aboutDialog.getBoundingClientRect();
   if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) aboutDialog.close();
 });
@@ -1380,7 +1380,7 @@ void getDocumentCoreStatus().then(({ version, app_updates, windows }) => {
   element("settings-default-apps").hidden = !windows;
   element("about-version").textContent = version;
   coreStatus.hidden = true;
-  if (app_updates) bindAppUpdates(version, () => workbench.closeMenus(), installAppUpdate);
+  if (app_updates) bindAppUpdates(app_updates, installAppUpdate);
 }).catch((error: unknown) => {
   coreStatus.textContent = "无法连接文档内核。";
   reportError(error);

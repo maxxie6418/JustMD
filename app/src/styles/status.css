@@ -80,18 +80,6 @@
 .close-confirmation button[value="discard"] { border-color: transparent; color: var(--danger); }
 #tab-close-review button[value="discard"] { margin-inline-end: auto; }
 [data-dark-palette="true"] .close-confirmation button[value="discard"] { color: #f4a6a2; }
-.app-update-dialog form > div { flex-wrap: wrap; }
-#app-update-notes {
-  max-height: min(35vh, 220px);
-  overflow: auto;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-#app-update-progress {
-  width: 100%;
-  margin-block: 2px 12px;
-  accent-color: var(--primary);
-}
 .save-state { flex: none; margin-inline-start: auto; color: var(--muted-foreground); font-size: 12px; }
 .save-state[data-level="important"] { color: #b91c1c; }
 .save-state[data-level="warning"] { color: #92400e; }
@@ -163,7 +151,6 @@
   width: min(440px, 100%);
   max-height: 40vh;
   overflow: auto;
-  scrollbar-width: thin;
   pointer-events: none;
 }
 .info-notice { width: fit-content; max-width: 100%; pointer-events: auto; }

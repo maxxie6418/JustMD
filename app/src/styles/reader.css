@@ -16,6 +16,13 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
+@media not (forced-colors: active) {
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted-foreground); }
+}
+
 body {
   margin: 0;
   height: 100dvh;
@@ -79,10 +86,6 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
   overflow-wrap: anywhere;
 }
 
-#reading-canvas::-webkit-scrollbar { width: 6px; height: 6px; }
-#reading-canvas::-webkit-scrollbar-track { background: transparent; }
-#reading-canvas::-webkit-scrollbar-thumb { border-radius: 9999px; background: var(--border); }
-#reading-canvas::-webkit-scrollbar-thumb:hover { background: var(--muted-foreground); }
 #reading-canvas:focus { outline: none; }
 #reader-region[data-file-hover]::after {
   position: absolute;

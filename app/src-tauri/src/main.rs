@@ -51,6 +51,8 @@ fn main() {
         commands::open_preview_link,
         #[cfg(all(windows, target_arch = "x86_64"))]
         commands::check_app_update,
+        #[cfg(all(windows, target_arch = "x86_64", feature = "portable"))]
+        commands::portable_update::check_portable_update,
         #[cfg(all(windows, target_arch = "x86_64"))]
         commands::download_app_update,
         #[cfg(all(windows, target_arch = "x86_64"))]

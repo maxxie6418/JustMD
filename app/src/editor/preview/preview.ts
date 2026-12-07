@@ -1,6 +1,7 @@
 import type { PreviewLayout } from "../../bridge/documents";
 import { estimateHeight, ViewportSections, type ReadingAnchor, type ReadingBlock } from "../viewport/sections";
 import { decoratePreviewCode, waitForMermaid } from "../code-blocks";
+import { frameTables } from "../table-frame";
 
 export function markPreviewLines(root: ParentNode): void {
   for (const node of [...root.childNodes]) {
@@ -42,6 +43,7 @@ export class PreviewView {
           element.innerHTML = html;
           const destroy = decoratePreviewCode(element, this.notify);
           markPreviewLines(element);
+          frameTables(element);
           decorate(element);
           return { destroy };
         };

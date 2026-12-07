@@ -55,9 +55,9 @@
   pointer-events: none;
   content: "";
 }
-.markdown-preview { font-size: var(--doc-body-size, 14px); line-height: var(--doc-body-line, 1.72); }
+.markdown-preview { font-size: var(--doc-body-size, 15px); line-height: var(--doc-body-line, 1.68); }
 .markdown-preview :is(p, li) { color: color-mix(in srgb, var(--foreground) var(--doc-body-alpha, 92%), transparent); }
-.markdown-preview :is(.preview-chunk, .ProseMirror) > p, .style-sample > p { margin-block-end: var(--doc-body-gap, 20px); }
+.markdown-preview :is(.preview-chunk, .ProseMirror) > p, .style-sample > p { margin-block-end: var(--doc-body-gap, 16px); }
 .markdown-preview blockquote {
   border-inline-start-width: var(--doc-quote-bar, 3px);
   border-inline-start-color: color-mix(in srgb, var(--doc-quote-color, var(--primary)) var(--doc-quote-alpha, 85%), transparent);

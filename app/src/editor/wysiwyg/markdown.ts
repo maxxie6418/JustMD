@@ -30,6 +30,14 @@ export const schema = new Schema({
       parseDOM: [{ tag: "span[data-ob-callout-break]" }],
       toDOM: () => ["span", { "data-ob-callout-break": "", contenteditable: "false" }, " "],
     },
+    rendered_inline: {
+      inline: true,
+      group: "inline",
+      atom: true,
+      attrs: { raw: {}, html: {} },
+      leafText: (node) => node.attrs.raw,
+      toDOM: (node) => ["span", { contenteditable: "false" }, node.attrs.raw],
+    },
     protected_block: {
       group: "block",
       atom: true,
@@ -55,6 +63,19 @@ export const schema = new Schema({
 });
 
 const tokenizer = MarkdownIt("commonmark", { html: false }).enable(["table", "strikethrough"]);
+type RenderedInline = { raw: string; html: string };
+tokenizer.inline.ruler.before("link", "rendered_inline", (state, silent) => {
+  const start = state.src[state.pos];
+  if (start !== "$" && start !== "[") return false;
+  const entries = (state.env as { rendered?: RenderedInline[] }).rendered;
+  const index = entries?.findIndex((item) => state.src.startsWith(item.raw, state.pos)
+    && state.pos + item.raw.length <= state.posMax);
+  if (!entries || index === undefined || index < 0) return false;
+  const match = entries[index];
+  if (!silent) state.push("rendered_inline", "", 0).meta = entries.splice(index, 1)[0];
+  state.pos += match.raw.length;
+  return true;
+});
 tokenizer.core.ruler.before("inline", "task_items", parseTasks);
 tokenizer.core.ruler.after("text_join", "protected_tables", protectTables);
 tokenizer.core.ruler.after("inline", "callout_line", keepCalloutLine);
@@ -64,12 +85,14 @@ const parser = new MarkdownParser(schema, tokenizer, {
   list_item: { block: "list_item", getAttrs: (token) => token.meta },
   s: { mark: "strike" },
   callout_break: { node: "callout_break" },
+  rendered_inline: { node: "rendered_inline", getAttrs: (token) => token.meta },
   protected_table: { node: "protected_block", getAttrs: (token) => token.meta },
 });
 
 const serializer = new MarkdownSerializer({
   ...defaultMarkdownSerializer.nodes,
   callout_break(state) { state.write("\n"); },
+  rendered_inline(state, node) { state.text(node.attrs.raw, false); },
   list_item(state, node) {
     if (node.attrs.checked !== null) state.write(node.attrs.checked ? "[x] " : "[ ] ");
     state.renderContent(node);
@@ -144,14 +167,14 @@ export function makeReferences(references: InstantLayout["references"]): Referen
   return lookup;
 }
 
-function parse(raw: string, references: References, tableHtml: readonly string[] = []): PMNode {
-  return parser.parse(raw, { references: { __proto__: null, ...references }, tableHtml });
-}
-
-function renderedTables(html: string): string[] {
+function parse(raw: string, references: References, html: string | readonly string[] = ""): PMNode {
+  if (!html) return parser.parse(raw, { references: { __proto__: null, ...references }, tableHtml: [] });
   const template = document.createElement("template");
-  template.innerHTML = html;
-  return [...template.content.querySelectorAll("table")].map((table) => table.outerHTML);
+  template.innerHTML = typeof html === "string" ? html : html.join("");
+  const tableHtml = [...template.content.querySelectorAll("table")].map((table) => table.outerHTML);
+  const rendered = [...template.content.querySelectorAll<HTMLElement>("[data-md-source]:not(table *)")]
+    .map((node) => ({ raw: node.dataset.mdSource!.replace(/\r\n?/g, "\n"), html: node.outerHTML }));
+  return parser.parse(raw, { references: { __proto__: null, ...references }, tableHtml, rendered });
 }
 
 export function safeHref(value: string): string {
@@ -179,10 +202,9 @@ export class MarkdownPage {
         continue;
       }
       const raw = piece.raw.replace(/\n+$/, "");
-      const tables = piece.nestedTables && piece.html ? renderedTables(piece.html) : [];
-      const parsed = piece.kind === "editable" ? parse(raw, references, tables) : undefined;
+      const parsed = piece.kind === "editable" ? parse(raw, references, piece.html ?? "") : undefined;
       const editable = parsed?.childCount === 1 && protectedTables(parsed).length === piece.nestedTables
-        && tables.length === piece.nestedTables;
+        && protectedTables(parsed).every((table) => Boolean(table.attrs.html));
       const node = editable ? parsed.firstChild! : schema.nodes.protected_block.create({
         html: piece.html ?? "",
         hidden: piece.kind === "hidden",
@@ -278,8 +300,8 @@ export class MarkdownPage {
       const previous = records[index - 1];
       const next = records[index];
       if (!previous.raw || !next.raw || lineBreaks(next.prefix) >= 2 || isProtected(previous) || isProtected(next)) continue;
-      const tables = [...protectedTables(previous.node), ...protectedTables(next.node)].map((node) => node.attrs.html);
-      const combined = parse(previous.raw + next.prefix + next.raw, this.references, tables);
+      const markup = [...renderedNodes(previous.node), ...renderedNodes(next.node)];
+      const combined = parse(previous.raw + next.prefix + next.raw, this.references, markup);
       if (combined.childCount !== 2 || !combined.firstChild?.eq(previous.node) || !combined.lastChild?.eq(next.node)) {
         records[index] = { ...next, prefix: "\n".repeat(2 - lineBreaks(next.prefix)) + next.prefix };
       }
@@ -308,18 +330,28 @@ function protectedTables(node: PMNode): PMNode[] {
   return tables;
 }
 
+function renderedNodes(node: PMNode): string[] {
+  const markup: string[] = [];
+  node.descendants((child) => {
+    if (child.type === schema.nodes.rendered_inline || child.type === schema.nodes.protected_block && child.attrs.table) {
+      markup.push(child.attrs.html);
+    }
+  });
+  return markup;
+}
+
 function serialize(node: PMNode): string {
   return serializer.serialize(schema.topNodeType.create(null, node));
 }
 
 function serializeChange(record: Record | undefined, node: PMNode, refs: References): string | undefined {
-  const tables = protectedTables(node).map((table) => table.attrs.html as string);
-  const protect = tables.length > 0 || (record && protectedTables(record.node).length > 0);
+  const markup = renderedNodes(node);
+  const protect = protectedTables(node).length > 0 || (record && protectedTables(record.node).length > 0);
   const next = serialize(node);
   const fallback = protect ? undefined : next;
   if (!record || record.node.type !== node.type) return fallback;
   const matches = (raw: string) => {
-    const parsed = parse(raw, refs, tables);
+    const parsed = parse(raw, refs, markup);
     return parsed.childCount === 1 && parsed.firstChild?.eq(node) === true;
   };
   const previous = serialize(record.node);

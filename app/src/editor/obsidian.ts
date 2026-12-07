@@ -23,6 +23,7 @@ const tones = new Map([
   ["warning", "warning caution attention question help faq"], ["danger", "danger error failure fail missing bug"],
   ["special", "example quote cite"],
 ].flatMap(([tone, types]) => types.split(" ").map((type) => [type, tone])));
+const alertTones = new Map([["note", "note"], ["tip", "success"], ["important", "special"], ["warning", "warning"], ["caution", "danger"]]);
 
 function tokens(text: string): Token[] {
   return Array.from(text.matchAll(pattern), (match) => ({ from: match.index, to: match.index + match[0].length, raw: match[0] }));
@@ -154,9 +155,10 @@ function calloutTitle(type: string, title?: string): string {
   return title || type[0].toUpperCase() + type.slice(1);
 }
 
-function calloutHeader(node: MarkdownNode) {
+function calloutHeader(node: MarkdownNode, extended = true) {
   const first = node.firstChild;
-  return first?.type.name === "paragraph" ? first.textBetween(0, first.content.size, "\n", "\n").match(callout) : null;
+  const match = first?.type.name === "paragraph" ? first.textBetween(0, first.content.size, "\n", "\n").match(callout) : null;
+  return match && (extended || (!match[2] && alertTones.has(match[1].toLowerCase()))) ? match : null;
 }
 
 function removeTextPrefix(element: Element, length: number): void {
@@ -174,11 +176,11 @@ function removeTextPrefix(element: Element, length: number): void {
   }
 }
 
-export function editableQuote(node: MarkdownNode, view: EditorView, getPos: () => number | undefined): NodeView {
-  const initial = calloutHeader(node);
+export function editableQuote(node: MarkdownNode, view: EditorView, getPos: () => number | undefined, extended = true): NodeView {
+  const initial = calloutHeader(node, extended);
   if (!initial) {
     const dom = document.createElement("blockquote");
-    return { dom, contentDOM: dom, update: (next) => next.type === node.type && !calloutHeader(next) };
+    return { dom, contentDOM: dom, update: (next) => next.type === node.type && !calloutHeader(next, extended) };
   }
 
   const fold = initial[2];
@@ -202,7 +204,9 @@ export function editableQuote(node: MarkdownNode, view: EditorView, getPos: () =
 
   const render = (header: RegExpMatchArray) => {
     title.textContent = calloutTitle(header[1], header[3]);
-    dom.dataset.obTone = tones.get(header[1].toLowerCase()) ?? "note";
+    const kind = header[1].toLowerCase();
+    dom.dataset.obKind = kind;
+    dom.dataset.obTone = alertTones.get(kind) ?? tones.get(kind) ?? "note";
   };
   render(initial);
   title.ondblclick = (event) => {
@@ -218,9 +222,9 @@ export function editableQuote(node: MarkdownNode, view: EditorView, getPos: () =
     dom, contentDOM,
     update: (next) => {
       if (next.type !== node.type) return false;
-      const header = calloutHeader(next);
+      const header = calloutHeader(next, extended);
       if (!header || header[2] !== fold) return false;
-      if (header[0] !== calloutHeader(node)?.[0]) render(header);
+      if (header[0] !== calloutHeader(node, extended)?.[0]) render(header);
       node = next;
       return true;
     },
@@ -229,33 +233,63 @@ export function editableQuote(node: MarkdownNode, view: EditorView, getPos: () =
   };
 }
 
+function markCallout(node: MarkdownNode, position: number, caret: number, found: Decoration[], extended: boolean): void {
+  const header = calloutHeader(node, extended);
+  if (!header) return;
+  const paragraph = node.firstChild!;
+  const start = position + 2;
+  const end = start + header[0].length;
+  const active = caret >= start && caret <= end;
+  found.push(Decoration.inline(start, end, { class: active ? "ob-raw ob-raw-active" : "ob-raw" }));
+  if (header[0].length === paragraph.content.size) {
+    found.push(Decoration.node(position + 1, position + 1 + paragraph.nodeSize, {
+      class: active ? "ob-callout-source ob-callout-source-active" : "ob-callout-source",
+    }));
+  }
+}
+
+export function standardAlertDecorations(state: EditorState): DecorationSet {
+  const found: Decoration[] = [];
+  state.doc.descendants((node, position) => {
+    if (node.type.name === "blockquote") markCallout(node, position, state.selection.head, found, false);
+  });
+  return DecorationSet.create(state.doc, found);
+}
+
+export function decorateCallouts(root: HTMLElement, extended = false): void {
+  for (const quote of [...root.querySelectorAll("blockquote")].reverse()) {
+    const first = quote.firstElementChild;
+    const match = first?.tagName === "P" ? first.textContent?.match(callout) : null;
+    if (!match) continue;
+    const [, type, fold, title] = match;
+    const kind = type.toLowerCase();
+    if (!extended && (fold || !alertTones.has(kind))) continue;
+    const container = fold ? document.createElement("details") : document.createElement("aside");
+    if (container instanceof HTMLDetailsElement) container.open = fold === "+";
+    container.className = "ob-callout";
+    container.dataset.obKind = kind;
+    container.dataset.obTone = alertTones.get(kind) ?? tones.get(kind) ?? "note";
+    if (quote.dataset.mdLine) container.dataset.mdLine = quote.dataset.mdLine;
+    const header = document.createElement(fold ? "summary" : "div");
+    header.className = "ob-callout-title";
+    header.textContent = calloutTitle(type, title);
+    const body = document.createElement("div");
+    body.className = "ob-callout-body";
+    removeTextPrefix(first!, match[0].length);
+    if (!first!.textContent?.trim() && !first!.querySelector("img, math")) first!.remove();
+    body.append(...quote.childNodes);
+    container.append(header, body);
+    quote.replaceWith(container);
+  }
+}
+
 export class ObsidianView {
   constructor(private readonly id: number, private readonly path: string, private readonly images: DocumentImages) {}
 
   decorate(root: HTMLElement, ancestors: string[] = [this.path], loadResources = true): void {
     const source = ancestors[ancestors.length - 1];
     if (loadResources) this.images.decorate(root, source);
-    for (const quote of [...root.querySelectorAll("blockquote")].reverse()) {
-      const first = quote.firstElementChild;
-      const match = first?.textContent?.match(callout);
-      if (!match) continue;
-      const [, type, fold, title] = match;
-      const container = fold ? document.createElement("details") : document.createElement("aside");
-      if (container instanceof HTMLDetailsElement) container.open = fold === "+";
-      container.className = "ob-callout";
-      container.dataset.obTone = tones.get(type.toLowerCase()) ?? "note";
-      if (quote.dataset.mdLine) container.dataset.mdLine = quote.dataset.mdLine;
-      const header = document.createElement(fold ? "summary" : "div");
-      header.className = "ob-callout-title";
-      header.textContent = calloutTitle(type, title);
-      const body = document.createElement("div");
-      body.className = "ob-callout-body";
-      removeTextPrefix(first!, match[0].length);
-      if (!first!.textContent?.trim() && !first!.querySelector("img")) first!.remove();
-      body.append(...quote.childNodes);
-      container.append(header, body);
-      quote.replaceWith(container);
-    }
+    decorateCallouts(root, true);
 
     decorateHighlights(root);
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -297,21 +331,7 @@ export class ObsidianView {
     state.doc.descendants((node, position) => {
       if (node.type.spec.code || node.type.name === "protected_block") return false;
       if (node.isTextblock) decorateEditableHighlights(node, position + 1, caret, found);
-      if (node.type.name === "blockquote") {
-        const header = calloutHeader(node);
-        if (header) {
-          const paragraph = node.firstChild!;
-          const start = position + 2;
-          const end = start + header[0].length;
-          const active = caret >= start && caret <= end;
-          found.push(Decoration.inline(start, end, { class: active ? "ob-raw ob-raw-active" : "ob-raw" }));
-          if (header[0].length === paragraph.content.size) {
-            found.push(Decoration.node(position + 1, position + 1 + paragraph.nodeSize, {
-              class: active ? "ob-callout-source ob-callout-source-active" : "ob-callout-source",
-            }));
-          }
-        }
-      }
+      if (node.type.name === "blockquote") markCallout(node, position, caret, found, true);
       if (!node.isText || node.marks.some((mark) => mark.type.spec.code || mark.type.name === "link")) return;
       const content = node.text ?? "";
       const matches = tokens(content);

@@ -1,18 +1,12 @@
-import { cellText, cellValue, columnTypes, MarkdownTable, readTableSchemas, type Column, type ColumnType } from "./table-data";
-import type { TableSource, TextEdit } from "../bridge/documents";
+import { columnTypes, MarkdownTable, readTableSchemas, type Column, type ColumnType } from "./table-data";
+import { cellText, cellValue } from "./table-text";
+import { frameTable, markdownTable } from "./table-frame";
+import type { TableEditSession, TableTextEditor } from "./table-editing";
 import "../styles/tables.css";
 
 type Change = (table: MarkdownTable) => void;
-type EditSession = { source: TableSource; commit: (edits: TextEdit[]) => Promise<void> };
 type Drag = { table: HTMLTableElement; kind: "row" | "column"; index: number };
 type CellPosition = { table: string; row: number; column: number };
-type TextCellEditor = {
-  cell: HTMLTableCellElement;
-  input: HTMLInputElement;
-  composing: boolean;
-  original?: string;
-  commit?: (value: string) => Promise<void>;
-};
 const button = (text: string, label = text) => {
   const control = document.createElement("button");
   control.type = "button";
@@ -33,21 +27,24 @@ export class TableControls {
   }>();
   private readonly popup = document.createElement("div");
   private drag: Drag | undefined;
-  private documentId: number | undefined;
-  private textEditor: TextCellEditor | undefined;
-  private textCommit: Promise<boolean> | undefined;
-  private activation = 0;
+  private readonly observer: MutationObserver;
+  private disposed = false;
 
   constructor(private readonly preview: HTMLElement, private readonly instant: HTMLElement,
-    private readonly load: (index: number, inline?: boolean) => Promise<EditSession>,
-    private readonly openLink: (url: string) => void, private readonly reportError: (error: unknown) => void) {
+    private readonly load: (index: number, inline?: boolean) => Promise<TableEditSession>,
+    private readonly text: TableTextEditor, private readonly openLink: (url: string) => void,
+    private readonly reportError: (error: unknown) => void) {
     this.popup.className = "table-popover table-editor-ui";
     this.popup.popover = "auto";
     this.popup.setAttribute("role", "dialog");
     this.popup.setAttribute("aria-label", "表格设置");
     document.body.append(this.popup);
-    const observer = new MutationObserver((records) => {
+    this.observer = new MutationObserver((records) => {
       for (const record of records) {
+        if (Array.from(record.removedNodes).some((node) => node instanceof HTMLInputElement && node.classList.contains("table-cell-input"))) {
+          const table = (record.target as Element).closest<HTMLTableElement>(markdownTable);
+          if (table) this.decorateTable(table);
+        }
         for (const node of record.addedNodes) {
           if (!(node instanceof Element)) continue;
           if (node instanceof HTMLTableElement && node.matches("table[data-md-table]")) this.decorateTable(node);
@@ -55,11 +52,10 @@ export class TableControls {
         }
       }
     });
-    for (const root of [preview, instant]) observer.observe(root, { childList: true, subtree: true });
+    for (const root of [preview, instant]) this.observer.observe(root, { childList: true, subtree: true });
   }
 
-  setFrontmatter(raw: string, documentId: number, redraw = true): void {
-    this.documentId = documentId;
+  setFrontmatter(raw: string, redraw = true): void {
     this.schemas = readTableSchemas(raw);
     if (!redraw) return;
     for (const root of [this.preview, this.instant]) {
@@ -67,52 +63,14 @@ export class TableControls {
     }
   }
 
-  get isComposing(): boolean { return this.textEditor?.composing === true; }
-
-  async editInsertedTable(table: HTMLTableElement): Promise<void> {
-    if (this.instant.hidden || !this.instant.contains(table)) return;
-    this.decorateTable(table);
-    const index = table.dataset.mdTable;
-    if (index === undefined) return;
-    table.tBodies[0]?.rows[0]?.cells[0]?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    await this.openTextEditor({ table: index, row: 0, column: 0 }, true);
-  }
-
-  tableScroll(index: number, position?: number): number {
-    const table = this.findTable(String(index));
-    if (!table) return 0;
-    this.decorateTable(table);
-    const frame = this.decorated.get(table)?.frame;
-    if (!frame) return 0;
-    if (position !== undefined) frame.scrollLeft = position;
-    return frame.scrollLeft;
-  }
-
-  finishTextEdit(): Promise<boolean> {
-    if (this.textCommit) return this.textCommit;
-    const editor = this.textEditor;
-    if (!editor) return Promise.resolve(true);
-    if (editor.composing) return Promise.resolve(false);
-    const value = editor.input.value;
-    const commit = editor.commit;
-    if (!commit || value === editor.original) {
-      this.closeTextEditor(editor);
-      return Promise.resolve(true);
-    }
-    editor.input.readOnly = true;
-    this.textCommit = Promise.resolve().then(() => commit(value)).then(() => {
-      this.closeTextEditor(editor);
-      return true;
-    }, (error: unknown) => {
-      editor.input.readOnly = false;
-      this.reportError(error);
-      return false;
-    }).finally(() => { this.textCommit = undefined; });
-    return this.textCommit;
+  dispose(): void {
+    this.disposed = true;
+    this.observer.disconnect();
+    this.popup.remove();
   }
 
   private decorateTable(table: HTMLTableElement, redraw = false): void {
-    if (!this.preview.contains(table) && !this.instant.contains(table)) return;
+    if ((!this.preview.contains(table) && !this.instant.contains(table)) || table.querySelector(".table-cell-input")) return;
     const editable = this.instant.contains(table);
     const schema = this.schemas[table.dataset.mdTable!]?.columns;
     const previous = this.decorated.get(table);
@@ -133,15 +91,10 @@ export class TableControls {
     const headers = Array.from(table.tHead?.rows[0]?.cells ?? []);
     if (!headers.length) return;
     const source = editable ? table.cloneNode(true) as HTMLTableElement : undefined;
-    const widget = document.createElement("div");
-    widget.className = "table-widget";
-    if (table.dataset.mdLine) widget.dataset.mdLine = table.dataset.mdLine;
-    const frame = document.createElement("div");
-    frame.className = "doc-table-frame";
+    const frame = frameTable(table);
+    const widget = frame.parentElement!;
+    widget.dataset.tableEnhanced = "";
     this.decorated.set(table, { source, schema: JSON.stringify(schema ?? {}), frame, widget });
-    table.replaceWith(widget);
-    widget.append(frame);
-    frame.append(table);
     const rows = Array.from(table.tBodies[0]?.rows ?? []);
     const columns = document.createElement("colgroup");
     table.prepend(columns);
@@ -189,12 +142,9 @@ export class TableControls {
         if (!editable) continue;
         cell.tabIndex = 0;
         const position = { table: table.dataset.mdTable!, row: rowIndex, column: index };
-        if (kind === "text") {
-          this.bindTextCell(cell, position, name);
-          continue;
-        }
+        if (kind === "text") continue;
         cell.addEventListener("pointerdown", (event) => {
-          if (!(event.target as Element).closest("button")) this.keepTextFocus(event);
+          if (!(event.target as Element).closest("button")) this.text.keepFocus(event);
         });
         cell.addEventListener("click", (event) => {
           if (!(event.target as HTMLElement).closest("button")) void this.editCell(position).catch(this.reportError);
@@ -228,12 +178,12 @@ export class TableControls {
     }
     const addColumn = button("+", "新增列");
     addColumn.classList.add("table-add-column");
-    addColumn.onpointerdown = (event) => this.keepTextFocus(event);
+    addColumn.onpointerdown = (event) => this.text.keepFocus(event);
     addColumn.onclick = () => this.change(table, (data) => data.insertColumn(data.headers.length));
     widget.append(addColumn);
     const addRow = button("+", "新增行");
     addRow.classList.add("table-add-row");
-    addRow.onpointerdown = (event) => this.keepTextFocus(event);
+    addRow.onpointerdown = (event) => this.text.keepFocus(event);
     widget.append(addRow);
     addRow.onclick = () => this.change(table, (data) => data.rows.push(data.headers.map(() => "")));
 
@@ -247,7 +197,7 @@ export class TableControls {
   private headerControls(table: HTMLTableElement, head: HTMLTableCellElement, index: number, column: HTMLElement): void {
     const menu = button("⋯", "列属性与操作");
     menu.classList.add("table-column-menu");
-    menu.onpointerdown = (event) => this.keepTextFocus(event);
+    menu.onpointerdown = (event) => this.text.keepFocus(event);
     menu.onclick = () => void this.editColumn(table.dataset.mdTable!, index).catch(this.reportError);
     head.append(menu);
     this.grip(table, "column", index, head);
@@ -256,7 +206,7 @@ export class TableControls {
     let drag: { x: number; width: number; old: string } | undefined;
     resize.onpointerdown = (event) => {
       if (event.button !== 0) return;
-      this.keepTextFocus(event);
+      this.text.keepFocus(event);
       resize.setPointerCapture(event.pointerId);
       drag = { x: event.clientX, width: head.getBoundingClientRect().width, old: column.style.width };
     };
@@ -309,7 +259,7 @@ export class TableControls {
 
   private change(table: HTMLTableElement, update: Change): void {
     if (this.popup.matches(":popover-open")) this.popup.hidePopover();
-    void this.finishTextEdit().then(async (finished) => {
+    void this.text.finish().then(async (finished) => {
       if (!finished) return;
       const { data, commit } = await this.session(table);
       update(data);
@@ -320,34 +270,8 @@ export class TableControls {
   private async session(table: HTMLTableElement, inline = false) {
     const index = Number(table.dataset.mdTable);
     const session = await this.load(index, inline);
+    if (this.disposed || !table.isConnected) throw new Error("当前表格已切换。");
     return { data: new MarkdownTable(index, session.source), commit: session.commit };
-  }
-
-  private bindTextCell(cell: HTMLTableCellElement, position: CellPosition, name: string): void {
-    cell.dataset.textCell = name;
-    const display = document.createElement("span");
-    display.className = "table-cell-value";
-    display.append(...cell.childNodes);
-    cell.append(display);
-    const open = () => { void this.openTextEditor(position); };
-    cell.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || !this.textEditor || this.textEditor.cell === cell || (event.target as Element).closest("button")) return;
-      // Capture the next cell before the current input blurs and its table is rendered again.
-      event.preventDefault();
-      open();
-    });
-    cell.addEventListener("click", (event) => {
-      if (!(event.target as Element).closest("button, input")) open();
-    });
-    cell.addEventListener("keydown", (event) => {
-      if (event.target !== cell || (event.key !== "Enter" && event.key !== "F2")) return;
-      event.preventDefault();
-      open();
-    });
-  }
-
-  private keepTextFocus(event: PointerEvent): void {
-    if (event.button === 0 && this.textEditor) event.preventDefault();
   }
 
   private findTable(index: string): HTMLTableElement | undefined {
@@ -359,82 +283,8 @@ export class TableControls {
     return this.findTable(table)?.tBodies[0]?.rows[row]?.cells[column];
   }
 
-  private async openTextEditor(position: CellPosition, selectContents = false): Promise<void> {
-    const documentId = this.documentId;
-    const request = ++this.activation;
-    if (this.textEditor && this.textEditor.cell === this.findCell(position)) return;
-    if (!await this.finishTextEdit() || this.documentId !== documentId || request !== this.activation) return;
-    const cell = this.findCell(position);
-    if (!cell?.hasAttribute("data-text-cell")) return;
-    const input = document.createElement("input");
-    input.type = "text";
-    input.className = "table-editor-ui table-cell-input";
-    input.setAttribute("aria-label", `编辑 ${cell.dataset.textCell}`);
-    input.spellcheck = false;
-    input.readOnly = true;
-    input.value = cell.querySelector(".table-cell-value")?.textContent ?? "";
-    const editor: TextCellEditor = { cell, input, composing: false };
-    this.textEditor = editor;
-    cell.append(input);
-    input.focus({ preventScroll: true });
-    input.addEventListener("blur", () => { void this.finishTextEdit(); });
-    input.addEventListener("compositionstart", () => { editor.composing = true; });
-    input.addEventListener("compositionend", () => {
-      editor.composing = false;
-      if (document.activeElement !== input) queueMicrotask(() => { void this.finishTextEdit(); });
-    });
-    input.addEventListener("keydown", (event) => {
-      if (event.isComposing || editor.composing) return;
-      if (event.key === "Escape" && !this.textCommit) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.closeTextEditor(editor);
-        cell.focus({ preventScroll: true });
-        return;
-      }
-      const next = event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey
-        ? this.adjacentCell(position, cell, event.shiftKey)
-        : event.key === "Enter" ? position : undefined;
-      if (!next) return;
-      event.preventDefault();
-      if (event.key === "Tab" && this.findCell(next)?.hasAttribute("data-text-cell")) void this.openTextEditor(next);
-      else void this.finishTextEdit().then((finished) => {
-        if (finished && this.documentId === documentId && document.activeElement === document.body) {
-          this.findCell(next)?.focus({ preventScroll: true });
-        }
-      });
-    });
-    try {
-      const { data, commit } = await this.session(cell.closest("table")!, true);
-      if (this.textEditor !== editor) return;
-      const { row, column } = position;
-      editor.original = input.value = data.rows[row][column];
-      editor.commit = (value) => commit(data.textCellEdit(row, column, value));
-      input.readOnly = false;
-      input.setSelectionRange(selectContents ? 0 : input.value.length, input.value.length);
-    } catch (error) {
-      if (this.textEditor !== editor) return;
-      this.closeTextEditor(editor);
-      this.reportError(error);
-    }
-  }
-
-  private adjacentCell(position: CellPosition, cell: HTMLTableCellElement, backwards: boolean): CellPosition | undefined {
-    const body = cell.parentElement?.parentElement as HTMLTableSectionElement | undefined;
-    if (!body) return undefined;
-    const cells = Array.from(body.rows).flatMap((row) => Array.from(row.cells));
-    const next = cells[cells.indexOf(cell) + (backwards ? -1 : 1)];
-    if (!next) return undefined;
-    return { table: position.table, row: (next.parentElement as HTMLTableRowElement).sectionRowIndex, column: next.cellIndex };
-  }
-
-  private closeTextEditor(editor: TextCellEditor): void {
-    if (this.textEditor === editor) this.textEditor = undefined;
-    editor.input.remove();
-  }
-
   private async editCell(position: CellPosition): Promise<void> {
-    if (!await this.finishTextEdit()) return;
+    if (!await this.text.finish()) return;
     const cell = this.findCell(position);
     if (!cell) return;
     const { row, column } = position;
@@ -502,7 +352,7 @@ export class TableControls {
   }
 
   private async editColumn(tableIndex: string, index: number): Promise<void> {
-    if (!await this.finishTextEdit()) return;
+    if (!await this.text.finish()) return;
     const table = this.findTable(tableIndex);
     const anchor = table?.tHead?.rows[0]?.cells[index]?.querySelector<HTMLElement>(".table-column-menu");
     if (!table || !anchor) return;
@@ -549,7 +399,7 @@ export class TableControls {
       action("降序", (model) => model.sort(index, true)), action("向右插入列", (model) => model.insertColumn(index + 1)), remove);
   }
 
-  private save(data: MarkdownTable, commit: EditSession["commit"]): void {
+  private save(data: MarkdownTable, commit: TableEditSession["commit"]): void {
     this.popup.hidePopover();
     void Promise.resolve().then(() => commit(data.edits())).catch(this.reportError);
   }

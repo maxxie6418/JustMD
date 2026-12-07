@@ -6,7 +6,7 @@ import type { Text } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import type { TextEdit, TextPoint } from "../../bridge/documents";
 import { fencedBlock, type Formatting } from "../formatting";
-import { newMarkdownTable } from "../table-data";
+import { newMarkdownTable } from "../table-text";
 import { slashPattern, type EditContext, type SlashContext } from "../edit-context";
 
 const blockPrefix = {
@@ -123,6 +123,16 @@ export class SourceEditor {
       effects: EditorView.scrollIntoView(position, { y: atEnd ? "end" : "start", yMargin: 28 }),
     });
     this.view.requestMeasure();
+  }
+
+  selectSource(from: TextPoint, to: TextPoint): void {
+    const { doc } = this.view.state;
+    const offset = (point: TextPoint) => {
+      const line = doc.line(Math.min(Math.max(1, point.line), doc.lines));
+      return line.from + Math.min(Math.max(0, point.column), line.length);
+    };
+    this.view.dispatch({ selection: { anchor: offset(from), head: offset(to) }, scrollIntoView: true });
+    this.view.focus();
   }
 
   async findRange(line: number, column: number, length: number, move = true): Promise<Range | undefined> {

@@ -114,6 +114,8 @@ body { grid-template-rows: var(--title-height) minmax(0, 1fr); overflow: hidden;
 #title-bar #enter-focus { width: 24px; height: 24px; display: grid; place-items: center; padding: 4px; margin-inline-end: 4px; border: 0; border-radius: 6px; }
 #title-bar #enter-focus[aria-pressed="true"] { color: var(--primary); background: var(--notice-primary-bg); }
 .file-name { flex: 0 1 auto; min-width: 0; margin-inline: 6px; font-size: 12px; }
+:is(#title-bar, #workspace-sidebar, #outline, .status-dock, .theme-picker-content, .document-properties, dialog, .bottom-dock) { user-select: none; }
+:is(input:not([type="checkbox"], [type="range"]), textarea, [contenteditable="true"]) { user-select: text; }
 [data-document-mode="tabs"]:not([data-focus="true"]) .file-name { display: none; }
 .title-menu, .editor-modes { position: relative; flex: none; font-size: 12px; }
 .title-menu summary, .editor-modes summary {

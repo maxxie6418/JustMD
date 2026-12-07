@@ -1336,6 +1336,10 @@ fn export_html(title: &str, content: &str) -> String {
       h1,h2,h3{{line-height:1.3}} a{{color:#2457aa}} img{{max-width:100%}}\
       table{{border-collapse:collapse;max-width:100%}}th,td{{border:1px solid #d4d4d8;padding:.3rem .6rem}}\
       pre{{white-space:pre-wrap;overflow-wrap:anywhere;padding:.65rem;background:#f4f4f5}} blockquote{{margin-left:0;border-left:3px solid #2457aa;padding-left:1rem}}\
+      math{{font-family:'Cambria Math',math}}.document-math-block{{display:block;text-align:center;margin:.8em 0;overflow-x:auto}}\
+      .document-toc ol{{list-style:none;padding:0}}.document-toc li{{margin-inline-start:calc(var(--toc-indent,0)*.9em)}}\
+      .document-footnotes{{margin-top:2em;border-top:1px solid #d4d4d8;padding-top:.75em}}\
+      .document-footnotes li>p:last-of-type{{display:inline}}.document-alert-title{{font-weight:650}}\
       @media print{{body{{max-width:none;margin:0}}h1,h2,h3{{break-after:avoid}}tr{{break-inside:avoid}}}}\
       </style></head><body>{content}</body></html>"
     )
@@ -1366,8 +1370,10 @@ pub async fn document_preview(
     window: Window,
     id: u64,
     version: u64,
+    obsidian: bool,
 ) -> Result<PreviewLayout, String> {
-    with_document(window, id, version, |document| {
+    with_document(window, id, version, move |document| {
+        document.session.set_obsidian(obsidian);
         Ok(document.session.preview_layout())
     })
     .await
@@ -1378,8 +1384,10 @@ pub async fn instant_layout(
     window: Window,
     id: u64,
     version: u64,
+    obsidian: bool,
 ) -> Result<InstantLayout, String> {
-    with_document(window, id, version, |document| {
+    with_document(window, id, version, move |document| {
+        document.session.set_obsidian(obsidian);
         Ok(document.session.instant_layout())
     })
     .await

@@ -1,6 +1,7 @@
 use std::{collections::HashMap, ops::Range};
 
-use pulldown_cmark::{BrokenLink, Event, Options, Parser, Tag, TagEnd, html};
+use crate::markdown_extras;
+use pulldown_cmark::{BlockQuoteKind, BrokenLink, Event, Options, Parser, Tag, TagEnd, html};
 use ropey::Rope;
 use unicase::UniCase;
 
@@ -18,7 +19,9 @@ pub struct Block {
     pub bytes: Range<usize>,
     pub kind: BlockKind,
     pub(crate) instant: InstantKind,
+    pub(crate) metadata: bool,
     nested_tables: usize,
+    decorated: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
@@ -58,6 +61,7 @@ pub struct InstantReference {
 pub struct InstantLayout {
     pub pages: Vec<InstantPage>,
     pub references: Vec<InstantReference>,
+    pub frontmatter: String,
 }
 
 #[derive(Debug)]
@@ -97,6 +101,9 @@ pub(crate) struct MarkdownIndex {
     pub tables: Vec<Range<usize>>,
     chunks: Vec<Range<usize>>,
     references: References,
+    footnotes: markdown_extras::Footnotes,
+    pub(crate) obsidian: bool,
+    wiki_pipes: Vec<usize>,
 }
 
 pub(crate) struct LocalEdit {
@@ -106,7 +113,31 @@ pub(crate) struct LocalEdit {
 
 impl MarkdownIndex {
     pub fn parse(text: &str) -> Self {
-        let parser = Parser::new_ext(text, options(true));
+        Self::with_obsidian(text, false)
+    }
+
+    pub fn with_obsidian(text: &str, obsidian: bool) -> Self {
+        let mut wiki_pipes = if obsidian {
+            markdown_extras::wiki_pipes(text)
+        } else {
+            Vec::new()
+        };
+        if !wiki_pipes.is_empty() {
+            let shadow = markdown_extras::TableMarkdown::new(text, 0, &wiki_pipes);
+            let tables = Parser::new_ext(&shadow.text, options(true))
+                .into_offset_iter()
+                .filter_map(|(event, range)| {
+                    matches!(event, Event::Start(Tag::Table(_))).then(|| shadow.original(range))
+                })
+                .collect::<Vec<_>>();
+            wiki_pipes.retain(|pipe| {
+                tables
+                    .get(tables.partition_point(|range| range.end <= *pipe))
+                    .is_some_and(|range| range.contains(pipe))
+            });
+        }
+        let shadow = markdown_extras::TableMarkdown::new(text, 0, &wiki_pipes);
+        let parser = Parser::new_ext(&shadow.text, options(true));
         let references = parser
             .reference_definitions()
             .iter()
@@ -120,7 +151,20 @@ impl MarkdownIndex {
                 )
             })
             .collect();
-        let (blocks, mut headings, tables) = scan(parser.into_offset_iter());
+        let (blocks, mut headings, tables) = scan(
+            parser
+                .into_offset_iter()
+                .map(|(event, range)| (event, shadow.original(range))),
+        );
+        let footnotes = if text.contains("[^") {
+            markdown_extras::Footnotes::scan(
+                Parser::new_ext(&shadow.text, options(true))
+                    .into_offset_iter()
+                    .map(|(event, range)| (event, shadow.original(range))),
+            )
+        } else {
+            markdown_extras::Footnotes::default()
+        };
         assign_heading_ids(&mut headings);
         let chunks = chunk_ranges(&blocks);
         Self {
@@ -129,6 +173,9 @@ impl MarkdownIndex {
             tables,
             chunks,
             references,
+            footnotes,
+            obsidian,
+            wiki_pipes,
         }
     }
 
@@ -138,6 +185,9 @@ impl MarkdownIndex {
         delta: isize,
         document_end: usize,
     ) -> Option<LocalEdit> {
+        if !self.footnotes.is_empty() || !self.wiki_pipes.is_empty() {
+            return None;
+        }
         let block = self
             .blocks
             .partition_point(|block| block.bytes.start < span.start)
@@ -152,6 +202,9 @@ impl MarkdownIndex {
         let old = &self.blocks[edit.block];
         let range = old.bytes.start..old.bytes.end.saturating_add_signed(edit.delta);
         let source = text.byte_slice(range.clone()).to_string();
+        if source.contains("[^") || self.obsidian && source.contains("[[") {
+            return false;
+        }
         let (mut blocks, mut headings, tables) =
             scan(slice_parser(&source, &self.references, range.start).into_offset_iter());
         if !tables.is_empty()
@@ -222,7 +275,11 @@ impl MarkdownIndex {
 
     pub fn render(&self, text: &Rope, chunk: usize) -> Option<String> {
         let bytes = self.chunks.get(chunk)?.clone();
-        Some(self.render_range(text, bytes, true, &mut |_| None))
+        let mut html = self.render_range(text, bytes, true, false, &mut |_| None);
+        if chunk + 1 == self.chunks.len() {
+            html.push_str(&self.render_footnotes(text, &mut |_| None));
+        }
+        Some(html)
     }
 
     pub fn render_entire(
@@ -231,7 +288,9 @@ impl MarkdownIndex {
         mark_lines: bool,
         image: &mut dyn FnMut(&str) -> Option<String>,
     ) -> String {
-        self.render_range(text, 0..text.len_bytes(), mark_lines, image)
+        let mut html = self.render_range(text, 0..text.len_bytes(), mark_lines, false, image);
+        html.push_str(&self.render_footnotes(text, image));
+        html
     }
 
     pub fn instant_layout(&self, text: &Rope) -> InstantLayout {
@@ -263,7 +322,11 @@ impl MarkdownIndex {
                 title: reference.title.clone(),
             })
             .collect();
-        InstantLayout { pages, references }
+        InstantLayout {
+            pages,
+            references,
+            frontmatter: String::new(),
+        }
     }
 
     pub fn instant_pieces(&self, text: &Rope, range: Range<usize>) -> Vec<InstantPiece> {
@@ -281,16 +344,22 @@ impl MarkdownIndex {
             if position < start {
                 pieces.push(trivia(text, position..start));
             }
-            let kind = if (start..end) == block.bytes {
+            let raw = normalized(text, start..end);
+            let kind = if raw.trim().eq_ignore_ascii_case("[TOC]")
+                || (raw.trim().starts_with("$$") && raw.trim().ends_with("$$"))
+            {
+                InstantKind::Readonly
+            } else if (start..end) == block.bytes {
                 block.instant
             } else {
                 InstantKind::Readonly
             };
-            let html = (kind == InstantKind::Readonly || block.nested_tables > 0)
-                .then(|| self.render_range(text, start..end, false, &mut |_| None));
+            let html =
+                (kind == InstantKind::Readonly || block.nested_tables > 0 || block.decorated)
+                    .then(|| self.render_range(text, start..end, false, false, &mut |_| None));
             pieces.push(InstantPiece {
                 kind,
-                raw: normalized(text, start..end),
+                raw,
                 html,
                 nested_tables: block.nested_tables,
             });
@@ -299,7 +368,25 @@ impl MarkdownIndex {
         if position < range.end {
             pieces.push(trivia(text, position..range.end));
         }
+        if range.end == text.len_bytes() && !self.footnotes.is_empty() {
+            pieces.push(InstantPiece {
+                kind: InstantKind::Readonly,
+                raw: String::new(),
+                html: Some(self.render_footnotes(text, &mut |_| None)),
+                nested_tables: 0,
+            });
+        }
         pieces
+    }
+
+    fn render_footnotes(
+        &self,
+        text: &Rope,
+        image: &mut dyn FnMut(&str) -> Option<String>,
+    ) -> String {
+        self.footnotes.section(text, |bytes| {
+            self.render_range(text, bytes, false, true, image)
+        })
     }
 
     fn render_range(
@@ -307,9 +394,11 @@ impl MarkdownIndex {
         text: &Rope,
         bytes: Range<usize>,
         mark_lines: bool,
+        note_body: bool,
         image: &mut dyn FnMut(&str) -> Option<String>,
     ) -> String {
         let source = text.byte_slice(bytes.clone()).to_string();
+        let shadow = markdown_extras::TableMarkdown::new(&source, bytes.start, &self.wiki_pipes);
         let mut headings = self.headings[self
             .headings
             .partition_point(|heading| heading.byte < bytes.start)..]
@@ -317,9 +406,20 @@ impl MarkdownIndex {
             .peekable();
         let mut table_ids = Vec::new();
         let mut depth = 0;
-        let events = slice_parser(&source, &self.references, bytes.start)
+        let mut toc = false;
+        let mut note_depth = None;
+        let events = slice_parser(&shadow.text, &self.references, bytes.start)
             .into_offset_iter()
+            .map(|(event, range)| (event, shadow.original(range)))
             .flat_map(|(event, range)| {
+                let starts_note = matches!(event, Event::Start(Tag::FootnoteDefinition(_)));
+                let ends_note = matches!(event, Event::End(TagEnd::FootnoteDefinition));
+                if starts_note && !note_body {
+                    note_depth = Some(depth);
+                }
+                let start_toc = depth == 0
+                    && matches!(event, Event::Start(Tag::Paragraph))
+                    && source[range.clone()].trim().eq_ignore_ascii_case("[TOC]");
                 let block = depth == 0
                     && matches!(
                         event,
@@ -332,17 +432,59 @@ impl MarkdownIndex {
                     Event::End(_) => depth -= 1,
                     _ => (),
                 }
-                let marker = (mark_lines && block).then(|| {
+                let marker = (mark_lines && block && note_depth.is_none()).then(|| {
                     let line = text.byte_to_line(bytes.start + range.start) + 1;
                     (
                         Event::Html(format!("<!--justmd-line:{line}-->").into()),
                         range.clone(),
                     )
                 });
+                let alert = match event {
+                    Event::Start(Tag::BlockQuote(Some(kind))) if note_depth.is_none() => {
+                        let title = match kind {
+                            BlockQuoteKind::Note => "Note",
+                            BlockQuoteKind::Tip => "Tip",
+                            BlockQuoteKind::Important => "Important",
+                            BlockQuoteKind::Warning => "Warning",
+                            BlockQuoteKind::Caution => "Caution",
+                        };
+                        Some((
+                            Event::Html(
+                                format!("<div class=\"document-alert-title\">{title}</div>").into(),
+                            ),
+                            range.clone(),
+                            true,
+                        ))
+                    }
+                    _ => None,
+                };
+                let rendered = if let Some(note) = note_depth {
+                    if depth == note {
+                        note_depth = None;
+                    }
+                    None
+                } else if note_body && (starts_note || ends_note) {
+                    None
+                } else if start_toc {
+                    toc = true;
+                    Some((
+                        Event::Html(markdown_extras::toc(&self.headings, text).into()),
+                        range,
+                        true,
+                    ))
+                } else if toc {
+                    if depth == 0 {
+                        toc = false;
+                    }
+                    None
+                } else {
+                    Some((event, range, false))
+                };
                 // Generated markers bypass the escaping applied to source HTML below.
                 [
                     marker.map(|(marker, range)| (marker, range, true)),
-                    Some((event, range, false)),
+                    rendered,
+                    alert,
                 ]
                 .into_iter()
                 .flatten()
@@ -350,6 +492,25 @@ impl MarkdownIndex {
             .map(|(event, range, marker)| match event {
                 Event::Html(_) if marker => event,
                 Event::Html(value) | Event::InlineHtml(value) => Event::Text(value),
+                Event::FootnoteReference(_) => {
+                    let raw = &source[range.clone()];
+                    self.footnotes
+                        .reference(bytes.start + range.start, raw, text.len_lines())
+                        .map_or_else(
+                            || Event::Text(raw.into()),
+                            |html| Event::InlineHtml(html.into()),
+                        )
+                }
+                Event::InlineMath(tex) | Event::DisplayMath(tex) => {
+                    let display = source[range.clone()].starts_with("$$");
+                    let location = markdown_extras::location(
+                        text,
+                        bytes.start + range.start..bytes.start + range.end,
+                    );
+                    Event::InlineHtml(
+                        markdown_extras::math(&tex, &source[range], display, &location).into(),
+                    )
+                }
                 Event::Start(Tag::Table(alignment)) => {
                     let byte = bytes.start + range.start;
                     table_ids.push(
@@ -456,8 +617,12 @@ fn trivia(text: &Rope, range: Range<usize>) -> InstantPiece {
 }
 
 fn options(document_start: bool) -> Options {
-    let mut options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_OLD_FOOTNOTES
+        | Options::ENABLE_GFM;
     options.set(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS, document_start);
     options
 }
@@ -518,14 +683,16 @@ fn scan<'a>(
                         | Tag::BlockQuote(_)
                         | Tag::List(_)
                         | Tag::CodeBlock(_) => InstantKind::Editable,
-                        Tag::MetadataBlock(_) => InstantKind::Hidden,
+                        Tag::MetadataBlock(_) | Tag::FootnoteDefinition(_) => InstantKind::Hidden,
                         _ => InstantKind::Readonly,
                     };
                     blocks.push(Block {
                         bytes,
                         kind,
                         instant,
+                        metadata: matches!(tag, Tag::MetadataBlock(_)),
                         nested_tables: 0,
+                        decorated: false,
                     });
                 } else if let Some(block) = blocks.last_mut() {
                     if matches!(tag, Tag::Table(_)) {
@@ -554,6 +721,14 @@ fn scan<'a>(
             Event::SoftBreak | Event::HardBreak if heading.is_some() => {
                 heading.as_mut().unwrap().text.push(' ');
             }
+            Event::InlineMath(tex) | Event::DisplayMath(tex) if depth > 0 => {
+                if let Some(block) = blocks.last_mut() {
+                    block.decorated = true;
+                }
+                if let Some(heading) = heading.as_mut() {
+                    heading.text.push_str(&tex);
+                }
+            }
             Event::Html(_) | Event::InlineHtml(_) if depth > 0 && !in_table => {
                 if let Some(block) = blocks.last_mut()
                     && block.instant == InstantKind::Editable
@@ -561,11 +736,18 @@ fn scan<'a>(
                     block.instant = InstantKind::Readonly;
                 }
             }
+            Event::FootnoteReference(_) if depth > 0 => {
+                if let Some(block) = blocks.last_mut() {
+                    block.decorated = true;
+                }
+            }
             _ if depth == 0 => blocks.push(Block {
                 bytes,
                 kind: BlockKind::Other,
                 instant: InstantKind::Readonly,
+                metadata: false,
                 nested_tables: 0,
+                decorated: false,
             }),
             _ => (),
         }

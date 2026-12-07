@@ -129,10 +129,12 @@
 }
 .status-details::before { content: ""; position: absolute; inset: auto 0 -7px; height: 7px; }
 #save-details::before { inset: -7px 0 auto; }
-.status-details span:nth-child(odd) { color: var(--muted-foreground); }
-.status-details span:nth-child(even) { text-align: end; }
+.status-details > span:nth-child(odd) { color: var(--muted-foreground); }
+.status-details > span:nth-child(even) { text-align: end; }
 .document-details { bottom: calc(100% + 6px); left: 0; width: min(208px, 85vw); transform: translateY(4px); }
-.document-details span:nth-last-child(-n+2) { padding-top: 4px; border-top: 1px solid var(--border); }
+.document-details > span:nth-child(n+7) { padding-top: 4px; border-top: 1px solid var(--border); }
+.document-properties-placement, .status-properties { grid-column: 1 / -1; }
+.document-properties-placement { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .capsule-info:hover .document-details, .capsule-info:focus-within .document-details { visibility: visible; opacity: 1; transform: none; }
 .notice-stack { position: relative; flex: 1; min-width: 0; }
 .external-notice { width: fit-content; max-width: 100%; pointer-events: auto; }

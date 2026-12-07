@@ -53,9 +53,9 @@ groups.push(
   ] }] },
 );
 const bodySettings = [
-  range("body-size", "字号", 14, 12, 24),
-  range("body-line", "行高", 1.72, 1.35, 2.2, "", .01),
-  range("body-gap", "段落间距", 20, 0, 40),
+  range("body-size", "字号", 15, 12, 24),
+  range("body-line", "行高", 1.68, 1.35, 2.2, "", .01),
+  range("body-gap", "段落间距", 16, 0, 40),
   range("body-alpha", "透明度", 92, 60, 100, "%"),
 ];
 const sections = groups.flatMap((group) => group.sections);

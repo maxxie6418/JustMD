@@ -79,6 +79,8 @@ export interface PreviewLayout {
   anchors: { id: string; chunk: number; line: number; level: number; title: string }[];
   firstHtml: string;
   tableFrontmatter: string;
+  frontmatter: string;
+  obsidian: boolean;
 }
 
 export interface TableSource {
@@ -86,6 +88,7 @@ export interface TableSource {
   lastLine: number;
   source: string;
   frontmatter: string;
+  obsidian: boolean;
 }
 
 export interface InstantPage {
@@ -104,6 +107,7 @@ export interface InstantPiece {
 export interface InstantLayout {
   pages: InstantPage[];
   references: { label: string; href: string; title: string }[];
+  frontmatter: string;
 }
 
 export interface TextPoint {
@@ -190,16 +194,16 @@ export function readSearchHtml({ id, version }: DocumentInfo) {
   return invoke<string>("document_search_html", { id, version });
 }
 
-export function readPreview({ id, version }: DocumentInfo) {
-  return invoke<PreviewLayout>("document_preview", { id, version });
+export function readPreview({ id, version }: DocumentInfo, obsidian: boolean) {
+  return invoke<PreviewLayout>("document_preview", { id, version, obsidian });
 }
 
 export function readOutline({ id, version }: DocumentInfo) {
   return invoke<PreviewLayout["anchors"]>("document_outline", { id, version });
 }
 
-export function readInstantLayout({ id, version }: DocumentInfo) {
-  return invoke<InstantLayout>("instant_layout", { id, version });
+export function readInstantLayout({ id, version }: DocumentInfo, obsidian: boolean) {
+  return invoke<InstantLayout>("instant_layout", { id, version, obsidian });
 }
 
 export function readInstantPage({ id, version }: DocumentInfo, { firstLine, endLine }: InstantPage) {

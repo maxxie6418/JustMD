@@ -198,12 +198,40 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outli
 #instant[data-gutters="true"] :is(h3, h4, h5, h6):hover::before { content: "###"; }
 #instant[data-gutters="true"] blockquote:hover::before { content: ">"; }
 .markdown-preview { font-size: 15px; line-height: 1.75; }
-.markdown-preview h1, .markdown-preview h2, .markdown-preview h3 { line-height: 1.35; scroll-margin-top: 24px; }
+.markdown-preview :is(h1, h2, h3, h4, h5, h6) { line-height: 1.35; scroll-margin-top: 24px; }
 .markdown-preview h1 { margin: 0 0 18px; font-size: 29px; padding-bottom: 9px; border-bottom: 1px solid var(--border); }
 .markdown-preview h2 { margin: 24px 0 10px; font-size: 22px; }
 .markdown-preview h3 { margin: 20px 0 8px; font-size: 17px; }
+.markdown-preview :is(h4, h5, h6) { margin: 16px 0 6px; padding-inline-start: 0; font-size: 1em; }
 .markdown-preview p, .markdown-preview pre, .markdown-preview ul, .markdown-preview ol { margin: 0 0 16px; }
 .markdown-preview blockquote { border-inline-start: 3px solid color-mix(in srgb, var(--primary) 85%, transparent); margin: 0 0 20px; padding-inline-start: 15px; color: var(--muted-foreground); }
+.markdown-preview blockquote:not(blockquote blockquote, [class^="markdown-alert-"]) > p:first-child::before {
+  content: "“" / "";
+  margin-inline-end: .25em;
+  color: var(--primary);
+}
+.document-math math { font-family: "Cambria Math", math; }
+.document-math-block { display: block; margin-block: .65em; overflow-x: auto; text-align: center; }
+#instant .document-math { cursor: pointer; }
+.document-math:focus-visible { outline: 1px solid var(--primary); outline-offset: 2px; }
+.document-toc { margin-block: 1em; padding-inline-start: .75em; border-inline-start: 1px solid var(--border); }
+.markdown-preview .document-toc ol { margin: 0; padding: 0; list-style: none; }
+.document-toc li { padding-inline-start: calc(var(--toc-indent, 0) * .9em); }
+.document-footnotes { margin-block: 2em 1em; padding-block-start: .75em; border-block-start: 1px solid var(--border); font-size: .9em; }
+.markdown-preview .document-footnotes h2 { font-size: 1em; margin-top: 0; }
+.document-footnotes li > p:last-of-type { display: inline; }
+.document-footnote-reference a { text-decoration: none; }
+.document-footnote-back { margin-inline-start: .35em; }
+
+.document-properties { margin: 20px 24px 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--foreground); font-size: 12px; }
+.document-properties summary { color: var(--muted-foreground); cursor: pointer; }
+.document-property-body { display: grid; gap: 6px; margin-top: 8px; min-width: 0; }
+.document-property-row { display: grid; grid-template-columns: minmax(72px, 1fr) minmax(0, 2fr); align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.document-property-key, .document-property-row > span:first-child { color: var(--muted-foreground); }
+.document-property-row :is(input, button), .document-property-body button { width: fit-content; max-width: 100%; }
+.document-property-tags, .document-property-body form { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.document-property-tag { display: inline-flex; align-items: center; gap: .3em; padding-inline: .4em; border-radius: 5px; background: var(--accent); }
+.document-property-body :is(input:not([type="checkbox"]), select) { min-width: 0; max-width: 100%; padding: 3px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--background); color: var(--foreground); }
 .markdown-preview a[href]:not([href=""]) { color: var(--primary); text-underline-offset: 3px; }
 .markdown-preview img { max-width: 100%; }
 .markdown-preview hr { border: 0; border-top: 1px solid var(--border); margin-block: 24px; }

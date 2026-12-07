@@ -11,10 +11,11 @@ import { estimateHeight, ViewportSections, type ReadingAnchor, type ReadingBlock
 import { isBlankParagraph, lineBreaks, makeReferences, MarkdownPage, schema } from "./markdown";
 import { editLink } from "./link-editor";
 import type { Formatting } from "../formatting";
-import { newMarkdownTable } from "../table-data";
+import { newMarkdownTable } from "../table-text";
+import { frameTables, markdownTable } from "../table-frame";
 import { slashPattern, type EditContext, type SlashContext } from "../edit-context";
 import type { DocumentImages } from "../document-images";
-import { editableQuote, type ObsidianView } from "../obsidian";
+import { editableQuote, standardAlertDecorations, type ObsidianView } from "../obsidian";
 import { codeTokens } from "../code-tokens";
 import { editableCodeBlock, waitForMermaid } from "../code-blocks";
 import "prosemirror-view/style/prosemirror.css";
@@ -467,8 +468,8 @@ export class InstantView {
       editable: () => this.editable,
       attributes: { "aria-label": "Markdown 即时编辑", spellcheck: "false" },
       nodeViews: {
-        protected_block: protectedBlock, list_item: listItem,
-        ...(this.obsidian ? { blockquote: editableQuote } : {}),
+        protected_block: protectedBlock, list_item: listItem, rendered_inline: renderedInline,
+        blockquote: (node, view, getPos) => editableQuote(node, view, getPos, this.obsidian !== undefined),
         code_block: (node) => editableCodeBlock(node, this.notify),
         image: (node) => this.images.nodeView(node.attrs.src, node.attrs.alt, node.attrs.title),
       },
@@ -535,9 +536,7 @@ export class InstantView {
         },
         props: { decorations(state) { return this.getState(state); } },
       }),
-      ...(this.obsidian ? [new Plugin({
-        props: { decorations: (state) => this.obsidian!.decorations(state) },
-      })] : []),
+      new Plugin({ props: { decorations: (state) => this.obsidian?.decorations(state) ?? standardAlertDecorations(state) } }),
       inputRules({ rules: [
         textblockTypeInputRule(/^(#{1,6}) $/, nodes.heading, (match) => ({ level: match[1].length })),
         wrappingInputRule(/^\s*> $/, nodes.blockquote),
@@ -626,10 +625,32 @@ function protectedBlock(node: PMNode): NodeView {
   dom.hidden = node.attrs.hidden;
   if (node.attrs.html) dom.append(template.content);
   else dom.textContent = node.attrs.raw;
-  if (!dom.querySelector("table[data-md-table]")) dom.title = "在源码模式中编辑此区块";
+  labelFormulas(dom);
+  const table = dom.querySelector<HTMLTableElement>(markdownTable);
+  if (table) {
+    frameTables(dom);
+    const firstCell = table.tBodies[0]?.rows[0]?.cells[0];
+    if (firstCell) firstCell.tabIndex = 0;
+  } else dom.title = "在源码模式中编辑此区块";
   return {
     dom,
     stopEvent: (event: Event) => event.target instanceof Element && Boolean(event.target.closest(".table-editor-ui")),
     ignoreMutation: (mutation) => mutation.type !== "selection",
   };
+}
+
+function renderedInline(node: PMNode): NodeView {
+  const dom = document.createElement("span");
+  dom.contentEditable = "false";
+  dom.innerHTML = node.attrs.html;
+  labelFormulas(dom);
+  return { dom, stopEvent: (event) => event.type !== "copy", ignoreMutation: () => true };
+}
+
+function labelFormulas(dom: HTMLElement): void {
+  for (const formula of dom.querySelectorAll<HTMLElement>("[data-md-edit]")) {
+    formula.tabIndex = 0;
+    formula.setAttribute("role", "button");
+    formula.setAttribute("aria-label", "编辑公式源码");
+  }
 }

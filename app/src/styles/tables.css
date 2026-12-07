@@ -1,55 +1,3 @@
-.table-widget {
-  --table-header-bg: transparent;
-  --table-header-border: color-mix(in srgb, var(--foreground) 12%, transparent);
-  --table-row-border: color-mix(in srgb, var(--foreground) 5.5%, transparent);
-  --table-row-hover: color-mix(in srgb, var(--foreground) 2.5%, transparent);
-  --table-cell-divider: transparent;
-  --table-header-divider: transparent;
-  --table-body-padding: 8px;
-  --table-header-padding: 8px;
-  position: relative;
-  min-inline-size: 0;
-  margin-block: 12px;
-}
-#app[data-ui-style] .table-widget .doc-table-frame {
-  overflow: auto hidden;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--card);
-}
-#document-sheet .markdown-preview table[data-md-table] {
-  position: relative;
-  width: 100%;
-  max-width: none;
-  border-collapse: collapse;
-  color: var(--foreground);
-  font-size: 12px;
-  line-height: 16px;
-}
-#document-sheet .markdown-preview .table-widget table[data-md-table] { margin: 0; }
-.markdown-preview table[data-md-table] :is(th, td) {
-  position: relative;
-  padding-inline: 12px;
-  border: 0;
-  border-inline-end: 1px solid var(--table-cell-divider);
-  vertical-align: middle;
-}
-.markdown-preview table[data-md-table] :is(th, td):last-child { border-inline-end: 0; }
-.markdown-preview table[data-md-table] th {
-  padding-block: var(--table-header-padding);
-  text-align: start;
-  font-weight: 500;
-  white-space: nowrap;
-  border-inline-end-color: var(--table-header-divider);
-}
-.markdown-preview table[data-md-table] :is(td, th)[style*="center"] { text-align: center; }
-.markdown-preview table[data-md-table] :is(td, th)[style*="right"] { text-align: right; }
-.markdown-preview table[data-md-table] td { padding-block: var(--table-body-padding); overflow-wrap: anywhere; }
-.markdown-preview table[data-md-table] thead { background: var(--table-header-bg); }
-.markdown-preview table[data-md-table] thead tr { border-bottom: 1px solid var(--table-header-border); }
-.markdown-preview table[data-md-table] tbody tr:not(:last-child) { border-bottom: 1px solid var(--table-row-border); }
-.markdown-preview table[data-md-table] tbody tr:hover { background: var(--table-row-hover); }
-.markdown-preview table[data-md-table] td:empty::after { content: "\00a0"; }
 .markdown-preview table[data-md-table] th[data-column-icon]::before {
   content: attr(data-column-icon);
   margin-inline-end: 6px;
@@ -58,56 +6,11 @@
   opacity: .55;
 }
 #instant .table-widget { --table-header-divider: color-mix(in srgb, var(--foreground) 6%, transparent); }
-#instant .table-widget th { padding-inline-end: 24px; }
+#instant .table-widget[data-table-enhanced] th { padding-inline-end: 24px; }
 /* Match the edit-mode column menu space in preview so column boundaries don't move. */
-#preview .table-widget th { padding-inline-end: 24px; }
+#preview .table-widget[data-table-enhanced] th { padding-inline-end: 24px; }
 
-#app[data-ui-style="seamless"] .table-widget .doc-table-frame { border-color: transparent; }
-#app[data-ui-style="sheet"] .table-widget .doc-table-frame { border-radius: 5px; background: var(--paper-sheet); }
-#app[data-ui-style="sheet"] .table-widget { --table-header-bg: color-mix(in srgb, var(--secondary) 65%, transparent); --table-body-padding: 6px; }
-#app[data-ui-style="editorial"] .table-widget {
-  --table-header-border: color-mix(in srgb, var(--foreground) 34%, transparent);
-  --table-row-border: transparent;
-  --table-row-hover: color-mix(in srgb, var(--secondary) 50%, transparent);
-  --table-body-padding: 9px;
-  --table-header-padding: 9px;
-}
-#app[data-ui-style="editorial"] .table-widget .doc-table-frame { border-inline: 0; border-radius: 0; background: transparent; }
-#app[data-ui-style="flat"] .table-widget {
-  --table-header-bg: var(--sidebar);
-  --table-cell-divider: var(--border);
-  --table-header-divider: var(--border);
-  --table-body-padding: 6px;
-}
-#app[data-ui-style="flat"] .table-widget .doc-table-frame { border-radius: var(--style-radius-md); background: var(--content); }
-#app[data-ui-style="soft"] .table-widget {
-  --table-header-bg: color-mix(in srgb, var(--primary) 6%, var(--secondary));
-  --table-header-border: var(--subtle-rule);
-  --table-row-border: var(--subtle-rule);
-  --table-row-hover: color-mix(in srgb, var(--primary) 4%, transparent);
-  --table-body-padding: 9px;
-  --table-header-padding: 9px;
-}
-#app[data-ui-style="enterprise"] .table-widget { --table-header-bg: var(--secondary); --table-cell-divider: var(--subtle-rule); }
-#app[data-ui-style="enterprise"] .table-widget th { font-weight: 600; }
-#app[data-ui-style="enterprise"] .table-widget tbody tr:nth-child(even):not(:hover) { background: color-mix(in srgb, var(--secondary) 42%, transparent); }
-#app[data-ui-style="glass"] .table-widget { --table-header-bg: color-mix(in srgb, var(--secondary) 60%, transparent); }
-#app[data-ui-style="mono"] .table-widget {
-  --table-header-bg: var(--secondary);
-  --table-cell-divider: var(--subtle-rule);
-  --table-header-divider: var(--subtle-rule);
-  --table-body-padding: 6px;
-}
-#app[data-ui-style="mono"] .table-widget .doc-table-frame { border-radius: var(--style-radius-sm); }
-#app[data-ui-style="craft"] .table-widget {
-  --table-header-bg: var(--secondary);
-  --table-header-border: var(--subtle-rule);
-  --table-row-border: var(--subtle-rule);
-  --table-body-padding: 9px;
-  --table-header-padding: 9px;
-}
 .table-cell-placeholder { color: var(--placeholder, var(--muted-foreground)); }
-.table-cell-value { display: block; min-block-size: 16px; }
 .table-widget td[data-column-type="date"] { font-family: var(--mono-font); font-variant-numeric: tabular-nums; }
 
 .table-tag { --default-tag-bg: color-mix(in srgb, var(--primary) 13%, var(--background)); display: inline-block; margin: 1px 4px 1px 0; padding: 0 7px; border-radius: 5px; color: var(--table-tag-fg, var(--foreground)); background: var(--table-tag-bg, var(--default-tag-bg)); font-size: 12px; }
@@ -131,13 +34,13 @@
   transition: opacity var(--motion), color var(--motion), background-color var(--motion), border-color var(--motion);
 }
 
-#instant .table-widget::before,
-#instant .table-widget::after {
+#instant .table-widget[data-table-enhanced]::before,
+#instant .table-widget[data-table-enhanced]::after {
   content: "";
   position: absolute;
 }
-#instant .table-widget::before { inset-block: 0; inset-inline-start: 100%; inline-size: 14px; }
-#instant .table-widget::after { inset-block-start: 100%; inset-inline: 25%; block-size: 14px; }
+#instant .table-widget[data-table-enhanced]::before { inset-block: 0; inset-inline-start: 100%; inline-size: 14px; }
+#instant .table-widget[data-table-enhanced]::after { inset-block-start: 100%; inset-inline: 25%; block-size: 14px; }
 
 .table-column-menu { inset-block-start: 50%; inset-inline-end: 5px; translate: 0 -50%; inline-size: 16px; block-size: 16px; opacity: .35; pointer-events: auto; }
 .table-column-grip { inset-block-start: 0; inset-inline-start: 50%; translate: -50% 0; inline-size: 20px; block-size: 10px; }
@@ -202,23 +105,6 @@ th:hover :is(.table-column-menu, .table-column-grip, .table-resize),
   color: var(--foreground);
 }
 :is(.table-add-row, .table-add-column):is(:hover, :focus-visible) { border-color: var(--primary); background: var(--card); color: var(--primary); }
-#instant td[tabindex] { cursor: text; }
-.table-cell-input {
-  position: absolute;
-  inset: 0;
-  box-sizing: border-box;
-  width: 100%;
-  height: 100%;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 0;
-  outline: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: inherit;
-}
-td:has(> .table-cell-input) > .table-cell-value { visibility: hidden; }
 .table-popover { position: fixed; inset: auto; margin: 0; padding: 8px; width: min(230px, calc(100vw - 12px)); max-height: 80vh; overflow: auto; border: 1px solid var(--border); border-radius: 9px; background: var(--card); color: var(--foreground); box-shadow: 0 8px 24px #14151730; }
 .table-popover:popover-open { display: grid; gap: 4px; animation: appear-down var(--motion) both; }
 .table-popover :is(input, select) { width: 100%; padding: 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--background); color: var(--foreground); }

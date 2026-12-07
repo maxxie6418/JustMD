@@ -120,6 +120,7 @@
           <section class="preference-group" aria-labelledby="settings-extensions">
             <h3 id="settings-extensions">扩展</h3>
             <label>Obsidian 语法<input id="opt-obsidian-syntax" type="checkbox" /></label>
+            <label>交互表格<input id="opt-interactive-tables" type="checkbox" /></label>
             <label>Mermaid 图表渲染器
               <select id="mermaid-renderer" class="appearance-select">
                 <option value="mermaid">Mermaid（默认）</option>
@@ -229,7 +230,7 @@
         <div id="top-format-slot" class="format-slot"></div>
         <div class="dock-appearance" role="group" aria-label="文档外观">
           <button id="dock-body-layout" class="dock-size-button" type="button" aria-expanded="false" aria-controls="theme-picker-menu" title="调整正文与段落">
-            <span class="dock-size-label">字号</span><span data-body-size>14 px</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+            <span class="dock-size-label">字号</span><span data-body-size>15 px</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
           </button>
           <div class="toolbar-theme-group">
             <button id="dock-theme-picker" class="toolbar-theme-btn" type="button" aria-expanded="false" aria-controls="theme-picker-menu" title="打开主题风格">
@@ -273,6 +274,7 @@
       </div>
       <div id="document-sheet" hidden>
       <div id="rounded-text-selection" aria-hidden="true"></div>
+      <details id="document-properties" class="document-properties" hidden></details>
       <article id="preview" class="document-column markdown-preview" aria-label="Markdown 预览" hidden></article>
       <div id="instant" class="document-column markdown-preview" aria-label="Markdown 即时编辑画布" data-gutters="true" hidden></div>
       <div id="source" class="document-column" hidden></div>
@@ -297,11 +299,13 @@
       <div class="status-dock">
       <div id="status-capsule" class="capsule-info" hidden>
         <button id="document-status" class="dock-pill" type="button" aria-describedby="document-details"></button>
-        <div id="document-details" class="status-details document-details" role="tooltip">
+        <div id="document-details" class="status-details document-details">
           <span>预计阅读</span><span id="document-reading-time"></span>
           <span>当前模式</span><span id="document-mode-detail"></span>
           <span>文档宽度</span><span id="document-width-detail"></span>
           <span>编码格式</span><span id="document-format-detail"></span>
+          <label class="document-properties-placement">在文档头部显示属性<input id="head-properties" type="checkbox" /></label>
+          <div id="status-properties" class="status-properties" aria-label="文档属性" hidden></div>
         </div>
       </div>
       <div id="notice-stack" class="notice-stack">

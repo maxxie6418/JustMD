@@ -93,11 +93,13 @@ impl DiskSnapshot {
 pub struct SaveBuffer {
     pub(crate) text: Rope,
     pub(crate) bom: bool,
+    pub(crate) obsidian: bool,
 }
 
 impl SaveBuffer {
     pub fn render_html(&self, mut image: impl FnMut(&str) -> Option<String>) -> String {
-        let index = crate::markdown::MarkdownIndex::parse(&self.text.to_string());
+        let index =
+            crate::markdown::MarkdownIndex::with_obsidian(&self.text.to_string(), self.obsidian);
         index.render_entire(&self.text, false, &mut image)
     }
 }

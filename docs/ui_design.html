@@ -1464,6 +1464,10 @@
                     <span>Obsidian 语法</span>
                     <input id="opt-obsidian-syntax" type="checkbox" class="w-4 h-4 accent-[var(--primary,#2563eb)]" />
                   </label>
+                  <label class="preference-row">
+                    <span>交互表格</span>
+                    <input id="opt-interactive-tables" type="checkbox" class="w-4 h-4 accent-[var(--primary,#2563eb)]" />
+                  </label>
                 </section>
                 <section class="preference-group" aria-labelledby="pref-editing">
                   <h3 id="pref-editing">编辑与提示</h3>
@@ -2698,6 +2702,9 @@
     };
     const prototypePropertiesLocationKey = 'justmd.prototypePropertiesLocation';
     try { state.showPropertiesInDocument = localStorage.getItem(prototypePropertiesLocationKey) !== 'status'; } catch {}
+    const interactiveTablesKey = 'justmd.prototypeInteractiveTables';
+    let interactiveTables = false;
+    try { interactiveTables = localStorage.getItem(interactiveTablesKey) === 'true'; } catch {}
 
     // --- DOM Refs ---
     const el = {
@@ -3920,6 +3927,14 @@
       if (!doc.tableData) return '';
       const { headers, alignments, rows, schema = [] } = doc.tableData;
       const isEdit = state.appMode === 'edit' && state.editSubMode === 'wysiwyg';
+      if (!interactiveTables) {
+        const cellStyle = i => `style="text-align:${['left', 'center', 'right'].includes(alignments[i]) ? alignments[i] : 'left'}"`;
+        return `<div class="doc-table-frame overflow-x-auto"><table id="doc-active-table" class="prototype-md-table w-full text-sm">
+          <thead><tr>${headers.map((header, i) => `<th ${cellStyle(i)} scope="col">${escapeHtml(header)}</th>`).join('')}</tr></thead>
+          <tbody>${rows.map((row, r) => `<tr>${row.map((value, c) =>
+            `<td ${cellStyle(c)}${isEdit ? ` contenteditable="true" spellcheck="false" data-text-row="${r}" data-text-col="${c}"` : ''}>${escapeHtml(value)}</td>`
+          ).join('')}</tr>`).join('')}</tbody></table></div>`;
+      }
       const yamlPart = generateTableYAML(doc);
       const mdLines = (yamlPart ? yamlPart : '') + [
         `| ${headers.join(' | ')} |`,
@@ -6753,6 +6768,15 @@
     };
 
     const obsidianSyntaxKey = 'justmd.prototypeObsidianSyntax';
+    const interactiveTablesToggle = document.getElementById('opt-interactive-tables');
+    interactiveTablesToggle.checked = interactiveTables;
+    interactiveTablesToggle.onchange = () => {
+      interactiveTables = interactiveTablesToggle.checked;
+      try { localStorage.setItem(interactiveTablesKey, String(interactiveTables)); } catch {}
+      const scroll = el.canvasScroll.scrollTop;
+      renderDocument();
+      el.canvasScroll.scrollTop = scroll;
+    };
     try { el.optObsidianSyntax.checked = localStorage.getItem(obsidianSyntaxKey) === 'true'; } catch {}
     const obsidianSkin = document.createElement('style');
     obsidianSkin.textContent = prototypeObsidianStyles;

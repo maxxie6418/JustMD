@@ -56,37 +56,35 @@
         <div class="menu-panel view-menu">
           <section class="view-section" aria-label="外观样式">
             <button id="view-theme-picker" type="button" class="menu-row" aria-expanded="false" aria-controls="theme-picker-menu">
-              <span>主题与配色</span><span class="view-theme-value"><i aria-hidden="true"></i><span data-appearance-summary></span></span>
+              <span>主题风格</span><span class="view-theme-value view-value"><i aria-hidden="true"></i><span data-appearance-summary></span></span>
             </button>
-            <label class="menu-row"><span>文档字体</span><select class="appearance-select" data-document-font></select></label>
-            <button id="setting-body-layout" type="button" class="menu-row" aria-controls="body-layout-panel" hidden><span>正文与段落</span><span data-body-size>14 px</span></button>
-            <label class="menu-row"><span>毛玻璃效果</span><input id="glass-setting" type="checkbox" /></label>
-            <button id="open-reading-styles" type="button" class="menu-row" aria-haspopup="dialog">自定义文档样式…</button>
+            <button id="view-reading-styles" type="button" class="menu-row" aria-haspopup="dialog">自定义文档样式</button>
+            <fieldset class="view-color-modes"><legend>明暗主题</legend>
+              <button type="button" data-color-mode="light">浅色</button>
+              <button type="button" data-color-mode="dark">深色</button>
+              <button type="button" data-color-mode="auto">跟随系统</button>
+            </fieldset>
           </section>
           <section class="view-section" aria-label="阅读画布">
             <fieldset><legend>正文宽度 <output id="view-width"></output></legend>
               <button type="button" data-width="600">窄</button><button type="button" data-width="760">标准</button>
               <button type="button" data-width="960">宽</button><button type="button" data-width="full">全宽</button>
             </fieldset>
-            <button id="toggle-paper" type="button" class="menu-row" aria-pressed="false">纸张模式 <span id="view-paper-state"></span></button>
+            <button id="toggle-paper" type="button" class="menu-row" aria-pressed="false">纸张模式 <span id="view-paper-state" class="view-value"></span></button>
           </section>
           <section class="view-section" aria-label="工作台组件">
-            <button id="toggle-sidebar" type="button" class="menu-row" aria-expanded="false" aria-controls="workspace-sidebar">文档树侧栏 <span id="view-sidebar-state"></span></button>
+            <button id="toggle-sidebar" type="button" class="menu-row" aria-expanded="false" aria-controls="workspace-sidebar">文档树侧栏 <span id="view-sidebar-state" class="view-value"></span></button>
             <label class="menu-row">右侧大纲
               <select id="view-outline" class="appearance-select"><option value="ruler">刻度尺</option><option value="outline">大纲</option><option value="hidden">隐藏</option></select>
             </label>
             <label class="menu-row">编辑工具栏
               <select id="view-dock" class="appearance-select"><option value="top">固定顶部</option><option value="bottom">底部浮动</option><option value="hidden">隐藏</option></select>
             </label>
-            <button id="toggle-status" type="button" class="menu-row" aria-pressed="true">字数胶囊 <span id="view-status-state"></span></button>
+            <button id="toggle-status" type="button" class="menu-row" aria-pressed="true">字数胶囊 <span id="view-status-state" class="view-value"></span></button>
           </section>
           <section class="view-section">
             <button id="view-focus" type="button" class="menu-row" hidden>专注模式</button>
             <button id="show-home" type="button" class="menu-row" hidden>返回首页</button>
-            <details id="extra-edit-commands" hidden>
-              <summary class="menu-row">其他编辑命令</summary>
-              <div id="extra-edit-actions"></div>
-            </details>
           </section>
         </div>
       </details>
@@ -135,19 +133,6 @@
             <label>即时编辑语法提示<input id="instant-gutters" type="checkbox" checked /></label>
             <label>持续保留仅提示信息<input id="keep-notices" type="checkbox" /></label>
           </section>
-          <details class="reading-font-controls">
-            <summary>按语种调整字体</summary>
-            <label for="reading-font-cjk">中文
-              <select id="reading-font-cjk" class="appearance-select">
-                <option value="system">系统默认</option><option value="noto">Noto Sans SC</option><option value="wenkai">霞鹜文楷 Lite</option>
-              </select>
-            </label>
-            <label for="reading-font-latin">英文
-              <select id="reading-font-latin" class="appearance-select">
-                <option value="system">系统默认</option><option value="noto">Noto Sans</option><option value="wenkai">霞鹜文楷 Lite</option>
-              </select>
-            </label>
-          </details>
           </div>
         </div>
       </details>
@@ -239,17 +224,16 @@
         <div id="sidebar-resize" class="resize-handle" role="separator" tabindex="0" aria-label="文档树宽度" aria-orientation="vertical" aria-valuemin="180" aria-valuemax="460"></div>
       </aside>
       <div id="reader-region">
+      <div class="document-drop-overlay" aria-hidden="true"></div>
       <div id="top-dock" class="top-dock" hidden>
         <div id="top-format-slot" class="format-slot"></div>
         <div class="dock-appearance" role="group" aria-label="文档外观">
-          <span class="dock-font-sample" aria-hidden="true">Aa 文</span>
-          <label><span>字体</span><select data-document-font class="appearance-select" aria-label="文档字体" title="文档字体"></select></label>
-          <button id="dock-body-layout" class="dock-size-button" type="button" aria-expanded="false" aria-controls="body-layout-panel" title="调整正文与段落">
+          <button id="dock-body-layout" class="dock-size-button" type="button" aria-expanded="false" aria-controls="theme-picker-menu" title="调整正文与段落">
             <span class="dock-size-label">字号</span><span data-body-size>14 px</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
           </button>
           <div class="toolbar-theme-group">
-            <button id="dock-theme-picker" class="toolbar-theme-btn" type="button" aria-expanded="false" aria-controls="theme-picker-menu" title="选择主题风格与配色">
-              <span class="dock-size-label">外观</span><span class="theme-mini-dot" aria-hidden="true"></span>
+            <button id="dock-theme-picker" class="toolbar-theme-btn" type="button" aria-expanded="false" aria-controls="theme-picker-menu" title="打开主题风格">
+              <span class="dock-size-label">主题</span><span class="theme-mini-dot" aria-hidden="true"></span>
               <span data-appearance-summary></span><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m4 6 4 4 4-4"/></svg>
             </button>
             <button id="dock-color-mode" class="toolbar-mode-toggle" type="button">
@@ -257,7 +241,6 @@
               <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
             </button>
           </div>
-          <button id="dock-reading-styles" type="button" aria-label="预览并自定义文档样式" title="预览并自定义文档样式" aria-haspopup="dialog">样式…</button>
         </div>
         <button id="dock-to-bottom" class="move-dock" type="button" title="切换为底部浮动工具栏" aria-label="切换为底部浮动工具栏">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="7" y="14" width="10" height="3" rx="1" fill="currentColor" stroke="none"/></svg>
@@ -266,20 +249,25 @@
       <section id="html-reader" class="html-reader" aria-label="离线 HTML 阅读区" hidden>
         <p id="html-reader-status" role="status"></p>
       </section>
-      <main id="reading-canvas" tabindex="0" aria-label="阅读画布">
+      <main id="reading-canvas" tabindex="-1" aria-label="阅读画布">
       <div id="welcome" class="welcome">
         <div class="welcome-brand">
           <img class="welcome-logo" src="./src-tauri/icons/icon.png?no-inline" width="60" height="60" alt="" />
-          <h1>JustMD</h1>
+          <div class="welcome-brand-heading">
+            <h1>JustMD</h1>
+            <span id="welcome-version" class="welcome-version"></span>
+          </div>
         </div>
         <div class="welcome-actions">
-          <button id="welcome-open" class="welcome-primary" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1M3 7v12h16l3-9H5z"/></svg>打开文件</button>
+          <button id="welcome-open" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1M3 7v12h16l3-9H5z"/></svg>打开文件</button>
           <button id="welcome-new" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建文档</button>
         </div>
-        <p class="welcome-drop-hint">也可以将文档拖到这里打开</p>
-        <section id="welcome-recents" class="welcome-recents" aria-labelledby="welcome-recents-title" hidden>
-          <h2 id="welcome-recents-title">最近打开</h2>
-          <ul id="welcome-recent-list"></ul>
+        <section id="welcome-recents" class="welcome-recents" aria-labelledby="welcome-recents-trigger" hidden>
+          <button id="welcome-recents-trigger" class="welcome-recents-trigger" type="button" aria-expanded="false" aria-controls="welcome-recent-list">
+            最近打开
+            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6 4 4 4-4"/></svg>
+          </button>
+          <ul id="welcome-recent-list" hidden></ul>
         </section>
         <p id="core-status" role="status">正在连接文档内核…</p>
       </div>
@@ -329,16 +317,57 @@
       </div>
       </div>
     </div>
-    <div id="theme-picker-menu" popover aria-label="主题与配色">
-      <section aria-labelledby="theme-style-heading">
-        <div class="theme-picker-heading"><h2 id="theme-style-heading">主题风格</h2><span data-style-name></span></div>
-        <div class="style-preview-grid" role="group" aria-label="主题风格"></div>
-      </section>
-      <section aria-labelledby="theme-palette-heading">
-        <div class="theme-picker-heading"><h2 id="theme-palette-heading">主题色</h2><span data-palette-name></span></div>
-        <div class="palette-groups" role="group" aria-label="主题色"></div>
-      </section>
-    </div>
+    <aside id="theme-picker-menu" popover aria-labelledby="theme-picker-title">
+      <header class="theme-picker-header">
+        <h2 id="theme-picker-title">主题风格</h2>
+        <button id="close-theme-picker" type="button" aria-label="关闭主题风格" title="关闭（Esc）">×</button>
+      </header>
+      <article id="theme-appearance-example" class="theme-appearance-example markdown-preview" aria-label="样式范例" hidden>
+        <div class="theme-example-label">样式范例</div>
+        <div class="preview-chunk">
+          <h1>阅读与排版</h1>
+          <p>中英文混排示例。A clear layout makes long documents easier to read.</p>
+          <h2>段落与标题</h2>
+          <p>用标题划分章节，用段落组织信息。字号、行高和间距的变化会显示在这里。</p>
+          <blockquote><p>阅读时，可以根据需要调整文字和背景的对比度。</p></blockquote>
+          <ul><li><strong>粗体</strong>标出重点，<code>inline code</code>单独呈现。</li></ul>
+        </div>
+      </article>
+      <div class="theme-picker-content">
+        <section aria-labelledby="theme-style-heading">
+          <div class="theme-picker-heading"><h3 id="theme-style-heading">界面风格</h3><span data-style-name></span></div>
+          <div class="style-preview-grid" role="group" aria-labelledby="theme-style-heading"></div>
+        </section>
+        <section aria-labelledby="theme-palette-heading">
+          <div class="theme-picker-heading"><h3 id="theme-palette-heading">主题色</h3><span>浅色与深色各选一种</span></div>
+          <div class="palette-groups" role="group" aria-labelledby="theme-palette-heading"></div>
+        </section>
+        <section aria-labelledby="theme-font-heading">
+          <div class="theme-picker-heading"><h3 id="theme-font-heading">字体</h3></div>
+          <div class="theme-font-row">
+              <label for="reading-font-cjk">中文字体</label>
+              <select id="reading-font-cjk" class="appearance-select" data-font-stepper>
+                <option value="system">系统默认</option><option value="noto">Noto Sans SC</option><option value="wenkai">霞鹜文楷 Lite</option>
+                <option value="xiaowei">站酷小薇体</option><option value="misans">MiSans 小米字体</option>
+              </select>
+          </div>
+          <div class="theme-font-row">
+              <label for="reading-font-latin">英文字体</label>
+              <select id="reading-font-latin" class="appearance-select" data-font-stepper>
+                <option value="system">系统默认</option><option value="noto">Noto Sans</option><option value="wenkai">霞鹜文楷 Lite</option>
+                <option value="inter">Inter</option><option value="lora">Lora</option><option value="misans">MiSans Latin</option>
+                <option value="jetbrains">JetBrains Mono</option><option value="cascadia">Cascadia Mono</option><option value="plex">IBM Plex Mono</option>
+              </select>
+          </div>
+        </section>
+        <section id="body-layout-panel" aria-labelledby="body-layout-title">
+          <div class="theme-picker-heading"><h3 id="body-layout-title">正文与段落</h3><button id="reset-body-layout" class="theme-picker-action" type="button">恢复默认</button></div>
+          <div class="body-layout-values"></div>
+          <p id="body-layout-source-hint" hidden>在预览或即时编辑中查看排版变化。</p>
+          <button id="open-reading-styles" class="theme-picker-action" type="button" aria-haspopup="dialog">自定义文档样式…</button>
+        </section>
+      </div>
+    </aside>
     <section id="document-find" aria-label="文内查找" hidden>
       <div class="document-find-field">
         <input id="document-find-input" type="search" aria-label="查找当前文档" placeholder="查找当前文档" autocomplete="off" />
@@ -361,11 +390,6 @@
       <div id="emoji-picker-panel" role="tabpanel"><div id="emoji-picker-grid"></div></div>
       <div id="emoji-picker-tabs" role="tablist" aria-label="Emoji 分类"></div>
     </section>
-    <section id="body-layout-panel" class="body-layout-panel" popover aria-labelledby="body-layout-title">
-      <header><h2 id="body-layout-title">正文与段落</h2><button id="reset-body-layout" type="button">恢复默认</button></header>
-      <div class="body-layout-values"></div>
-      <p id="body-layout-source-hint" hidden>在预览或即时编辑中查看排版变化。</p>
-    </section>
     <dialog id="about-dialog" aria-labelledby="about-title">
       <header>
         <img src="./src-tauri/icons/icon.png?no-inline" width="28" height="28" alt="" />
@@ -373,20 +397,48 @@
         <form method="dialog"><button id="about-close" autofocus title="关闭（Esc）" aria-label="关闭关于页">✕</button></form>
       </header>
       <dl>
-        <div>
+        <div class="about-version-group">
           <dt>项目版本</dt>
           <dd>
             <div class="about-version-row">
               <span id="about-version">—</span>
               <button id="about-update-action" type="button" hidden>检查更新</button>
+              <span id="about-update-status" role="status"></span>
+              <progress id="about-update-progress" aria-label="安装包下载进度" hidden></progress>
+              <div id="about-update-info" hidden>
+                <button type="button" aria-label="更新说明" aria-describedby="about-update-notes">ⓘ</button>
+                <div id="about-update-notes" role="tooltip"></div>
+              </div>
             </div>
-            <p id="about-update-status" role="status"></p>
-            <p id="about-update-notes" hidden></p>
-            <progress id="about-update-progress" aria-label="安装包下载进度" hidden></progress>
           </dd>
         </div>
         <div><dt>GitHub 仓库</dt><dd><a id="about-github" href="https://github.com/maxxie6418/JustMD">https://github.com/maxxie6418/JustMD</a></dd></div>
         <div><dt>Obsidian 语法文档</dt><dd><a id="about-obsidian" href="https://obsidian.md/help/syntax">https://obsidian.md/help/syntax</a></dd></div>
+        <div>
+          <dt>字体与许可</dt>
+          <dd class="about-fonts">
+            <details>
+              <summary>11 款内置字体（含 MiSans）</summary>
+              <p>开源 · <a href="https://openfontlicense.org/open-font-license-official-text/">SIL OFL 1.1</a></p>
+              <ul>
+                <li><a href="https://fonts.google.com/noto/specimen/Noto+Sans+SC">Noto Sans SC</a></li>
+                <li><a href="https://fonts.google.com/noto/specimen/Noto+Sans">Noto Sans</a></li>
+                <li><a href="https://github.com/lxgw/LxgwWenKai-Lite">霞鹜文楷 Lite</a></li>
+                <li><a href="https://github.com/googlefonts/zcool-xiaowei">站酷小薇体</a></li>
+                <li><a href="https://github.com/rsms/inter">Inter</a></li>
+                <li><a href="https://github.com/cyrealtype/Lora-Cyrillic">Lora</a></li>
+                <li><a href="https://github.com/JetBrains/JetBrainsMono">JetBrains Mono</a></li>
+                <li><a href="https://github.com/microsoft/cascadia-code">Cascadia Mono</a></li>
+                <li><a href="https://github.com/IBM/plex">IBM Plex Mono</a></li>
+              </ul>
+              <p>小米科技有限责任公司提供 · <a href="https://hyperos.mi.com/font/download">小米字体许可</a></p>
+              <ul>
+                <li><a href="https://hyperos.mi.com/font/details/sc">MiSans</a></li>
+                <li><a href="https://hyperos.mi.com/font/details/latin">MiSans Latin</a></li>
+              </ul>
+            </details>
+          </dd>
+        </div>
       </dl>
     </dialog>
     <dialog id="conflict-dialog" class="conflict-dialog" aria-labelledby="conflict-title">

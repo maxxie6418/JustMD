@@ -133,11 +133,6 @@
     }
     .toolbar-body-size:hover,
     .toolbar-body-size[aria-expanded="true"] { background: var(--accent, #f4f4f5); }
-    #body-layout-menu {
-      width: min(280px, calc(100cqw - 16px));
-      max-height: calc(100cqh - 54px);
-      overflow-y: auto;
-    }
     .body-layout-row {
       display: grid;
       grid-template-columns: 52px minmax(0, 1fr) 48px;
@@ -146,19 +141,18 @@
       min-height: 29px;
     }
     .body-layout-row output { text-align: end; }
-    #app.is-home #view-body-layout { display: none; }
-    .toolbar-font-sample {
-      display: none;
-      padding-inline: 6px;
-      color: var(--muted-foreground, #71717a);
-      font-size: 14px;
-      font-family: var(--doc-font-family, var(--theme-doc-font-family, inherit));
-    }
+    #app .doc-styled code, #source-editor { font-family: var(--document-code-font, "Cascadia Code", Consolas, monospace); }
     @container edit-toolbar (min-width: 600px) {
-      .toolbar-appearance-label, .toolbar-font-sample { display: inline; }
+      .toolbar-appearance-label { display: inline; }
     }
     .view-section + .view-section { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border, #e4e4e7); }
-    #menu-view { max-height: calc(100cqh - 44px); overflow-y: auto; }
+    #menu-view { max-height: calc(100cqh - 44px); padding-inline: 5px; overflow-y: auto; }
+    .view-color-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 0; padding: 0 3px 4px; border: 0; }
+    .view-color-modes legend { padding: 4px 7px; color: var(--muted-foreground); }
+    .view-color-modes button { padding: 3px 6px; border-radius: 5px; }
+    .view-color-modes button:hover { background: var(--accent); }
+    #menu-file { padding-inline: 5px; }
+    #menu-file > button, #menu-file #file-export-trigger { padding-inline: 7px; }
     .view-menu-row {
       display: flex;
       align-items: center;
@@ -166,18 +160,15 @@
       gap: 8px;
       width: 100%;
       min-height: 29px;
-      padding: 3px 12px;
+      padding: 3px 7px;
       text-align: start;
     }
-    button.view-menu-row:hover { background: var(--accent, #f4f4f5); }
-    .view-value { color: var(--muted-foreground, #71717a); }
     #menu-file kbd { color: var(--muted-foreground, #71717a); font: 10px Consolas, monospace; }
     #menu-file button:disabled { color: var(--muted-foreground, #71717a); opacity: .6; }
     #menu-file button:disabled:hover { background: transparent; }
     #topbar:has(#menu-file:not(.hidden)) { z-index: 60; }
     #file-export { position: relative; }
     #file-export[data-side="left"] #file-export-trigger svg { transform: rotate(180deg); }
-    #file-export-trigger[aria-expanded="true"] { background: var(--accent, #f4f4f5); }
     #file-export-menu {
       position: absolute;
       z-index: 1;
@@ -198,8 +189,8 @@
     }
     #file-export-menu button:is(:hover, :focus-visible) { background: var(--accent, #f4f4f5); }
     .preference-group + .preference-group { padding-top: 12px; border-top: 1px solid var(--border, #e4e4e7); }
-    .preference-group h3 { margin: 0 0 6px; font-weight: 650; }
-    .preference-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; }
+    .preference-group h3 { margin: 0 6px 6px; font-weight: 650; }
+    .preference-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; padding-inline: 6px; }
     #proto-toggle-open { --glass-radius: 8px; }
     .glass-enabled :is(#style-editor-drawer, #notice-detail-modal) {
       -webkit-backdrop-filter: blur(2px);
@@ -224,12 +215,33 @@
     }
     :is(#notice-detail-modal, #about-dialog)[open] { display: flex; }
     :is(#notice-detail-modal, #about-dialog)::backdrop { background: transparent; }
-    .about-version-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-    #about-update-action { min-height: 24px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--primary); font-size: 12px; }
-    #about-update-action:hover { background: var(--accent); }
-    #about-update-status, #about-update-notes { margin: 6px 0 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
-    #about-update-status:empty { display: none; }
-    #about-update-notes { max-height: min(28vh, 180px); overflow: auto; white-space: pre-wrap; }
+    #about-dialog, #about-card { scrollbar-width: none; }
+    #about-dialog dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; line-height: 16px; }
+    .about-version-group { margin-block-end: calc(3lh - 12px); }
+    .about-version-row { position: relative; display: flex; align-items: center; gap: 6px; min-height: 24px; }
+    #about-update-action { flex: none; min-height: 24px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--primary); font-size: 12px; white-space: nowrap; }
+    #about-update-action:not([aria-disabled="true"]):hover { background: var(--accent); }
+    #about-update-action[aria-disabled="true"] { color: var(--muted-foreground); cursor: wait; }
+    #about-update-status { min-width: 0; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #about-update-info { flex: none; }
+    #about-update-info > button { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--muted-foreground); font-size: 15px; }
+    #about-update-info > button:hover { color: var(--primary); }
+    #about-update-notes {
+      position: absolute;
+      z-index: 1;
+      inset: 100% 0 auto;
+      display: none;
+      max-height: min(28vh, 140px);
+      overflow: auto;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--card);
+      box-shadow: 0 4px 14px #0002;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+    }
+    #about-update-info:is(:hover, :focus-within) #about-update-notes { display: block; }
     #about-card {
       width: min(26rem, 100%);
       max-height: 100%;
@@ -396,7 +408,9 @@
       padding-right: 2px;
     }
     #notice-pill-shell.hidden, #info-notices:empty { display: none; }
-    #bottom-left-dock.notices-above-toolbar #notice-capsule-wrap {
+    #bottom-left-dock.notices-stacked #notice-capsule-wrap {
+      position: absolute;
+      inset-inline: 0;
       bottom: var(--notice-lift);
     }
     #info-notices {
@@ -612,13 +626,22 @@
 
     /* Drag resize handles */
     .resize-handle-line {
+      width: 1px;
+      border-radius: 1px;
+      background: linear-gradient(to bottom, transparent, var(--resize-guide) min(48px, 18%), var(--resize-guide) max(calc(100% - 48px), 82%), transparent);
+      --resize-guide: color-mix(in srgb, var(--primary) 30%, transparent);
       opacity: 0;
       transition: opacity 140ms ease;
     }
-    .resize-handle:hover .resize-handle-line,
-    .resize-handle.is-dragging .resize-handle-line {
+    .resize-handle:is(:hover, :focus-visible, .is-dragging) .resize-handle-line { opacity: 1; }
+    .resize-handle:is(:focus-visible, .is-dragging) .resize-handle-line {
+      --resize-guide: color-mix(in srgb, var(--primary) 46%, transparent);
+    }
+    #doc-container:has(:is(#resize-left, #resize-right).is-dragging) :is(#resize-left, #resize-right) .resize-handle-line {
+      --resize-guide: color-mix(in srgb, var(--primary) 46%, transparent);
       opacity: 1;
     }
+    @media (forced-colors: active) { .resize-handle-line { background: Highlight; } }
 
     /* Continuous Paper Sheet Mode (Theme-agnostic paper border & stacked edge thickness, no page-break gaps) */
     #app:has(#canvas-scroll.is-paper-mode) {
@@ -918,7 +941,7 @@
       min-width: 0;
       overflow: auto;
       padding: 24px;
-      background: var(--background, #fff);
+      background: var(--thumb-canvas-bg, var(--content, var(--background, #fff)));
     }
     #welcome-screen:not([hidden]) { display: flex; }
     .welcome-content { width: min(100%, 400px); margin: auto; }
@@ -938,22 +961,35 @@
       font-size: 13px;
       font-weight: 550;
     }
-    .welcome-actions button:hover, .welcome-recent-list button:hover { background: var(--accent, #f4f4f5); }
-    .welcome-actions #welcome-open {
-      color: var(--primary, #2563eb);
-      border-color: color-mix(in srgb, var(--primary, #2563eb) 24%, var(--border, #e4e4e7));
-      background: color-mix(in srgb, var(--primary, #2563eb) 9%, var(--background, #fff));
-    }
-    .welcome-actions #welcome-open:hover { background: color-mix(in srgb, var(--primary, #2563eb) 16%, var(--background, #fff)); }
+    .welcome-recent-list button:hover { background: var(--accent, #f4f4f5); }
     #welcome-screen button:focus-visible { outline: 2px solid var(--primary, #2563eb); outline-offset: -2px; }
-    #welcome-recents { margin-top: 27px; }
-    #welcome-recents h2 {
-      margin: 0 0 7px;
-      color: var(--muted-foreground, #71717a);
-      font-size: 12px;
+    #welcome-recents { position: relative; margin-top: 27px; }
+    .welcome-recents-trigger {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      gap: 6px;
+      padding: 5px 8px;
+      border: 0;
+      font-size: 14px;
+      font-weight: 700;
     }
-    .welcome-recent-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border, #e4e4e7); }
-    .welcome-recent-list li { border-bottom: 1px solid var(--border, #e4e4e7); }
+    .welcome-recents-trigger svg { color: var(--muted-foreground, #71717a); }
+    .welcome-recents-trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
+    .welcome-recent-list {
+      position: absolute;
+      z-index: 1;
+      inset: 100% 0 auto;
+      max-block-size: min(176px, 36vh);
+      overflow: auto;
+      list-style: none;
+      margin: 0;
+      padding: 2px 0;
+      border-radius: var(--style-radius-md, 8px);
+      background: var(--thumb-canvas-bg, var(--content, var(--background, #fff)));
+    }
+    .welcome-recent-empty { padding: 8px; color: var(--muted-foreground, #71717a); font-size: 12px; }
     .welcome-recent-list button {
       display: flex;
       align-items: center;
@@ -962,10 +998,15 @@
       min-height: 34px;
       padding: 6px 8px;
       border-radius: 4px;
-      font-size: 13px;
+      color: var(--muted-foreground, #71717a);
+      font-size: 12px;
       text-align: left;
     }
+    .welcome-recent-list button:is(:hover, :focus-visible) { color: var(--foreground, #18181b); }
     .welcome-recent-list svg { flex: none; color: var(--muted-foreground, #71717a); }
+    @container workbench (max-height: 500px) {
+      .welcome-recent-list { inset-block: auto 100%; }
+    }
     @container workbench (max-height: 430px) {
       #welcome-screen { padding: 16px 24px; }
       .welcome-brand { gap: 5px; }
@@ -1314,37 +1355,29 @@
             </button>
             <div id="menu-view" class="menu-dropdown hidden absolute left-0 mt-1 w-60 rounded-lg border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] shadow-lg py-1 z-50 text-xs">
               <section class="view-section" aria-label="外观样式">
-                <button id="view-theme-picker" type="button" class="view-menu-row" aria-controls="theme-picker-menu">
-                  <span>主题与配色</span>
+                <button id="view-theme-picker" type="button" class="view-menu-row" aria-expanded="false" aria-controls="theme-picker-menu">
+                  <span>主题风格</span>
                   <span class="inline-flex items-center gap-1.5 view-value">
                     <span class="theme-mini-dot" aria-hidden="true"></span>
                     <span data-appearance-summary>无界 · 纯白</span>
                   </span>
                 </button>
-                <label class="view-menu-row">
-                  <span>文档字体</span>
-                  <select data-appearance="font" class="appearance-select"></select>
-                </label>
-                <button id="view-body-layout" type="button" class="view-menu-row" aria-controls="body-layout-menu">
-                  <span>正文与段落</span><span data-body-size-display class="view-value">15 px</span>
-                </button>
-                <label class="view-menu-row cursor-pointer">
-                  <span>毛玻璃效果</span>
-                  <input id="opt-glass" type="checkbox" class="w-4 h-4 accent-[var(--primary,#2563eb)] cursor-pointer" />
-                </label>
-                <button id="btn-open-style-editor" type="button" class="view-menu-row text-[var(--primary,#2563eb)]">
-                  <span>自定义文档样式…</span>
-                </button>
+                <button id="view-open-style-editor" type="button" class="view-menu-row" aria-haspopup="dialog">自定义文档样式</button>
+                <fieldset class="view-color-modes"><legend>明暗主题</legend>
+                  <button type="button" data-color-mode="light">浅色</button>
+                  <button type="button" data-color-mode="dark">深色</button>
+                  <button type="button" data-color-mode="auto">跟随系统</button>
+                </fieldset>
               </section>
               <section class="view-section" aria-label="阅读画布">
-                <div class="px-3 py-1 text-[var(--muted-foreground,#71717a)]">正文宽度 <span id="menu-width-readout" class="font-mono">760px</span></div>
-                <div class="px-2 pb-1 grid grid-cols-4 gap-1">
+                <div class="px-2 py-1 text-[var(--muted-foreground,#71717a)]">正文宽度 <span id="menu-width-readout" class="font-mono">760px</span></div>
+                <div class="px-1 pb-1 grid grid-cols-4 gap-1">
                   <button data-preset="600" class="width-preset py-1 rounded hover:bg-[var(--accent,#f4f4f5)] text-center">窄</button>
                   <button data-preset="760" class="width-preset py-1 rounded hover:bg-[var(--accent,#f4f4f5)] text-center">标准</button>
                   <button data-preset="960" class="width-preset py-1 rounded hover:bg-[var(--accent,#f4f4f5)] text-center">宽</button>
                   <button data-preset="9999" class="width-preset py-1 rounded hover:bg-[var(--accent,#f4f4f5)] text-center">全宽</button>
                 </div>
-                <button id="act-toggle-paper" type="button" class="view-menu-row">
+                <button id="act-toggle-paper" type="button" class="view-menu-row" aria-pressed="false">
                   <span>纸张模式</span><span id="lbl-paper-state" class="view-value">关闭</span>
                 </button>
               </section>
@@ -1364,7 +1397,7 @@
                     <option value="top">固定顶部</option><option value="float">底部浮动</option><option value="none">隐藏</option>
                   </select>
                 </label>
-                <button id="act-toggle-status" type="button" class="view-menu-row">
+                <button id="act-toggle-status" type="button" class="view-menu-row" aria-pressed="true">
                   <span>字数胶囊</span><span id="lbl-status-state" class="view-value">显示中</span>
                 </button>
               </section>
@@ -1385,7 +1418,7 @@
                 <span class="font-semibold text-[var(--foreground,#18181b)]">偏好设置</span>
                 <button id="btn-close-settings" class="p-1 rounded hover:bg-[var(--accent,#f4f4f5)] text-[var(--muted-foreground,#71717a)]">✕</button>
               </div>
-              <div class="p-3.5 space-y-3 max-h-[75cqh] overflow-y-auto">
+              <div class="px-2 py-3.5 space-y-3 max-h-[75cqh] overflow-y-auto">
                 <section class="preference-group" aria-labelledby="pref-documents">
                   <h3 id="pref-documents">文件与保存</h3>
                   <label class="preference-row">
@@ -1630,18 +1663,22 @@
 
           <!-- Right Edge Drag-to-Resize Handle for Document Tree Sidebar -->
           <div id="sidebar-resize-handle" class="resize-handle hidden absolute right-0 top-0 bottom-0 w-2.5 -mr-1 cursor-ew-resize items-center justify-center z-40" title="按住左右拖动调整文档树宽度">
-            <div class="resize-handle-line w-0.5 h-full bg-[var(--primary,#2563eb)]"></div>
+            <div class="resize-handle-line h-full"></div>
           </div>
         </aside>
 
         <!-- Center Canvas + Pushed Top Edit Toolbar + Unified Right Outline + Bottom-Left Status Capsule -->
-        <div class="flex-1 relative flex min-w-0 min-h-0 bg-[var(--content,#ffffff)]">
+        <div id="prototype-reader-region" class="flex-1 relative flex min-w-0 min-h-0 bg-[var(--content,#ffffff)]">
+          <div class="document-drop-overlay" aria-hidden="true"></div>
 
           <main id="welcome-screen" aria-labelledby="welcome-title">
             <div class="welcome-content">
               <div class="welcome-brand">
                 <img src="./brand/justmd-logo.svg" width="60" height="60" alt="" />
-                <h1 id="welcome-title">JustMD</h1>
+                <div class="welcome-brand-heading">
+                  <h1 id="welcome-title">JustMD</h1>
+                  <span id="welcome-version" class="welcome-version"></span>
+                </div>
               </div>
               <div class="welcome-actions">
                 <button id="welcome-open" type="button">
@@ -1653,9 +1690,12 @@
                   新建文档
                 </button>
               </div>
-              <section id="welcome-recents" aria-labelledby="welcome-recents-title">
-                <h2 id="welcome-recents-title">最近打开</h2>
-                <ul id="welcome-recent-list" class="welcome-recent-list"></ul>
+              <section id="welcome-recents" aria-labelledby="welcome-recents-trigger">
+                <button id="welcome-recents-trigger" class="welcome-recents-trigger" type="button" aria-expanded="false" aria-controls="welcome-recent-list">
+                  最近打开
+                  <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6 4 4 4-4"/></svg>
+                </button>
+                <ul id="welcome-recent-list" class="welcome-recent-list" hidden></ul>
               </section>
             </div>
           </main>
@@ -1664,15 +1704,13 @@
           <div id="top-edit-toolbar" class="hidden absolute top-0 right-0 h-9 px-3 border-b border-[var(--border,#eceef1)] glass-card flex items-center justify-between gap-2 overflow-x-auto z-20 transition-[left] duration-200 ease-out" style="left: 0px;">
             <div id="top-toolbar-items" class="flex items-center gap-0.5 text-xs"></div>
             <div class="toolbar-appearance" role="group" aria-label="文档外观">
-              <span aria-hidden="true" class="toolbar-font-sample">Aa 文</span>
-              <label><span class="toolbar-appearance-label">字体</span><select data-appearance="font" aria-label="文档字体" title="文档字体" class="appearance-select"></select></label>
-              <button id="btn-body-layout" type="button" class="toolbar-body-size" aria-expanded="false" aria-controls="body-layout-menu" title="调整正文与段落">
+              <button id="btn-body-layout" type="button" class="toolbar-body-size" aria-expanded="false" aria-controls="theme-picker-menu" title="调整正文与段落">
                 <span class="toolbar-appearance-label">字号</span><span data-body-size-display>15 px</span>
                 <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6 4 4 4-4" /></svg>
               </button>
               <div class="toolbar-theme-group">
-                <button id="btn-theme-picker" type="button" class="toolbar-theme-btn" aria-expanded="false" aria-controls="theme-picker-menu" title="选择主题风格与配色">
-                  <span class="toolbar-appearance-label">外观</span>
+                <button id="btn-theme-picker" type="button" class="toolbar-theme-btn" aria-expanded="false" aria-controls="theme-picker-menu" title="打开主题风格">
+                  <span class="toolbar-appearance-label">主题</span>
                   <span class="theme-mini-dot" aria-hidden="true"></span>
                   <span data-appearance-summary>无界 · 纯白</span>
                   <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6 4 4 4-4" /></svg>
@@ -1686,7 +1724,6 @@
                   </svg>
                 </button>
               </div>
-              <button id="btn-top-style-editor" type="button" class="px-1.5 py-1 rounded hover:bg-[var(--accent,#f4f4f5)]" aria-label="预览并自定义文档样式" title="预览并自定义文档样式">样式…</button>
             </div>
             <button id="btn-dock-to-float" title="切换为底部浮动工具栏" aria-label="切换为底部浮动工具栏" class="shrink-0 w-6 h-6 rounded flex items-center justify-center text-[var(--muted-foreground,#71717a)] opacity-35 hover:opacity-100 hover:bg-[var(--accent,#f4f4f5)] transition-all">
               <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -1703,12 +1740,12 @@
 
               <!-- Left Drag-to-Resize Handle -->
               <div id="resize-left" class="resize-handle hidden absolute left-0 top-4 bottom-4 w-4 -ml-2 cursor-ew-resize items-center justify-center z-20" title="拖动调整正文宽度，双击恢复上次选择的预设">
-                <div class="resize-handle-line w-0.5 h-full rounded-full bg-[var(--primary,#2563eb)]"></div>
+                <div class="resize-handle-line h-full"></div>
               </div>
 
               <!-- Right Drag-to-Resize Handle -->
               <div id="resize-right" class="resize-handle hidden absolute right-0 top-4 bottom-4 w-4 -mr-2 cursor-ew-resize items-center justify-center z-20" title="拖动调整正文宽度，双击恢复上次选择的预设">
-                <div class="resize-handle-line w-0.5 h-full rounded-full bg-[var(--primary,#2563eb)]"></div>
+                <div class="resize-handle-line h-full"></div>
               </div>
 
               <div id="rounded-text-selection" aria-hidden="true"></div>
@@ -1795,50 +1832,70 @@
         </div>
       </div>
 
-      <section id="body-layout-menu" aria-labelledby="body-layout-title" class="menu-dropdown hidden fixed z-50 rounded-lg border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] shadow-xl p-3 text-xs">
-        <div class="flex items-center justify-between gap-2 pb-2">
-          <h2 id="body-layout-title" class="font-semibold">正文与段落</h2>
-          <button id="btn-reset-body-layout" type="button" class="text-[var(--muted-foreground,#71717a)] hover:text-[var(--foreground,#18181b)]">恢复默认</button>
+      <aside id="theme-picker-menu" aria-labelledby="theme-picker-title" class="menu-dropdown hidden z-50">
+        <header class="theme-picker-header">
+          <h2 id="theme-picker-title">主题风格</h2>
+          <button id="close-theme-picker" type="button" aria-label="关闭主题风格" title="关闭（Esc）">×</button>
+        </header>
+        <article id="theme-appearance-example" class="theme-appearance-example doc-styled" aria-label="样式范例" hidden>
+          <div class="theme-example-label">样式范例</div>
+          <h1>阅读与排版</h1>
+          <p>中英文混排示例。A clear layout makes long documents easier to read.</p>
+          <h2>段落与标题</h2>
+          <p>用标题划分章节，用段落组织信息。字号、行高和间距的变化会显示在这里。</p>
+          <blockquote><p>阅读时，可以根据需要调整文字和背景的对比度。</p></blockquote>
+          <ul><li><strong>粗体</strong>标出重点，<code>inline code</code>单独呈现。</li></ul>
+        </article>
+        <div class="theme-picker-content">
+          <section aria-labelledby="theme-style-heading">
+            <div class="theme-picker-heading"><h3 id="theme-style-heading">界面风格</h3><span data-ui-style-display></span></div>
+            <div class="style-preview-grid" data-style-picker-grid role="group" aria-labelledby="theme-style-heading"></div>
+          </section>
+          <section aria-labelledby="theme-palette-heading">
+            <div class="theme-picker-heading"><h3 id="theme-palette-heading">主题色</h3><span>浅色与深色各选一种</span></div>
+            <div class="palette-groups" data-palette-picker-grid role="group" aria-labelledby="theme-palette-heading"></div>
+          </section>
+          <section aria-labelledby="theme-font-heading">
+            <div class="theme-picker-heading"><h3 id="theme-font-heading">字体</h3></div>
+            <div class="theme-font-row">
+              <label for="reading-font-cjk">中文字体</label>
+              <select id="reading-font-cjk" class="appearance-select" data-theme-font="cjk" data-font-stepper></select>
+            </div>
+            <div class="theme-font-row">
+              <label for="reading-font-latin">英文字体</label>
+              <select id="reading-font-latin" class="appearance-select" data-theme-font="latin" data-font-stepper></select>
+            </div>
+          </section>
+          <section id="body-layout-menu" aria-labelledby="body-layout-title">
+            <div class="theme-picker-heading">
+              <h3 id="body-layout-title">正文与段落</h3>
+              <button id="btn-reset-body-layout" type="button" class="theme-picker-action">恢复默认</button>
+            </div>
+            <label class="body-layout-row">
+              <span>字号</span>
+              <input id="body-size" data-body-layout="size" type="range" min="12" max="24" step="1" value="15" />
+              <output for="body-size" class="font-mono">15 px</output>
+            </label>
+            <label class="body-layout-row">
+              <span>行高</span>
+              <input id="body-line-height" data-body-layout="lineHeight" type="range" min="1.35" max="2.2" step="0.01" value="1.68" />
+              <output for="body-line-height" class="font-mono">1.68</output>
+            </label>
+            <label class="body-layout-row">
+              <span>段落间距</span>
+              <input id="body-paragraph-gap" data-body-layout="paragraphGap" type="range" min="0" max="40" step="1" value="16" />
+              <output for="body-paragraph-gap" class="font-mono">16 px</output>
+            </label>
+            <label class="body-layout-row">
+              <span>透明度</span>
+              <input id="body-opacity" data-body-layout="opacity" type="range" min="60" max="100" step="1" value="92" />
+              <output for="body-opacity" class="font-mono">92%</output>
+            </label>
+            <p id="body-layout-source-hint" class="hidden pt-1.5 text-[var(--muted-foreground,#71717a)]">在预览或即时编辑中查看排版变化。</p>
+            <button id="btn-open-style-editor" type="button" class="theme-picker-action">自定义文档样式…</button>
+          </section>
         </div>
-        <label class="body-layout-row">
-          <span>字号</span>
-          <input id="body-size" data-body-layout="size" type="range" min="12" max="24" step="1" value="15" />
-          <output for="body-size" class="font-mono">15 px</output>
-        </label>
-        <label class="body-layout-row">
-          <span>行高</span>
-          <input id="body-line-height" data-body-layout="lineHeight" type="range" min="1.35" max="2.2" step="0.01" value="1.68" />
-          <output for="body-line-height" class="font-mono">1.68</output>
-        </label>
-        <label class="body-layout-row">
-          <span>段落间距</span>
-          <input id="body-paragraph-gap" data-body-layout="paragraphGap" type="range" min="0" max="40" step="1" value="16" />
-          <output for="body-paragraph-gap" class="font-mono">16 px</output>
-        </label>
-        <label class="body-layout-row">
-          <span>透明度</span>
-          <input id="body-opacity" data-body-layout="opacity" type="range" min="60" max="100" step="1" value="92" />
-          <output for="body-opacity" class="font-mono">92%</output>
-        </label>
-        <p id="body-layout-source-hint" class="hidden pt-1.5 text-[var(--muted-foreground,#71717a)]">在预览或即时编辑中查看排版变化。</p>
-      </section>
-
-      <section id="theme-picker-menu" aria-labelledby="theme-picker-title" class="menu-dropdown hidden fixed z-50 rounded-lg border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] shadow-xl p-3 text-xs space-y-2.5">
-        <div class="space-y-1.5">
-          <div class="flex items-center justify-between gap-2">
-            <h2 id="theme-picker-title" class="font-semibold">主题风格</h2>
-            <span data-ui-style-display class="text-[var(--muted-foreground,#71717a)]">无界</span>
-          </div>
-          <div class="style-preview-grid" data-style-picker-grid role="group" aria-label="主题风格"></div>
-        </div>
-        <div class="pt-2 border-t border-[var(--border,#eceef1)] space-y-1.5">
-          <div class="flex items-center justify-between gap-2">
-            <span class="font-semibold">主题色</span>
-            <span data-palette-display class="text-[var(--muted-foreground,#71717a)]">纯白中性</span>
-          </div>
-          <div class="palette-groups" data-palette-picker-grid role="group" aria-label="主题色"></div>
-        </div>
-      </section>
+      </aside>
 
       <div id="custom-select-menu" role="listbox" class="menu-dropdown hidden fixed rounded-lg border border-[var(--border,#e4e4e7)] bg-[var(--card,#ffffff)] shadow-xl text-xs"></div>
 
@@ -2325,16 +2382,19 @@
                 class="w-7 h-7 rounded-md text-xs text-[var(--muted-foreground,#71717a)] hover:bg-[var(--accent,#f4f4f5)]">✕</button>
             </form>
           </div>
-          <dl class="p-5 space-y-3 text-xs">
-            <div>
+          <dl class="p-5 text-xs">
+            <div class="about-version-group">
               <dt class="text-[var(--muted-foreground,#71717a)]">项目版本</dt>
               <dd class="mt-1">
                 <div class="about-version-row">
-                  <span id="about-version" class="font-mono">0.6.54</span>
+                  <span id="about-version" class="font-mono">0.6.69</span>
                   <button id="about-update-action" type="button">检查更新</button>
+                  <span id="about-update-status" role="status"></span>
+                  <div id="about-update-info" hidden>
+                    <button type="button" aria-label="更新说明" aria-describedby="about-update-notes">ⓘ</button>
+                    <div id="about-update-notes" role="tooltip"></div>
+                  </div>
                 </div>
-                <p id="about-update-status" role="status"></p>
-                <p id="about-update-notes" hidden></p>
               </dd>
             </div>
             <div>
@@ -2347,6 +2407,31 @@
               <dt class="text-[var(--muted-foreground,#71717a)]">Obsidian 语法文档</dt>
               <dd class="mt-1">
                 <a id="about-obsidian" href="https://obsidian.md/help/syntax" target="_blank" rel="noopener noreferrer">https://obsidian.md/help/syntax</a>
+              </dd>
+            </div>
+            <div>
+              <dt>字体与许可</dt>
+              <dd class="mt-1 about-fonts">
+                <details>
+                  <summary>11 款内置字体（含 MiSans）</summary>
+                  <p>开源 · <a href="https://openfontlicense.org/open-font-license-official-text/" target="_blank" rel="noopener noreferrer">SIL OFL 1.1</a></p>
+                  <ul>
+                    <li><a href="https://fonts.google.com/noto/specimen/Noto+Sans+SC" target="_blank" rel="noopener noreferrer">Noto Sans SC</a></li>
+                    <li><a href="https://fonts.google.com/noto/specimen/Noto+Sans" target="_blank" rel="noopener noreferrer">Noto Sans</a></li>
+                    <li><a href="https://github.com/lxgw/LxgwWenKai-Lite" target="_blank" rel="noopener noreferrer">霞鹜文楷 Lite</a></li>
+                    <li><a href="https://github.com/googlefonts/zcool-xiaowei" target="_blank" rel="noopener noreferrer">站酷小薇体</a></li>
+                    <li><a href="https://github.com/rsms/inter" target="_blank" rel="noopener noreferrer">Inter</a></li>
+                    <li><a href="https://github.com/cyrealtype/Lora-Cyrillic" target="_blank" rel="noopener noreferrer">Lora</a></li>
+                    <li><a href="https://github.com/JetBrains/JetBrainsMono" target="_blank" rel="noopener noreferrer">JetBrains Mono</a></li>
+                    <li><a href="https://github.com/microsoft/cascadia-code" target="_blank" rel="noopener noreferrer">Cascadia Mono</a></li>
+                    <li><a href="https://github.com/IBM/plex" target="_blank" rel="noopener noreferrer">IBM Plex Mono</a></li>
+                  </ul>
+                  <p>小米科技有限责任公司提供 · <a href="https://hyperos.mi.com/font/download" target="_blank" rel="noopener noreferrer">小米字体许可</a></p>
+                  <ul>
+                    <li><a href="https://hyperos.mi.com/font/details/sc" target="_blank" rel="noopener noreferrer">MiSans</a></li>
+                    <li><a href="https://hyperos.mi.com/font/details/latin" target="_blank" rel="noopener noreferrer">MiSans Latin</a></li>
+                  </ul>
+                </details>
               </dd>
             </div>
           </dl>
@@ -2400,7 +2485,9 @@
   <script src="./prototype-document.js"></script>
   <script src="./prototype-obsidian.js"></script>
   <script src="./prototype-editor-tools.js"></script>
+  <script src="../app/src/features/font-stepper.js" defer></script>
   <script>
+    document.getElementById('welcome-version').textContent = document.getElementById('about-version').textContent;
     let editorTools;
     // --- Mock Data ---
     const DOCUMENTS = {
@@ -2636,7 +2723,6 @@
       fileExport: document.getElementById('file-export'),
       fileExportTrigger: document.getElementById('file-export-trigger'),
       fileExportMenu: document.getElementById('file-export-menu'),
-      viewBodyLayout: document.getElementById('view-body-layout'),
       viewThemePicker: document.getElementById('view-theme-picker'),
       themePickerMenu: document.getElementById('theme-picker-menu'),
       btnThemePicker: document.getElementById('btn-theme-picker'),
@@ -2741,7 +2827,6 @@
       optGutters: document.getElementById('opt-gutters'),
       optHighlightEditingBlock: document.getElementById('opt-highlight-editing-block'),
       optObsidianSyntax: document.getElementById('opt-obsidian-syntax'),
-      optGlass: document.getElementById('opt-glass'),
       // Window controls
       winMin: document.getElementById('win-min'),
       winMax: document.getElementById('win-max'),
@@ -2808,7 +2893,7 @@
     function initCustomSelects() {
       const valDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
       const disDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'disabled');
-      document.querySelectorAll('select.appearance-select').forEach(select => {
+      document.querySelectorAll('select.appearance-select:not(#theme-picker-menu select)').forEach(select => {
         const trigger = document.createElement('button');
         trigger.type = 'button';
         trigger.className = 'appearance-select custom-select-trigger';
@@ -2852,7 +2937,6 @@
           e.stopPropagation();
           if (select.disabled) return;
           if (!select.closest('#menu-view, #settings-modal')) {
-            closeBodyLayout();
             closeThemePicker();
             document.querySelectorAll('.menu-dropdown:not(#custom-select-menu)').forEach(m => m.classList.add('hidden'));
           }
@@ -2869,13 +2953,6 @@
     let nextInfoId = 0;
     const infoPreferenceKey = 'justmd.keepInfo';
     try { el.keepInfo.checked = localStorage.getItem(infoPreferenceKey) === 'true'; } catch {}
-    const glassPreferenceKey = 'justmd.glassEnabled';
-    try { el.optGlass.checked = localStorage.getItem(glassPreferenceKey) === 'true'; } catch {}
-    el.app.classList.toggle('glass-enabled', el.optGlass.checked);
-    el.optGlass.onchange = () => {
-      el.app.classList.toggle('glass-enabled', el.optGlass.checked);
-      try { localStorage.setItem(glassPreferenceKey, String(el.optGlass.checked)); } catch {}
-    };
 
     function dismissInfo(info) {
       activeInfo.delete(info);
@@ -2972,7 +3049,6 @@
       flat:       { label: '扁平', tag: '零影色块', headingUnderline: true },
       soft:       { label: '轻卡', tag: '胶囊浮岛', headingUnderline: false },
       enterprise: { label: '商务', tag: '稳重分栏', headingUnderline: true },
-      glass:      { label: '琉璃', tag: '磨砂透光', headingUnderline: false },
       mono:       { label: '极客', tag: '键帽手稿', headingUnderline: true },
       craft:      { label: '刊廊', tag: '粗框卡片', headingUnderline: true }
     };
@@ -3004,22 +3080,36 @@
       }
     ];
     const PALETTES = Object.assign({}, ...PALETTE_GROUPS.map(g => g.items));
-    const DOCUMENT_FONTS = {
-      auto: { label: '主题默认', family: '' },
-      sans: { label: '无衬线', family: 'system-ui, "Microsoft YaHei", "PingFang SC", sans-serif' },
-      serif: { label: '衬线', family: 'Lora, Georgia, "Noto Serif CJK SC", "Songti SC", SimSun, serif' },
-      mono: { label: '等宽', family: '"Cascadia Code", Consolas, "Noto Sans Mono CJK SC", monospace' }
+    const themeFontOptions = {
+      cjk: {
+        system: ['系统默认'], noto: ['Noto Sans SC', 'noto-sans-sc.woff2', '100 900'],
+        wenkai: ['霞鹜文楷 Lite', 'lxgw-wenkai-lite.woff2'], xiaowei: ['站酷小薇体', 'zcool-xiaowei.woff2'],
+        misans: ['MiSans 小米字体', 'misans-sc.woff2']
+      },
+      latin: {
+        system: ['系统默认'], noto: ['Noto Sans', 'noto-sans.woff2', '100 900'],
+        wenkai: ['霞鹜文楷 Lite', 'lxgw-wenkai-lite.woff2'], inter: ['Inter', 'inter.woff2', '100 900'],
+        lora: ['Lora', 'lora-regular.woff2', '400', 'lora-bold.woff2'], misans: ['MiSans Latin', 'misans-latin.woff2'],
+        jetbrains: ['JetBrains Mono', 'jetbrains-mono-regular.woff2', '400', 'jetbrains-mono-bold.woff2'],
+        cascadia: ['Cascadia Mono', 'cascadia-mono.woff2', '200 700'],
+        plex: ['IBM Plex Mono', 'ibm-plex-mono-regular.woff2', '400', 'ibm-plex-mono-bold.woff2']
+      }
     };
+    const themeFontSelects = [...document.querySelectorAll('[data-theme-font]')];
+    const codeFonts = new Set(['jetbrains', 'cascadia', 'plex']);
+    const themeFontFaces = new Set();
     const appearanceKeys = {
       uiStyle: 'justmd.prototypeUiStyle',
       palette: 'justmd.prototypePalette',
+      light: 'justmd.prototypeLightPalette',
+      dark: 'justmd.prototypeDarkPalette',
+      mode: 'justmd.prototypeThemeMode',
       font: 'justmd.prototypeDocumentFont'
     };
-
-    function updateAppearanceSelects(kind, value) {
-      document.querySelectorAll(`select[data-appearance="${kind}"]`).forEach(select => { select.value = value; });
-      try { localStorage.setItem(appearanceKeys[kind], value); } catch {}
-    }
+    const systemDark = matchMedia('(prefers-color-scheme: dark)');
+    const colorModeButtons = document.querySelectorAll('.view-color-modes [data-color-mode]');
+    let themeMode = 'auto';
+    const useDarkPalette = () => themeMode === 'dark' || (themeMode === 'auto' && systemDark.matches);
 
     function renderStylePickerGrids() {
       const entries = Object.entries(UI_STYLES);
@@ -3072,7 +3162,6 @@
             btn.type = 'button';
             btn.className = 'palette-swatch-card';
             btn.dataset.paletteChoice = key;
-            btn.setAttribute('aria-pressed', String(state.palette === key));
             btn.title = meta.label;
             btn.innerHTML = `
               <span class="palette-chip" data-palette="${key}" aria-hidden="true">
@@ -3081,7 +3170,7 @@
               </span>
               <span class="palette-swatch-name">${meta.short}</span>
             `;
-            btn.onclick = () => applyPalette(key);
+            btn.onclick = () => selectPalette(key);
             list.appendChild(btn);
           }
           row.append(lbl, list);
@@ -3096,7 +3185,6 @@
       el.protoLblTheme.textContent = styleMeta.label;
       if (el.protoLblPalette) el.protoLblPalette.textContent = paletteMeta.short;
       document.querySelectorAll('[data-ui-style-display]').forEach(node => { node.textContent = styleMeta.label; });
-      document.querySelectorAll('[data-palette-display]').forEach(node => { node.textContent = paletteMeta.label; });
       document.querySelectorAll('[data-appearance-summary]').forEach(node => {
         node.textContent = `${styleMeta.label} · ${paletteMeta.short}`;
       });
@@ -3105,8 +3193,9 @@
         card.setAttribute('aria-pressed', String(card.dataset.uiStyle === state.uiStyle));
       });
       document.querySelectorAll('.palette-swatch-card').forEach(btn => {
-        btn.setAttribute('aria-pressed', String(btn.dataset.paletteChoice === state.palette));
+        btn.setAttribute('aria-pressed', String(btn.dataset.paletteChoice === state.lastLightPalette || btn.dataset.paletteChoice === state.lastDarkPalette));
       });
+      for (const button of colorModeButtons) button.setAttribute('aria-pressed', String(button.dataset.colorMode === themeMode));
       const nextModeLabel = paletteMeta.isDark ? '浅色' : '深色';
       el.btnToolbarColorMode?.setAttribute('title', `切换为${nextModeLabel}配色`);
       el.btnToolbarColorMode?.setAttribute('aria-label', `当前${paletteMeta.label}，点击切换为${nextModeLabel}配色`);
@@ -3126,44 +3215,86 @@
       }
     }
 
-    function applyPalette(paletteKey) {
-      if (!Object.hasOwn(PALETTES, paletteKey)) paletteKey = 'pure';
-      state.palette = paletteKey;
+    function selectPalette(paletteKey) {
       if (PALETTES[paletteKey].isDark) state.lastDarkPalette = paletteKey;
       else state.lastLightPalette = paletteKey;
-      el.app.dataset.palette = paletteKey;
-      try { localStorage.setItem(appearanceKeys.palette, paletteKey); } catch {}
+      applyPalette();
+    }
+
+    function applyPalette() {
+      state.palette = useDarkPalette() ? state.lastDarkPalette : state.lastLightPalette;
+      el.app.dataset.palette = state.palette;
+      try {
+        localStorage.setItem(appearanceKeys.mode, themeMode);
+        localStorage.setItem(appearanceKeys.light, state.lastLightPalette);
+        localStorage.setItem(appearanceKeys.dark, state.lastDarkPalette);
+      } catch {}
       syncAppearanceControls();
     }
 
-    function applyDocumentFont(fontKey) {
-      el.app.style.setProperty('--doc-font-family', DOCUMENT_FONTS[fontKey].family);
-      updateAppearanceSelects('font', fontKey);
+    function applyDocumentFont() {
+      const family = themeFontSelects.some(select => select.value !== 'system')
+        ? [...themeFontSelects].reverse().map(installThemeFont).filter(Boolean).concat('system-ui, "Microsoft YaHei", "PingFang SC", sans-serif').join(', ')
+        : '';
+      const latin = themeFontSelects.find(select => select.dataset.themeFont === 'latin');
+      const codeFont = codeFonts.has(latin.value) ? installThemeFont(latin) : '';
+      el.app.style.setProperty('--doc-font-family', family);
+      el.app.style.setProperty('--document-code-font', codeFont ? codeFont + ', "Cascadia Code", Consolas, monospace' : '');
+    }
+
+    function installThemeFont(select) {
+      const script = select.dataset.themeFont;
+      const key = select.value;
+      if (script === 'cjk' && key === 'system') return '';
+      const name = 'Prototype ' + script + ' ' + key;
+      if (themeFontFaces.has(name)) return '"' + name + '"';
+      const [, file, weight = '400', bold] = themeFontOptions[script][key];
+      const unicodeRange = script === 'latin'
+        ? 'U+0000-024F, U+1E00-1EFF'
+        : 'U+2E80-303F, U+3100-312F, U+31A0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE10-FE1F, U+FE30-FE4F, U+FF00-FFEF, U+20000-323AF';
+      const source = file ? 'url("../app/public/fonts/' + file + '")' : 'local("Segoe UI"), local(".AppleSystemUIFont"), local("Arial"), local("Liberation Sans")';
+      document.fonts.add(new FontFace(name, source, { unicodeRange, weight, display: 'swap' }));
+      if (bold) document.fonts.add(new FontFace(name, 'url("../app/public/fonts/' + bold + '")', { unicodeRange, weight: '700', display: 'swap' }));
+      themeFontFaces.add(name);
+      return '"' + name + '"';
     }
 
     function initAppearance() {
-      const fontOptions = Object.entries(DOCUMENT_FONTS);
-      document.querySelectorAll('select[data-appearance="font"]').forEach(select => {
-        select.replaceChildren(...fontOptions.map(([key, { label }]) => new Option(label, key)));
-        select.onchange = () => applyDocumentFont(select.value);
-      });
-      let savedFont;
-      try { savedFont = localStorage.getItem(appearanceKeys.font); } catch {}
-      applyDocumentFont(Object.hasOwn(DOCUMENT_FONTS, savedFont) ? savedFont : 'auto');
+      for (const select of themeFontSelects) {
+        const options = themeFontOptions[select.dataset.themeFont];
+        const key = appearanceKeys.font + '.' + select.dataset.themeFont;
+        select.replaceChildren(...Object.entries(options).map(([value, [title]]) => new Option(title, value)));
+        let saved;
+        try { saved = localStorage.getItem(key); } catch {}
+        select.value = Object.hasOwn(options, saved) ? saved : 'system';
+        select.onchange = () => {
+          try { localStorage.setItem(key, select.value); } catch {}
+          applyDocumentFont();
+        };
+      }
+      applyDocumentFont();
 
       renderStylePickerGrids();
       renderPalettePickerGrids();
       if (el.btnToolbarColorMode) {
         el.btnToolbarColorMode.onclick = () => {
-          const isDark = PALETTES[state.palette].isDark;
-          applyPalette(isDark ? state.lastLightPalette : state.lastDarkPalette);
+          themeMode = useDarkPalette() ? 'light' : 'dark';
+          applyPalette();
         };
       }
+      for (const button of colorModeButtons) button.onclick = () => {
+        themeMode = button.dataset.colorMode;
+        applyPalette();
+      };
+      systemDark.addEventListener('change', () => { if (themeMode === 'auto') applyPalette(); });
 
-      let savedStyle, savedPalette, legacyTheme, legacyMode;
+      let savedStyle, savedPalette, savedLight, savedDark, savedMode, legacyTheme, legacyMode;
       try {
         savedStyle = localStorage.getItem(appearanceKeys.uiStyle);
         savedPalette = localStorage.getItem(appearanceKeys.palette);
+        savedLight = localStorage.getItem(appearanceKeys.light);
+        savedDark = localStorage.getItem(appearanceKeys.dark);
+        savedMode = localStorage.getItem(appearanceKeys.mode);
         legacyTheme = localStorage.getItem('justmd.prototypeTheme');
         legacyMode = localStorage.getItem('justmd.prototypeColorMode');
       } catch {}
@@ -3177,11 +3308,15 @@
       };
       const initialStyle = Object.hasOwn(UI_STYLES, savedStyle)
         ? savedStyle
-        : (legacyStyleMap[legacyTheme] || 'seamless');
+        : (savedStyle === 'glass' ? 'soft' : legacyStyleMap[legacyTheme] || 'seamless');
       const initialPalette = Object.hasOwn(PALETTES, savedPalette)
         ? savedPalette
         : (legacyPaletteMap[legacyTheme] || (legacyMode === 'dark' ? 'charcoal' : 'pure'));
-      applyPalette(initialPalette);
+      const previousDark = PALETTES[initialPalette].isDark;
+      state.lastLightPalette = PALETTES[savedLight]?.isDark === false ? savedLight : previousDark ? 'pure' : initialPalette;
+      state.lastDarkPalette = PALETTES[savedDark]?.isDark === true ? savedDark : previousDark ? initialPalette : 'charcoal';
+      themeMode = ['auto', 'light', 'dark'].includes(savedMode) ? savedMode : savedPalette || legacyTheme || legacyMode ? previousDark ? 'dark' : 'light' : 'auto';
+      applyPalette();
       applyUiStyle(initialStyle);
     }
 
@@ -3318,14 +3453,48 @@
     let recentDocIds = Object.keys(DOCUMENTS);
     const homeRecentsKey = 'justmd.prototypeHomeRecents';
     try { el.homeRecentsPreference.checked = localStorage.getItem(homeRecentsKey) !== 'false'; } catch {}
+    const homeRecentsSection = document.getElementById('welcome-recents');
+    const homeRecentsTrigger = document.getElementById('welcome-recents-trigger');
+    const homeRecentsList = document.getElementById('welcome-recent-list');
+    let homeRecentsPinned = false;
+    let homeRecentsHovered = false;
+    homeRecentsSection.addEventListener('pointerenter', event => {
+      if (event.pointerType !== 'mouse') return;
+      homeRecentsHovered = true;
+      renderHomeRecents();
+    });
+    homeRecentsSection.addEventListener('pointerleave', () => {
+      homeRecentsHovered = false;
+      if (!homeRecentsList.contains(document.activeElement)) renderHomeRecents();
+    });
+    homeRecentsSection.addEventListener('focusout', event => {
+      if (!homeRecentsSection.contains(event.relatedTarget)) renderHomeRecents();
+    });
+    homeRecentsTrigger.onclick = () => {
+      homeRecentsPinned = !homeRecentsPinned;
+      if (!homeRecentsPinned) homeRecentsHovered = false;
+      renderHomeRecents();
+    };
+    homeRecentsSection.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || homeRecentsList.hidden) return;
+      event.preventDefault();
+      event.stopPropagation();
+      homeRecentsTrigger.focus();
+      homeRecentsPinned = homeRecentsHovered = false;
+      renderHomeRecents();
+    });
     el.homeRecentsPreference.onchange = () => {
       try { localStorage.setItem(homeRecentsKey, String(el.homeRecentsPreference.checked)); } catch {}
+      if (!el.homeRecentsPreference.checked) homeRecentsPinned = homeRecentsHovered = false;
       renderHomeRecents();
     };
 
     function renderHomeRecents() {
-      const section = document.getElementById('welcome-recents');
-      section.hidden = !el.homeRecentsPreference.checked || recentDocIds.length === 0;
+      homeRecentsSection.hidden = !el.homeRecentsPreference.checked;
+      const open = !homeRecentsSection.hidden && (homeRecentsPinned || homeRecentsHovered);
+      homeRecentsList.hidden = !open;
+      homeRecentsTrigger.setAttribute('aria-expanded', String(open));
+      if (!open) return;
       const items = recentDocIds.map(id => {
         const name = DOCUMENTS[id].fileName;
         const li = document.createElement('li');
@@ -3344,7 +3513,13 @@
         li.append(button);
         return li;
       });
-      document.getElementById('welcome-recent-list').replaceChildren(...items);
+      if (!items.length) {
+        const empty = document.createElement('li');
+        empty.className = 'welcome-recent-empty';
+        empty.textContent = '暂无最近打开的文档';
+        items.push(empty);
+      }
+      homeRecentsList.replaceChildren(...items);
     }
 
     function keepActiveTabVisible() {
@@ -4717,7 +4892,7 @@
 
           <h3 id="h-toolbar" ${editableAttr} class="text-base font-semibold pt-2">${escapeHtml(doc.headings[6].text)}</h3>
           <p ${editableAttr} class="text-sm leading-relaxed text-[var(--muted-foreground,#52525b)]">
-            常用 Markdown 编辑工具栏可固定在顶部或浮动在底部。固定时会避让左侧文档树，浮动时以胶囊形式居于画布下方。末端的小图标可切换位置，毛玻璃效果可在设置中开启。
+            常用 Markdown 编辑工具栏可固定在顶部或浮动在底部。固定时会避让左侧文档树，浮动时以胶囊形式居于画布下方。末端的小图标可切换位置。
           </p>
 
           <div class="wysiwyg-block">
@@ -5394,14 +5569,13 @@
       const widthLabel = insets.isFull ? `铺满 (${insets.effectiveWidth}px)` : `${insets.effectiveWidth} px`;
       el.capsuleWidth.textContent = widthLabel;
       el.menuWidthReadout.textContent = widthLabel;
+      for (const button of document.querySelectorAll('.width-preset')) {
+        button.setAttribute('aria-pressed', String(Number(button.dataset.preset) === state.previewWidth));
+      }
       positionBottomDock(insets);
       keepActiveTabVisible();
-      if (bodyLayoutAnchor) {
-        if (bodyLayoutAnchor.offsetWidth) positionWorkbenchPopover(el.bodyLayoutMenu, bodyLayoutAnchor);
-        else closeBodyLayout();
-      }
       if (themePickerAnchor) {
-        if (themePickerAnchor.offsetWidth) positionWorkbenchPopover(el.themePickerMenu, themePickerAnchor);
+        if (themePickerAnchor.offsetWidth) positionThemePicker();
         else closeThemePicker();
       }
       if (activeCustomSelect) {
@@ -5488,6 +5662,8 @@
       el.viewToolbarMode.value = state.toolbarMode;
       el.lblStatusState.textContent = state.showStatusCapsule ? '显示中' : '已隐藏';
       el.lblPaperState.textContent = state.paperMode ? '开启' : '关闭';
+      el.lblStatusState.parentElement.setAttribute('aria-pressed', String(state.showStatusCapsule));
+      el.lblPaperState.parentElement.setAttribute('aria-pressed', String(state.paperMode));
 
       const currentModeKey = state.appMode === 'preview' ? 'preview' : state.editSubMode;
       document.querySelectorAll('.proto-mode-btn').forEach(btn => {
@@ -5536,34 +5712,33 @@
     }
 
     // --- Dropdown & Popover Management ---
-    let bodyLayoutAnchor = null;
     let themePickerAnchor = null;
+    const themePickerScroll = el.themePickerMenu.querySelector('.theme-picker-content');
+    const themePickerClose = document.getElementById('close-theme-picker');
+    const themePickerExample = document.getElementById('theme-appearance-example');
 
-    function closeBodyLayout() {
-      if (!bodyLayoutAnchor) return;
-      bodyLayoutAnchor = null;
-      el.bodyLayoutMenu.classList.add('hidden');
-      el.btnBodyLayout.setAttribute('aria-expanded', 'false');
+    function positionThemePicker() {
+      const frame = state.showHome ? document.getElementById('workspace-frame') : el.canvasScroll;
+      const top = frame.getBoundingClientRect().top - el.app.getBoundingClientRect().top - el.app.clientTop;
+      el.themePickerMenu.style.setProperty('--theme-panel-top', Math.max(8, top + 8) + 'px');
+      el.themePickerMenu.style.setProperty('--theme-region-width', el.app.clientWidth + 'px');
+      el.themePickerMenu.toggleAttribute('data-compact', el.app.clientWidth < 700);
+      themePickerExample.hidden = !state.showHome;
+      el.app.toggleAttribute('data-theme-example', state.showHome);
+      el.themePickerMenu.classList.remove('hidden');
+      const editingSource = state.appMode === 'edit' && state.editSubMode === 'source';
+      document.getElementById('body-layout-source-hint').classList.toggle('hidden', !editingSource);
+      for (const [trigger, anchor] of [[el.viewThemePicker, el.btnOpenView], [el.btnThemePicker, el.btnThemePicker], [el.btnBodyLayout, el.btnBodyLayout]]) {
+        trigger.setAttribute('aria-expanded', String(themePickerAnchor === anchor));
+      }
     }
 
     function closeThemePicker() {
-      if (!themePickerAnchor) return;
       themePickerAnchor = null;
       el.themePickerMenu.classList.add('hidden');
-      el.btnThemePicker.setAttribute('aria-expanded', 'false');
-    }
-
-    function toggleBodyLayout(anchor, event) {
-      event.stopPropagation();
-      const wasOpen = bodyLayoutAnchor === anchor;
-      closeAllMenus();
-      if (wasOpen) return;
-      bodyLayoutAnchor = anchor;
-      el.btnBodyLayout.setAttribute('aria-expanded', String(anchor === el.btnBodyLayout));
-      const editingSource = state.appMode === 'edit' && state.editSubMode === 'source';
-      document.getElementById('body-layout-source-hint').classList.toggle('hidden', !editingSource);
-      positionWorkbenchPopover(el.bodyLayoutMenu, anchor);
-      if (event.detail === 0) document.getElementById('body-size').focus({ preventScroll: true });
+      themePickerExample.hidden = true;
+      el.app.removeAttribute('data-theme-example');
+      for (const trigger of [el.viewThemePicker, el.btnThemePicker, el.btnBodyLayout]) trigger.setAttribute('aria-expanded', 'false');
     }
 
     function toggleThemePicker(anchor, event) {
@@ -5572,19 +5747,22 @@
       closeAllMenus();
       if (wasOpen) return;
       themePickerAnchor = anchor;
-      el.btnThemePicker.setAttribute('aria-expanded', String(anchor === el.btnThemePicker));
-      positionWorkbenchPopover(el.themePickerMenu, anchor);
-      if (event.detail === 0) {
-        el.themePickerMenu.querySelector('.style-preview-card[aria-pressed="true"]')?.focus({ preventScroll: true });
-      }
+      positionThemePicker();
+      themePickerScroll.scrollTop = 0;
+      const bodyShortcut = anchor === el.btnBodyLayout;
+      if (bodyShortcut) el.bodyLayoutMenu.scrollIntoView({ block: 'start' });
+      (bodyShortcut ? document.getElementById('body-size') : themePickerClose).focus({ preventScroll: true });
     }
 
-    el.btnBodyLayout.onclick = event => toggleBodyLayout(el.btnBodyLayout, event);
-    el.viewBodyLayout.onclick = event => toggleBodyLayout(el.btnOpenView, event);
-    el.bodyLayoutMenu.addEventListener('click', event => event.stopPropagation());
+    el.btnBodyLayout.onclick = event => toggleThemePicker(el.btnBodyLayout, event);
     el.btnThemePicker.onclick = event => toggleThemePicker(el.btnThemePicker, event);
     el.viewThemePicker.onclick = event => toggleThemePicker(el.btnOpenView, event);
     el.themePickerMenu.addEventListener('click', event => event.stopPropagation());
+    themePickerClose.onclick = () => {
+      const anchor = themePickerAnchor;
+      closeThemePicker();
+      anchor?.focus({ preventScroll: true });
+    };
 
     function positionWorkbenchPopover(popover, anchor) {
       popover.classList.remove('hidden');
@@ -5630,7 +5808,6 @@
     function closeAllMenus() {
       closeStatusDetails();
       closeFileExportMenu();
-      closeBodyLayout();
       closeThemePicker();
       closeCustomSelect();
       document.querySelectorAll('.menu-dropdown').forEach(m => m.classList.add('hidden'));
@@ -6002,12 +6179,12 @@
       if (state.showHome) return;
       DOCUMENTS[state.activeDocId].scrollTop = el.canvasScroll.scrollTop;
       state.showHome = true;
+      homeRecentsPinned = homeRecentsHovered = false;
       state.focusMode = false;
       state.focusTopbarVisible = false;
       closeAllMenus();
       renderAll();
       setConsoleOpen(false);
-      el.welcomeOpen.focus({ preventScroll: true });
     }
     el.fileHome.onclick = showPrototypeHome;
     document.getElementById('act-show-home').onclick = showPrototypeHome;
@@ -6157,9 +6334,7 @@
     const singlePicker = document.getElementById('single-file-picker');
     try { state.multiTab = localStorage.getItem(documentOpenModeKey) === 'tabs'; } catch {}
     syncDocumentOpenMode();
-    singlePicker.onchange = async (e) => {
-      const files = Array.from(e.target.files);
-      singlePicker.value = '';
+    async function openLocalFiles(files) {
       if (!files.length) return;
       try {
         const ids = await Promise.all(files.map(readLocalDocument));
@@ -6174,7 +6349,43 @@
       } catch (error) {
         showToast('无法读取文档', String(error), 'attention');
       }
+    }
+    singlePicker.onchange = (event) => {
+      const files = Array.from(event.target.files);
+      singlePicker.value = '';
+      void openLocalFiles(files);
     };
+    const fileDropRegion = document.getElementById('prototype-reader-region');
+    let fileDragDepth = 0;
+    const hasDraggedFiles = (event) => event.dataTransfer?.types.includes('Files');
+    const clearFileDrop = () => {
+      fileDragDepth = 0;
+      fileDropRegion.removeAttribute('data-file-hover');
+    };
+    el.app.addEventListener('dragenter', (event) => {
+      if (!hasDraggedFiles(event)) return;
+      event.preventDefault();
+      fileDragDepth++;
+      fileDropRegion.setAttribute('data-file-hover', '');
+    });
+    el.app.addEventListener('dragover', (event) => {
+      if (hasDraggedFiles(event)) event.preventDefault();
+    });
+    el.app.addEventListener('dragleave', () => {
+      if (fileDragDepth && --fileDragDepth === 0) clearFileDrop();
+    });
+    el.app.addEventListener('drop', (event) => {
+      if (!hasDraggedFiles(event)) return;
+      event.preventDefault();
+      clearFileDrop();
+      const files = Array.from(event.dataTransfer.files);
+      if (!files.every(file => /\.(md|markdown|txt)$/i.test(file.name))) {
+        showToast('请选择 Markdown 文档', '', 'attention');
+      } else if (!state.multiTab && files.length > 1) {
+        showToast('单文档模式请一次拖入一个文件', '', 'attention');
+      } else void openLocalFiles(files);
+    });
+    window.addEventListener('blur', clearFileDrop);
     function openPrototypeFile() {
       closeAllMenus();
       singlePicker.click();
@@ -6328,12 +6539,6 @@
         if (themePickerAnchor) {
           const anchor = themePickerAnchor;
           closeThemePicker();
-          anchor.focus({ preventScroll: true });
-          return;
-        }
-        if (bodyLayoutAnchor) {
-          const anchor = bodyLayoutAnchor;
-          closeBodyLayout();
           anchor.focus({ preventScroll: true });
           return;
         }
@@ -6513,18 +6718,29 @@
     el.aboutDialog.addEventListener('close', () => el.btnOpenAbout.focus({ preventScroll: true }));
     const aboutUpdateAction = document.getElementById('about-update-action');
     const aboutUpdateStatus = document.getElementById('about-update-status');
+    const aboutUpdateInfo = document.getElementById('about-update-info');
     const aboutUpdateNotes = document.getElementById('about-update-notes');
+    const aboutUpdateVersion = '0.6.70';
     let aboutUpdateAvailable = false;
-    aboutUpdateAction.onclick = () => {
+    const setAboutUpdateStatus = (message) => {
+      aboutUpdateStatus.textContent = aboutUpdateStatus.title = message;
+    };
+    aboutUpdateAction.onclick = async () => {
+      if (aboutUpdateAction.getAttribute('aria-disabled') === 'true') return;
       if (aboutUpdateAvailable) {
-        aboutUpdateStatus.textContent = '已在浏览器中打开 0.6.55 单文件版下载。';
+        setAboutUpdateStatus(`已在浏览器中打开 ${aboutUpdateVersion} 单文件版下载。`);
         return;
       }
+      aboutUpdateAction.setAttribute('aria-disabled', 'true');
+      aboutUpdateAction.textContent = '检查中…';
+      setAboutUpdateStatus('');
+      await new Promise(resolve => setTimeout(resolve, 450));
       aboutUpdateAvailable = true;
       aboutUpdateAction.textContent = '下载更新';
-      aboutUpdateStatus.textContent = '发现新版本 0.6.55。';
+      aboutUpdateAction.removeAttribute('aria-disabled');
+      setAboutUpdateStatus(`发现新版本 ${aboutUpdateVersion}。`);
       aboutUpdateNotes.textContent = '此处显示更新说明。';
-      aboutUpdateNotes.hidden = false;
+      aboutUpdateInfo.hidden = false;
     };
     el.optGutters.onchange = (e) => { state.showGutters = e.target.checked; renderDocument(); };
     const highlightEditingBlockKey = 'justmd.prototypeHighlightEditingBlock';
@@ -6593,7 +6809,8 @@
     document.getElementById('proto-btn-palette').onclick = () => {
       const order = Object.keys(PALETTES);
       const next = order[(order.indexOf(state.palette) + 1) % order.length];
-      applyPalette(next);
+      themeMode = PALETTES[next].isDark ? 'dark' : 'light';
+      selectPalette(next);
     };
     document.getElementById('proto-btn-paper').onclick = () => {
       state.paperMode = !state.paperMode;
@@ -6625,10 +6842,12 @@
       const center = Math.min(end - halfWidth, Math.max(start + halfWidth, workbenchCenter));
       toolbar.style.left = `${center}px`;
 
-      const space = Math.floor(center - halfWidth - start - gap);
-      const stacked = halfWidth > 0 && space < 260;
-      el.bottomLeftDock.classList.toggle('notices-above-toolbar', stacked);
-      el.bottomLeftDock.style.setProperty('--notice-lift', `${toolbar.offsetHeight + gap}px`);
+      const noticeStart = left + (statusWidth ? statusWidth + gap : 0);
+      const noticeEnd = halfWidth ? center - halfWidth - gap : end;
+      const space = noticeEnd - noticeStart;
+      const stacked = space < 260;
+      el.bottomLeftDock.classList.toggle('notices-stacked', stacked);
+      el.bottomLeftDock.style.setProperty('--notice-lift', `${Math.max(toolbar.offsetHeight, el.statusCapsuleWrap.offsetHeight) + gap}px`);
       el.bottomLeftDock.style.setProperty('--notice-row-space', !stacked && halfWidth ? `${space}px` : '100%');
     }
     const dockObserver = new ResizeObserver(() => positionBottomDock());
@@ -7102,7 +7321,13 @@
       button.onclick = () => setCompactStylePane(button.dataset.stylePaneButton);
     });
 
-    function openStyleEditor() {
+    let styleEditorAnchor;
+    let styleEditorTrigger;
+    let styleEditorScroll = 0;
+    function openStyleEditor(event) {
+      styleEditorTrigger = event?.currentTarget;
+      styleEditorAnchor = themePickerAnchor;
+      styleEditorScroll = themePickerScroll.scrollTop;
       state.draftStyles = cloneStylesObj(state.customStyles);
       state.styleEditorOpen = true;
       setCompactStylePane('controls');
@@ -7115,20 +7340,33 @@
     function closeStyleEditor() {
       state.styleEditorOpen = false;
       syncLayout();
+      if (styleEditorAnchor?.offsetWidth) {
+        themePickerAnchor = styleEditorAnchor;
+        positionThemePicker();
+        themePickerScroll.scrollTop = styleEditorScroll;
+        el.btnOpenStyleEditor.focus({ preventScroll: true });
+      } else if (styleEditorTrigger?.id === 'view-open-style-editor') {
+        el.btnOpenView.focus({ preventScroll: true });
+      }
+      styleEditorAnchor = null;
+      styleEditorTrigger = null;
     }
 
     el.btnOpenStyleEditor.onclick = openStyleEditor;
-    document.getElementById('btn-top-style-editor').onclick = openStyleEditor;
+    document.getElementById('view-open-style-editor').onclick = (event) => {
+      event.stopPropagation();
+      openStyleEditor(event);
+    };
     el.btnCloseStyleEditor.onclick = closeStyleEditor;
     el.btnCancelStyles.onclick = closeStyleEditor;
     el.styleEditorDrawer.addEventListener('click', (e) => {
+      e.stopPropagation();
       if (e.target === el.styleEditorDrawer) closeStyleEditor();
     });
     el.btnSaveStyles.onclick = () => {
       state.customStyles = cloneStylesObj(state.draftStyles);
       applyCustomStyles();
-      state.styleEditorOpen = false;
-      syncLayout();
+      closeStyleEditor();
       showToast('已保存并应用自定义主题样式');
     };
     el.btnResetStyles.onclick = () => {

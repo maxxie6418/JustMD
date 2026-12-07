@@ -29,17 +29,20 @@ export function bindAppUpdates(mode: AppUpdateMode, installUpdate: () => Promise
   const action = dialog.querySelector<HTMLButtonElement>("#about-update-action")!;
   const close = dialog.querySelector<HTMLButtonElement>("#about-close")!;
   const status = dialog.querySelector<HTMLElement>("#about-update-status")!;
+  const info = dialog.querySelector<HTMLElement>("#about-update-info")!;
   const notes = dialog.querySelector<HTMLElement>("#about-update-notes")!;
   const progress = dialog.querySelector<HTMLProgressElement>("#about-update-progress")!;
   let phase: Phase = "idle";
   let update: AppUpdate | null = null;
 
-  function show(next: Phase, message: string): void {
+  function show(next: Phase, message = ""): void {
     phase = next;
     status.textContent = message;
-    notes.textContent = update?.notes ?? "";
-    notes.hidden = !notes.textContent;
+    status.title = message;
+    notes.textContent = update?.notes?.trim() ?? "";
+    info.hidden = !notes.textContent;
     action.textContent = labels[next];
+    action.removeAttribute("title");
     action.setAttribute("aria-disabled", String(next === "checking" || next === "downloading" || next === "installing"));
     progress.hidden = next !== "downloading" || mode !== "installer";
     close.disabled = next === "installing";
@@ -51,13 +54,18 @@ export function bindAppUpdates(mode: AppUpdateMode, installUpdate: () => Promise
 
   async function check(): Promise<void> {
     update = null;
-    show("checking", "正在检查更新…");
+    show("checking");
     try {
       update = await invoke<AppUpdate | null>(mode === "portable" ? "check_portable_update" : "check_app_update");
       if (update) show("available", `发现新版本 ${update.version}。`);
-      else show("idle", "当前已是最新版本。");
+      else {
+        show("idle");
+        action.textContent = "已是最新版本";
+      }
     } catch (error) {
-      show("idle", describe(error));
+      show("idle");
+      action.textContent = "检查失败，重试";
+      action.title = describe(error);
     }
   }
 

@@ -1,5 +1,5 @@
 import "../styles/reading-styles.css";
-import { positionAnchoredPopover, themeChanged } from "./workbench";
+import { themeChanged } from "./appearance";
 
 type Values = Record<string, string>;
 type RangeSetting = { kind: "range"; key: string; label: string; default: string; unit: string; min: number; max: number; step: number };
@@ -86,7 +86,7 @@ function decorationEnabled(toggle: NonNullable<Section["toggle"]>, values: Value
   const selected = values[toggle.key];
   if (selected !== undefined) return selected === "true";
   const style = document.documentElement.dataset.uiStyle;
-  if (toggle.key === "h1-rule-enabled" && (style === "seamless" || style === "soft" || style === "glass")) return false;
+  if (toggle.key === "h1-rule-enabled" && (style === "seamless" || style === "soft")) return false;
   return toggle.default;
 }
 
@@ -191,10 +191,8 @@ export function bindReadingStyles(closeMenus: () => void, onApply: () => void): 
 
   const bodyPanel = document.querySelector<HTMLElement>("#body-layout-panel")!;
   const bodyTrigger = document.querySelector<HTMLButtonElement>("#dock-body-layout")!;
-  const viewTrigger = document.querySelector<HTMLButtonElement>("#setting-body-layout")!;
   const bodyValues = bodyPanel.querySelector<HTMLElement>(".body-layout-values")!;
   const sizeLabels = document.querySelectorAll<HTMLElement>("[data-body-size]");
-  let anchor: HTMLElement | undefined;
 
   function applyBody(): void {
     for (const setting of bodySettings) applySetting(root, setting, body[setting.key] ?? setting.default);
@@ -209,27 +207,6 @@ export function bindReadingStyles(closeMenus: () => void, onApply: () => void): 
       applyBody();
     })));
   }
-  function showBodyPanel(from: HTMLElement, event: MouseEvent): void {
-    if (bodyPanel.matches(":popover-open") && anchor === from) {
-      bodyPanel.hidePopover();
-      return;
-    }
-    closeMenus();
-    anchor = from;
-    bodyPanel.showPopover();
-    positionAnchoredPopover(bodyPanel, from);
-    if (event.detail === 0) bodyValues.querySelector("input")?.focus({ preventScroll: true });
-  }
-  bodyTrigger.onclick = (event) => showBodyPanel(bodyTrigger, event);
-  viewTrigger.onclick = (event) => showBodyPanel(viewTrigger.closest("details")!.querySelector("summary")!, event);
-  bodyPanel.addEventListener("toggle", () => {
-    bodyTrigger.setAttribute("aria-expanded", String(bodyPanel.matches(":popover-open") && anchor === bodyTrigger));
-  });
-  new ResizeObserver(() => {
-    if (!anchor || !bodyPanel.matches(":popover-open")) return;
-    if (anchor.offsetWidth) positionAnchoredPopover(bodyPanel, anchor);
-    else bodyPanel.hidePopover();
-  }).observe(document.documentElement);
   bodyPanel.addEventListener("change", persist);
   bodyPanel.querySelector<HTMLButtonElement>("#reset-body-layout")!.onclick = () => {
     for (const setting of bodySettings) delete body[setting.key];
@@ -248,11 +225,24 @@ export function bindReadingStyles(closeMenus: () => void, onApply: () => void): 
     if (dialog?.open) renderDialog();
     remeasure();
   });
-  for (const id of ["open-reading-styles", "dock-reading-styles"]) {
-    document.getElementById(id)!.addEventListener("click", () => {
+  const themePanel = document.getElementById("theme-picker-menu")!;
+  const panelButton = document.getElementById("open-reading-styles")!;
+  const viewButton = document.getElementById("view-reading-styles")!;
+  const viewTrigger = document.querySelector<HTMLElement>("#view-menu > summary")!;
+  const scrollArea = themePanel.querySelector<HTMLElement>(".theme-picker-content")!;
+  for (const trigger of [panelButton, viewButton]) {
+    trigger.addEventListener("click", () => {
+      const offset = scrollArea.scrollTop;
       closeMenus();
       draft = { ...committed };
       dialog ??= createDialog();
+      dialog.addEventListener("close", () => {
+        if (trigger === panelButton) {
+          themePanel.showPopover();
+          scrollArea.scrollTop = offset;
+        }
+        (trigger === panelButton ? panelButton : viewTrigger).focus({ preventScroll: true });
+      }, { once: true });
       setPane("controls");
       renderDialog();
       dialog.showModal();

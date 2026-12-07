@@ -1,5 +1,8 @@
 /app/dist/
 /app/node_modules/
+/app/.misans-*.tmp
+/app/public/fonts/misans-sc.woff2
+/app/public/fonts/misans-latin.woff2
 /app/src-tauri/gen/
 /app/target/
 /release/*.exe

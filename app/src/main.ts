@@ -72,6 +72,7 @@ const editButton = button("edit-mode");
 const instantButton = button("instant-mode");
 const sourceButton = button("source-mode");
 const editorModes = element("editor-modes") as HTMLDetailsElement;
+const readerRegion = element("reader-region");
 const canvas = element("reading-canvas");
 const previewElement = element("preview");
 const instantElement = element("instant");
@@ -126,8 +127,7 @@ const outline = new OutlineRail(jumpToAnchor, (value) => workbench.setOutline(va
 const workspace = new WorkspaceTree(chooseWorkspaceDocument, chooseFolder);
 const tabs = new DocumentTabs(switchDocumentTab, closeTab);
 const htmlReader = new OfflineHtml(reportError);
-const recent = new RecentDocuments(chooseRecent);
-const recentReady = listRecentDocuments().then((entries) => recent.render(entries)).catch(reportError);
+const recent = new RecentDocuments(chooseRecent, listRecentDocuments);
 const documentModeSelect = element("document-open-mode") as HTMLSelectElement;
 const workbench = new Workbench({
   outline: (value, shown) => outline.setVisibility(value, shown),
@@ -233,7 +233,7 @@ const documentFind = new DocumentFind(
   },
   () => mode === "instant" ? instantElement : mode === "preview" ? previewElement : undefined,
   () => mode === "instant" ? instantElement : mode === "preview" ? previewElement : sourceElement,
-  () => canvas.focus({ preventScroll: true }),
+  () => { if (current) canvas.focus({ preventScroll: true }); },
   reportError,
 );
 bindReadingFonts(() => {
@@ -516,7 +516,7 @@ async function runAction(action: () => Promise<void>): Promise<void> {
   instant?.setEditable(false);
   updateStatus();
   try {
-    await Promise.all([documentModeReady, recentReady]);
+    await documentModeReady;
     if (await flushDocumentEdits()) await action();
   } catch (error) {
     reportError(error);
@@ -656,6 +656,7 @@ function clearMarkdownCanvas(): void {
 }
 
 function showFileName(file: { name: string; path: string; draft?: boolean }): void {
+  clearDropHighlight();
   document.documentElement.dataset.home = "false";
   element("show-home").hidden = false;
   button("file-home").disabled = false;
@@ -669,6 +670,7 @@ function showFileName(file: { name: string; path: string; draft?: boolean }): vo
 
 function showEmptyDocument(): void {
   document.documentElement.dataset.home = "true";
+  recent.collapseHome();
   element("show-home").hidden = true;
   button("file-home").disabled = true;
   clearMarkdownCanvas();
@@ -679,7 +681,7 @@ function showEmptyDocument(): void {
   element("welcome").hidden = false;
   element("html-state").hidden = true;
   canvas.hidden = false;
-  canvas.focus({ preventScroll: true });
+  if (document.activeElement === canvas) canvas.blur();
 }
 
 async function showHtmlDocument(file: HtmlDocument): Promise<void> {
@@ -789,13 +791,18 @@ function chooseRecent(path: string): void {
     try {
       return await openRecentDocument(path);
     } catch (error) {
-      await listRecentDocuments().then((entries) => recent.render(entries)).catch(reportError);
+      await recent.refresh();
       throw error;
     }
   });
 }
 
+function clearDropHighlight(): void {
+  readerRegion.removeAttribute("data-file-hover");
+}
+
 function openDroppedFile(sequence: number): void {
+  clearDropHighlight();
   if ((current || currentHtml) && !document.querySelector("dialog[open]")) {
     void openDroppedDocument(sequence, true).catch(reportError);
     return;
@@ -1139,21 +1146,27 @@ button("conflict-overwrite").addEventListener("click", overwriteChange);
 button("conflict-copy").addEventListener("click", saveCopy);
 window.addEventListener("focus", () => {
   scheduleDiskRefresh();
-  void listRecentDocuments().then((entries) => recent.render(entries)).catch(reportError);
+  recent.refreshVisible();
 });
+window.addEventListener("blur", clearDropHighlight);
 window.addEventListener("resize", updateStatus);
 const ownWindow = { target: appWindow.label };
 void listen("document-disk-changed", scheduleDiskRefresh, ownWindow).catch(reportError);
 const dropTarget = { target: { kind: "Webview", label: appWindow.label } } as const;
 void listen<number>("document-drop-hover", ({ payload }) => {
-  element("reader-region").toggleAttribute("data-file-hover", payload === 1 || (multipleDocuments && payload > 1));
+  readerRegion.toggleAttribute("data-file-hover", payload === 1 || (multipleDocuments && payload > 1));
 }, dropTarget).catch(reportError);
 void listen<number>("document-drop-ready", ({ payload }) => openDroppedFile(payload), dropTarget).catch(reportError);
-void listen<string>("document-drop-rejected", ({ payload }) => notices.show("无法打开拖入的文件", payload), dropTarget).catch(reportError);
+void listen<string>("document-drop-rejected", ({ payload }) => {
+  clearDropHighlight();
+  notices.show("无法打开拖入的文件", payload);
+}, dropTarget).catch(reportError);
 void listen<number>("document-focus-draft", ({ payload }) => switchDocumentTab(payload), ownWindow).catch(reportError);
 void runAction(async () => {
   const result = await openInitialDrop();
   if (result) await activateDocument(result);
+}).then(() => {
+  requestAnimationFrame(() => requestAnimationFrame(() => { void recent.refresh(); }));
 });
 canvas.addEventListener("scroll", () => {
   if (outlineFrame || !current) return;
@@ -1368,11 +1381,12 @@ aboutDialog.addEventListener("click", (event) => {
   const bounds = aboutDialog.getBoundingClientRect();
   if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) aboutDialog.close();
 });
-for (const id of ["about-github", "about-obsidian"]) element(id).addEventListener("click", (event) => {
-  event.preventDefault();
-  const url = (event.currentTarget as HTMLAnchorElement).href;
-  void openPreviewLink(url).catch(reportError);
-});
+for (const link of aboutDialog.querySelectorAll<HTMLAnchorElement>('a[href^="https://"]')) {
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    void openPreviewLink(link.href).catch(reportError);
+  });
+}
 element("settings-default-apps").addEventListener("click", (event) => {
   if (!(event.target instanceof HTMLAnchorElement)) return;
   event.preventDefault();
@@ -1381,6 +1395,7 @@ element("settings-default-apps").addEventListener("click", (event) => {
 void getDocumentCoreStatus().then(({ version, app_updates, windows }) => {
   element("settings-default-apps").hidden = !windows;
   element("about-version").textContent = version;
+  element("welcome-version").textContent = version;
   coreStatus.hidden = true;
   if (app_updates) bindAppUpdates(app_updates, installAppUpdate);
 }).catch((error: unknown) => {

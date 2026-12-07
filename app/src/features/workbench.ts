@@ -27,18 +27,6 @@ function formatIcon(path: string): SVGSVGElement {
   return svg;
 }
 
-export function positionAnchoredPopover(panel: HTMLElement, anchor: HTMLElement): void {
-  const rect = anchor.getBoundingClientRect();
-  const gap = 4;
-  const margin = 8;
-  const below = rect.bottom + gap;
-  const maxTop = innerHeight - panel.offsetHeight - margin;
-  const top = below <= maxTop ? below : Math.max(margin, rect.top - panel.offsetHeight - gap);
-  const left = Math.max(margin, Math.min(rect.left, innerWidth - panel.offsetWidth - margin));
-  panel.style.top = top + "px";
-  panel.style.left = left + "px";
-}
-
 function choice<T extends string>(key: string, options: T[], fallback: T): T {
   const value = localStorage.getItem("justmd." + key) as T | null;
   return value && options.includes(value) ? value : fallback;
@@ -69,11 +57,9 @@ export class Workbench {
   private readonly widthOutput = element<HTMLOutputElement>("width-feedback");
   private readonly handles = [...document.querySelectorAll<HTMLElement>(".reading-resize")];
   private readonly toolbar = document.createElement("div");
-  private readonly extraFormats = element("extra-edit-commands");
   private outline = choice<OutlineMode>("outline", ["ruler", "outline", "hidden"], "ruler");
   private dock = choice<Dock>("dock", ["top", "bottom", "hidden"], "bottom");
   private paper = localStorage.getItem("justmd.paper") === "true";
-  private glass = localStorage.getItem("justmd.glass") === "true";
   private sidebarWidth = numeric("sidebarWidth", sidebarDefault, sidebarMin, sidebarMax);
   private readingWidth: number | "full" = localStorage.getItem("justmd.readingWidth") === "full" ? "full" : numeric("readingWidth", 760, 240, readingMax);
   private readingPreset = choice<WidthPreset>("readingWidthPreset", ["600", "760", "960", "full"],
@@ -105,10 +91,10 @@ export class Workbench {
     const commands = document.createElement("div");
     commands.className = "format-commands";
     for (const tool of formatting) {
+      if ("secondary" in tool) continue;
       const control = document.createElement("button");
       control.type = "button";
       control.dataset.format = tool.id;
-      const secondary = "secondary" in tool;
       if (tool.id === "code" || tool.id === "quote" || tool.id === "mermaid") {
         const divider = document.createElement("span");
         divider.className = "format-divider";
@@ -116,7 +102,6 @@ export class Workbench {
         commands.append(divider);
       }
       control.append(formatIcon(tool.icon));
-      if (secondary) control.append(tool.title);
       control.title = tool.title;
       control.setAttribute("aria-label", tool.title);
       if (tool.id === "emoji") {
@@ -125,11 +110,8 @@ export class Workbench {
         control.setAttribute("aria-expanded", "false");
       }
       control.addEventListener("pointerdown", (event) => { if (event.pointerType === "mouse") event.preventDefault(); });
-      control.addEventListener("click", () => {
-        if (secondary) this.closeMenus();
-        actions.format(tool.id, control);
-      });
-      (secondary ? element("extra-edit-actions") : commands).append(control);
+      control.addEventListener("click", () => actions.format(tool.id, control));
+      commands.append(control);
     }
     this.toolbar.append(commands);
     for (const [id, dock] of [["dock-to-top", "top"], ["dock-to-bottom", "bottom"]] as const) {
@@ -235,11 +217,6 @@ export class Workbench {
     element("toggle-status").addEventListener("click", () => {
       this.showStatus = !this.showStatus;
       store("showStatus", this.showStatus);
-      this.render();
-    });
-    element<HTMLInputElement>("glass-setting").addEventListener("change", (event) => {
-      this.glass = (event.target as HTMLInputElement).checked;
-      store("glass", this.glass);
       this.render();
     });
     document.addEventListener("pointerdown", (event) => {
@@ -418,7 +395,7 @@ export class Workbench {
   private render(): void {
     const data = this.root.dataset;
     Object.assign(data, {
-      paper: String(this.paper), glass: String(this.glass),
+      paper: String(this.paper),
       focus: String(this.focused), hasDocument: String(this.hasDocument), fullWidth: String(this.readingWidth === "full"),
     });
     if (this.readingWidth !== "full") this.root.style.setProperty("--reading-width", this.readingWidth + "px");
@@ -439,10 +416,8 @@ export class Workbench {
     element("view-paper-state").textContent = this.paper ? "开启" : "关闭";
     element("enter-focus").hidden = !this.hasDocument;
     element("view-focus").hidden = !this.hasDocument;
-    element("setting-body-layout").hidden = !this.hasDocument;
     element("enter-focus").setAttribute("aria-pressed", String(this.focused));
     element("focus-edge").hidden = element("focus-controls").hidden = !this.focused;
-    element<HTMLInputElement>("glass-setting").checked = this.glass;
     element<HTMLInputElement>("focus-dock").checked = this.focusDock;
     element<HTMLInputElement>("focus-status").checked = this.focusStatus;
     element<HTMLInputElement>("focus-outline").checked = this.focusOutline;
@@ -452,7 +427,6 @@ export class Workbench {
     element("view-status-state").textContent = this.showStatus ? "显示中" : "已隐藏";
     data.showStatusCapsule = String(this.showStatus || this.focused);
     this.mark("width", this.readingPreset);
-    this.extraFormats.hidden = !this.hasDocument || this.mode === "preview";
     const dock = !this.hasDocument || this.mode === "preview" ? "hidden" : this.focused ? (this.focusDock ? "bottom" : "hidden") : this.dock;
     this.region.toggleAttribute("data-reserve-top", this.hasDocument && this.dock === "top");
     this.toolbar.dataset.mode = this.mode;
@@ -460,7 +434,6 @@ export class Workbench {
     this.bottomDock.hidden = dock !== "bottom";
     element("dock-to-top").hidden = this.focused;
     element("body-layout-source-hint").hidden = this.mode !== "source";
-    if (!this.hasDocument) element("body-layout-panel").hidePopover();
     if (dock !== "hidden") {
       const parent = dock === "top" ? this.topSlot : this.bottomSlot;
       if (this.toolbar.parentElement !== parent) parent.append(this.toolbar);
@@ -489,14 +462,16 @@ export class Workbench {
       this.region.parentElement!.style.setProperty("--drawer-effective", `${drawerWidth}px`);
       const sidebarSpace = open && desktop ? drawerWidth : 0;
       const canvasStyle = getComputedStyle(this.canvas);
-      const space = dockSpace(region.width, sidebarSpace, element("status-capsule").offsetWidth, this.canvas.clientWidth,
+      const capsule = element("status-capsule");
+      const space = dockSpace(region.width, sidebarSpace, capsule.offsetWidth, this.canvas.clientWidth,
         parseFloat(canvasStyle.paddingLeft), parseFloat(canvasStyle.paddingRight), this.canvas.clientLeft);
       this.region.style.setProperty("--dock-width", space.width + "px");
-      const placement = placeDock(space, this.bottomDock.offsetWidth, this.bottomDock.offsetHeight, !this.bottomDock.hidden);
+      const placement = placeDock(space, this.bottomDock.offsetWidth, this.bottomDock.offsetHeight, !this.bottomDock.hidden, capsule.offsetHeight);
       this.region.style.setProperty("--dock-center", placement.dockCenter + "px");
       this.region.style.setProperty("--status-left", space.statusLeft + "px");
       this.region.style.setProperty("--notice-lift", placement.noticeLift + "px");
       this.region.style.setProperty("--status-right", placement.statusRight + "px");
+      this.status.toggleAttribute("data-notices-stacked", placement.noticesStacked);
       this.region.style.setProperty("--reading-bottom", this.focusReadingBottom || placement.readingBottom + "px");
       this.handles[0].style.left = sheet.left - region.left + "px";
       this.handles[1].style.left = sheet.right - region.left + "px";

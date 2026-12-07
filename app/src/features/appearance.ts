@@ -10,7 +10,6 @@ const styles = {
   flat: ["扁平", "零影色块"],
   soft: ["轻卡", "胶囊浮岛"],
   enterprise: ["商务", "稳重分栏"],
-  glass: ["琉璃", "磨砂透光"],
   mono: ["极客", "键帽手稿"],
   craft: ["刊廊", "粗框卡片"],
 } as const;
@@ -34,8 +33,10 @@ const legacy: Record<string, [Style, Palette]> = {
   dark: ["seamless", "charcoal"], "soft-dark": ["soft", "charcoal"],
   "quiet-light": ["soft", "mist"], "quiet-dark": ["soft", "twilight"],
 };
-const prefs = { style: "justmd.uiStyle", palette: "justmd.palette", dark: "justmd.lastDarkPalette", light: "justmd.lastLightPalette" };
+const prefs = { style: "justmd.uiStyle", palette: "justmd.palette", dark: "justmd.lastDarkPalette", light: "justmd.lastLightPalette", mode: "justmd.colorMode" };
 const isDark = (palette: Palette) => groups[2].palettes.some((key) => key === palette);
+const modes = { light: true, dark: true, auto: true } as const;
+type ColorMode = keyof typeof modes;
 
 function preference<T extends string>(key: string, values: Record<T, unknown>, fallback: T): T {
   const saved = localStorage.getItem(key);
@@ -45,45 +46,61 @@ function preference<T extends string>(key: string, values: Record<T, unknown>, f
 export function bindAppearance(closeMenus: () => void): void {
   const root = document.documentElement;
   const [oldStyle, oldPalette] = legacy[localStorage.getItem("justmd.theme") ?? ""] ?? ["seamless", "pure"];
-  let style = preference(prefs.style, styles, oldStyle);
-  let palette = preference(prefs.palette, palettes, oldPalette);
-  let lastDark = preference<Palette>(prefs.dark, palettes, "charcoal");
-  let lastLight = preference<Palette>(prefs.light, palettes, "pure");
+  let style = preference(prefs.style, styles, localStorage.getItem(prefs.style) === "glass" ? "soft" : oldStyle);
+  const previousPalette = preference(prefs.palette, palettes, oldPalette);
+  const previousMode = localStorage.getItem(prefs.palette) || localStorage.getItem("justmd.theme")
+    ? isDark(previousPalette) ? "dark" : "light"
+    : "auto";
+  let mode = preference(prefs.mode, modes, previousMode);
+  let darkPalette = preference<Palette>(prefs.dark, palettes, isDark(previousPalette) ? previousPalette : "charcoal");
+  let lightPalette = preference<Palette>(prefs.light, palettes, isDark(previousPalette) ? "pure" : previousPalette);
+  if (!isDark(darkPalette)) darkPalette = "charcoal";
+  if (isDark(lightPalette)) lightPalette = "pure";
+  const systemDark = matchMedia("(prefers-color-scheme: dark)");
+  const useDark = () => mode === "dark" || (mode === "auto" && systemDark.matches);
   const panel = document.querySelector<HTMLElement>("#theme-picker-menu")!;
+  const example = panel.querySelector<HTMLElement>("#theme-appearance-example")!;
+  const content = panel.querySelector<HTMLElement>(".theme-picker-content")!;
+  const closeButton = panel.querySelector<HTMLButtonElement>("#close-theme-picker")!;
   const styleGrid = panel.querySelector<HTMLElement>(".style-preview-grid")!;
   const paletteGrid = panel.querySelector<HTMLElement>(".palette-groups")!;
+  const canvas = document.querySelector<HTMLElement>("#reading-canvas")!;
+  const region = document.querySelector<HTMLElement>("#reader-region")!;
   const viewTrigger = document.querySelector<HTMLButtonElement>("#view-theme-picker")!;
   const dockTrigger = document.querySelector<HTMLButtonElement>("#dock-theme-picker")!;
+  const bodyTrigger = document.querySelector<HTMLButtonElement>("#dock-body-layout")!;
+  const bodyLayout = panel.querySelector<HTMLElement>("#body-layout-panel")!;
   const viewSummary = viewTrigger.closest("details")!.querySelector<HTMLElement>("summary")!;
   const colorMode = document.querySelector<HTMLButtonElement>("#dock-color-mode")!;
-  let anchor: HTMLElement | undefined;
-  let opener: HTMLElement | undefined;
+  const viewModes = document.querySelectorAll<HTMLButtonElement>(".view-color-modes [data-color-mode]");
+  const triggers = [viewTrigger, dockTrigger, bodyTrigger];
+  let opener: HTMLButtonElement | undefined;
 
   function apply(): void {
+    const dark = useDark();
+    const palette = dark ? darkPalette : lightPalette;
     root.dataset.uiStyle = style;
     root.dataset.palette = palette;
-    root.dataset.darkPalette = String(isDark(palette));
+    root.dataset.darkPalette = String(dark);
     localStorage.setItem(prefs.style, style);
-    localStorage.setItem(prefs.palette, palette);
-    if (isDark(palette)) lastDark = palette;
-    else lastLight = palette;
-    localStorage.setItem(prefs.dark, lastDark);
-    localStorage.setItem(prefs.light, lastLight);
+    localStorage.setItem(prefs.mode, mode);
+    localStorage.setItem(prefs.dark, darkPalette);
+    localStorage.setItem(prefs.light, lightPalette);
     panel.querySelector("[data-style-name]")!.textContent = styles[style][0];
-    panel.querySelector("[data-palette-name]")!.textContent = palettes[palette][1];
     for (const label of document.querySelectorAll("[data-appearance-summary]")) label.textContent = styles[style][0] + " · " + palettes[palette][0];
     for (const option of styleGrid.querySelectorAll<HTMLButtonElement>("button")) {
       option.dataset.palette = palette;
       option.setAttribute("aria-pressed", String(option.dataset.uiStyle === style));
     }
     for (const option of paletteGrid.querySelectorAll<HTMLButtonElement>("button")) {
-      option.setAttribute("aria-pressed", String(option.dataset.paletteChoice === palette));
+      option.setAttribute("aria-pressed", String(option.dataset.paletteChoice === lightPalette || option.dataset.paletteChoice === darkPalette));
     }
-    const modeLabel = `切换为${isDark(palette) ? "浅色" : "深色"}配色`;
+    for (const button of viewModes) button.setAttribute("aria-pressed", String(button.dataset.colorMode === mode));
+    const modeLabel = `切换为${dark ? "浅色" : "深色"}配色`;
     colorMode.title = modeLabel;
     colorMode.setAttribute("aria-label", modeLabel);
-    colorMode.querySelector<SVGElement>(".icon-sun")!.style.display = isDark(palette) ? "" : "none";
-    colorMode.querySelector<SVGElement>(".icon-moon")!.style.display = isDark(palette) ? "none" : "";
+    colorMode.querySelector<SVGElement>(".icon-sun")!.style.display = dark ? "" : "none";
+    colorMode.querySelector<SVGElement>(".icon-moon")!.style.display = dark ? "none" : "";
     root.dispatchEvent(new Event(themeChanged));
   }
 
@@ -122,7 +139,11 @@ export function bindAppearance(closeMenus: () => void): void {
       button.innerHTML = `<span class="palette-chip" data-palette="${key}" aria-hidden="true">
         <span class="palette-chip-side"></span><span class="palette-chip-main"><span class="palette-chip-dot"></span></span>
       </span><span class="palette-swatch-name">${palettes[key][0]}</span>`;
-      button.addEventListener("click", () => { palette = key; apply(); });
+      button.addEventListener("click", () => {
+        if (isDark(key)) darkPalette = key;
+        else lightPalette = key;
+        apply();
+      });
       list.append(button);
     }
     row.append(label, list);
@@ -130,37 +151,54 @@ export function bindAppearance(closeMenus: () => void): void {
   }
 
   function place(): void {
-    if (!anchor || !panel.matches(":popover-open")) return;
-    const box = anchor.getBoundingClientRect();
-    const left = Math.max(8, Math.min(box.left, innerWidth - panel.offsetWidth - 8));
-    panel.style.left = left + "px";
-    const top = Math.max(8, box.bottom + 4);
-    panel.style.top = top + "px";
-    panel.style.maxHeight = Math.max(80, innerHeight - top - 8) + "px";
+    const open = panel.matches(":popover-open");
+    const onHome = open && root.dataset.hasDocument === "false" && !canvas.hidden;
+    example.hidden = !onHome;
+    root.toggleAttribute("data-theme-example", onHome);
+    if (!open) return;
+    const { right, top, width } = (canvas.hidden ? region : canvas).getBoundingClientRect();
+    panel.style.right = `${Math.max(8, innerWidth - right + 8)}px`;
+    panel.style.setProperty("--theme-panel-top", `${Math.max(8, top + 8)}px`);
+    panel.style.setProperty("--theme-region-width", `${width}px`);
+    panel.toggleAttribute("data-compact", width < 700);
   }
-  for (const [trigger, target] of [[viewTrigger, viewSummary], [dockTrigger, dockTrigger]]) {
-    trigger.addEventListener("click", (event) => {
+  function dismiss(): void {
+    panel.hidePopover();
+    (opener === viewTrigger || !opener?.offsetWidth ? viewSummary : opener).focus({ preventScroll: true });
+  }
+  for (const trigger of triggers) {
+    trigger.addEventListener("click", () => {
       const toggleOff = opener === trigger && panel.matches(":popover-open");
       closeMenus();
       if (toggleOff) return;
-      anchor = target;
       opener = trigger;
       panel.showPopover();
       place();
-      if (event.detail === 0) styleGrid.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+      content.scrollTop = 0;
+      if (trigger === bodyTrigger) bodyLayout.scrollIntoView({ block: "start" });
+      const first = trigger === bodyTrigger ? bodyLayout.querySelector("input") : closeButton;
+      first?.focus({ preventScroll: true });
     });
   }
+  closeButton.addEventListener("click", dismiss);
   panel.addEventListener("toggle", () => {
-    for (const trigger of [viewTrigger, dockTrigger]) trigger.setAttribute("aria-expanded", String(trigger === opener && panel.matches(":popover-open")));
+    for (const trigger of triggers) trigger.setAttribute("aria-expanded", String(trigger === opener && panel.matches(":popover-open")));
+    place();
   });
   panel.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
-    panel.hidePopover();
-    anchor?.focus({ preventScroll: true });
+    dismiss();
   });
-  window.addEventListener("resize", place);
-  colorMode.addEventListener("click", () => { palette = isDark(palette) ? lastLight : lastDark; apply(); });
+  const observer = new ResizeObserver(place);
+  observer.observe(region);
+  observer.observe(canvas);
+  new MutationObserver(place).observe(root, { attributes: true, attributeFilter: ["data-has-document"] });
+  for (const button of viewModes) {
+    button.addEventListener("click", () => { mode = button.dataset.colorMode as ColorMode; apply(); });
+  }
+  colorMode.addEventListener("click", () => { mode = useDark() ? "light" : "dark"; apply(); });
+  systemDark.addEventListener("change", () => { if (mode === "auto") apply(); });
   apply();
 }

@@ -71,25 +71,7 @@
 .markdown-preview u { text-decoration-color: color-mix(in srgb, var(--doc-underline-color, var(--primary)) var(--doc-underline-alpha, 70%), transparent); }
 .markdown-preview hr { border-top: var(--doc-rule-width, 1px) solid color-mix(in srgb, var(--border) var(--doc-rule-alpha, 75%), transparent); }
 
-.body-layout-panel {
-  position: fixed;
-  inset: auto;
-  width: min(280px, calc(100vw - 16px));
-  max-height: calc(100dvh - 54px);
-  overflow: auto;
-  margin: 0;
-  padding: 12px;
-  color: var(--foreground);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--card);
-  box-shadow: 0 8px 24px #14151720;
-  font-size: 12px;
-}
-.body-layout-panel header { display: flex; align-items: center; justify-content: space-between; margin-block-end: 5px; }
-.body-layout-panel h2 { margin: 0; font-size: 12px; }
-.body-layout-panel header button { color: var(--muted-foreground); padding-inline: 3px; }
-#body-layout-source-hint { margin: 5px 0 0; color: var(--muted-foreground); }
+#body-layout-source-hint { margin: 0; color: var(--muted-foreground); }
 .reading-range {
   display: grid;
   grid-template-columns: 52px minmax(0, 1fr) 48px;

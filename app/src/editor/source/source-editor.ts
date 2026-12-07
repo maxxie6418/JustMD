@@ -18,7 +18,7 @@ const paragraphMarker = /^(\uFEFF?[\t ]*)(?:(?:#{1,6})[\t ]+|>[\t ]?|(?:[-*+]|\d
 const canvasTheme = EditorView.theme({
   "&": { fontSize: "14px", backgroundColor: "transparent" },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: "var(--mono-font)", overflow: "visible", lineHeight: "1.7" },
+  ".cm-scroller": { fontFamily: "var(--document-code-font, var(--mono-font))", overflow: "visible", lineHeight: "1.7" },
   ".cm-content": { padding: 0 },
   ".cm-line": { padding: 0, overflowWrap: "anywhere" },
 });

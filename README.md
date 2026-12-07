@@ -6,7 +6,7 @@ JustMD 是一款为快速阅读 AI 编写的 Markdown 文档而设计的轻量�
 
 ## 下载试用
 
-想先试用，可以下载 Windows x64 单文件版（`_x64-portable.exe`），双击即可运行，无需安装。 [查看最新版本与下载](https://github.com/maxxie6418/JustMD/releases/latest)
+提供 Windows x64 单文件版（`_x64-portable.exe`），双击即可运行，无需安装。 [查看最新版本与下载](https://github.com/maxxie6418/JustMD/releases/latest)
 
 ## 功能特色
 

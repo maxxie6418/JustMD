@@ -386,7 +386,6 @@ function createPrototypeEditorTools(app, ui, getDocument) {
   function paintInlineSelection(range) {
     const selected = new Set();
     const hasRange = range && !range.collapsed && rendered.contains(range.commonAncestorContainer);
-    rendered.classList.toggle('has-text-selection', Boolean(hasRange));
     if (hasRange) {
       const parent = containingElement(range.commonAncestorContainer);
       const enclosingCode = parent.closest('code');
@@ -1625,8 +1624,8 @@ function createPrototypeEditorTools(app, ui, getDocument) {
 
   function onKey(event) {
     if (event.isComposing || composing || event.defaultPrevented || document.querySelector('dialog[open]')) return false;
-    if (!editorMenu.hidden && ['Escape', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Tab'].includes(event.key)) {
-      if (event.key === 'Escape' || event.key === 'Tab') closeEditorMenu(true);
+    if (!editorMenu.hidden && ['Escape', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+      if (event.key === 'Escape') closeEditorMenu(true);
       else {
         const buttons = [...editorMenu.querySelectorAll('button:not(:disabled):not([hidden])')].filter(button => !button.closest('[hidden]'));
         const current = buttons.indexOf(document.activeElement);
@@ -1634,7 +1633,6 @@ function createPrototypeEditorTools(app, ui, getDocument) {
           : (current + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length;
         buttons[index].focus({ preventScroll: true });
       }
-      if (event.key === 'Tab') return false;
       event.preventDefault();
       return true;
     }

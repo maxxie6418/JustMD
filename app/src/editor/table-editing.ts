@@ -8,6 +8,7 @@ type EditingCell = {
   cell: HTMLTableCellElement;
   input: HTMLInputElement;
   display: HTMLElement;
+  box: HTMLElement;
   composing: boolean;
   original?: string;
   commit?: (value: string) => Promise<void>;
@@ -18,6 +19,8 @@ const positionOf = (cell: HTMLTableCellElement, table: string): CellPosition => 
 });
 const isTextCell = (cell: HTMLTableCellElement | undefined): cell is HTMLTableCellElement =>
   !!cell && (!cell.dataset.columnType || cell.dataset.columnType === "text");
+const isTab = (event: KeyboardEvent): boolean =>
+  event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey;
 
 export class TableTextEditor {
   private editor: EditingCell | undefined;
@@ -27,23 +30,22 @@ export class TableTextEditor {
   constructor(private readonly root: HTMLElement, private readonly documentId: () => number | undefined,
     private readonly load: (index: number, inline: boolean) => Promise<TableEditSession>,
     private readonly reportError: (error: unknown) => void) {
-    root.addEventListener("pointerdown", (event) => {
-      const position = this.eventCell(event);
-      if (event.button !== 0 || !this.editor || !position || this.findCell(position) === this.editor.cell) return;
-      // The commit can replace the table when the existing input loses focus.
-      event.preventDefault();
-      void this.open(position);
-    });
-    root.addEventListener("click", (event) => {
+    root.addEventListener("dblclick", (event) => {
       const position = this.eventCell(event);
       if (position) void this.open(position);
     });
     root.addEventListener("keydown", (event) => {
-      if (!(event.target instanceof HTMLTableCellElement) || (event.key !== "Enter" && event.key !== "F2")) return;
-      const position = this.eventCell(event);
+      const cell = event.target;
+      if (event.defaultPrevented || event.isComposing || !(cell instanceof HTMLTableCellElement)) return;
+      const position = this.cellPosition(cell);
       if (!position) return;
-      event.preventDefault();
-      void this.open(position);
+      if (isTab(event)) {
+        event.preventDefault();
+        this.move(position, cell, event.shiftKey);
+      } else if ((event.key === "Enter" || event.key === "F2") && isTextCell(cell)) {
+        event.preventDefault();
+        void this.open(position);
+      }
     });
   }
 
@@ -83,10 +85,14 @@ export class TableTextEditor {
   }
 
   private eventCell(event: Event): CellPosition | undefined {
-    if (this.root.hidden || !(event.target instanceof Element) || event.target.closest("button, input, a")) return;
-    const cell = event.target.closest<HTMLTableCellElement>("tbody td") ?? undefined;
-    const table = cell?.closest<HTMLTableElement>(markdownTable);
-    if (!isTextCell(cell) || !table || !this.root.contains(table) || cell.parentElement?.parentElement !== table.tBodies[0]) return;
+    if (!(event.target instanceof Element) || event.target.closest("button, input, a")) return;
+    const cell = event.target.closest<HTMLTableCellElement>("td") ?? undefined;
+    return isTextCell(cell) ? this.cellPosition(cell) : undefined;
+  }
+
+  private cellPosition(cell: HTMLTableCellElement): CellPosition | undefined {
+    const table = cell.closest<HTMLTableElement>(markdownTable);
+    if (this.root.hidden || !table || !this.root.contains(table) || cell.parentElement?.parentElement !== table.tBodies[0]) return;
     return positionOf(cell, table.dataset.mdTable!);
   }
 
@@ -103,6 +109,8 @@ export class TableTextEditor {
     const cell = this.findCell(position);
     if (!isTextCell(cell)) return;
     const header = cell.closest("table")?.tHead?.rows[0]?.cells[position.column];
+    const box = document.createElement("div");
+    box.className = "table-cell-edit table-editor-ui";
     const display = document.createElement("span");
     display.className = "table-cell-value";
     display.append(...cell.childNodes);
@@ -113,10 +121,12 @@ export class TableTextEditor {
     input.spellcheck = false;
     input.readOnly = true;
     input.value = display.textContent ?? "";
-    cell.tabIndex = 0;
-    const editor: EditingCell = { cell, input, display, composing: false };
+    cell.tabIndex = -1;
+    const editor: EditingCell = { cell, input, display, box, composing: false };
     this.editor = editor;
-    cell.append(display, input);
+    box.append(display, input);
+    cell.append(box);
+    document.getSelection()?.removeAllRanges();
     input.focus({ preventScroll: true });
     input.addEventListener("blur", () => { void this.finish(); });
     input.addEventListener("compositionstart", () => { editor.composing = true; });
@@ -133,18 +143,13 @@ export class TableTextEditor {
         cell.focus({ preventScroll: true });
         return;
       }
-      const tab = event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey;
-      const next = tab ? this.adjacent(position, cell, event.shiftKey) : event.key === "Enter" ? position : undefined;
-      if (!next) return;
-      event.preventDefault();
-      if (tab && isTextCell(this.findCell(next))) void this.open(next);
-      else void this.finish().then((finished) => {
-        if (!finished || this.documentId() !== documentId || document.activeElement !== document.body) return;
-        const destination = this.findCell(next);
-        if (!destination) return;
-        destination.tabIndex = 0;
-        destination.focus({ preventScroll: true });
-      });
+      if (isTab(event)) {
+        event.preventDefault();
+        this.move(position, cell, event.shiftKey);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        this.finishAndFocus(position);
+      }
     });
     try {
       const { source, commit } = await this.load(Number(position.table), true);
@@ -161,17 +166,39 @@ export class TableTextEditor {
     }
   }
 
-  private adjacent(position: CellPosition, cell: HTMLTableCellElement, backwards: boolean): CellPosition | undefined {
+  private move(position: CellPosition, cell: HTMLTableCellElement, backwards: boolean): void {
     const row = cell.parentElement as HTMLTableRowElement;
     const section = row.parentElement as HTMLTableSectionElement;
-    const nextRow = section.rows[position.row + (backwards ? -1 : 1)];
-    const next = row.cells[position.column + (backwards ? -1 : 1)] ?? nextRow?.cells[backwards ? nextRow.cells.length - 1 : 0];
-    return next && positionOf(next, position.table);
+    const step = backwards ? -1 : 1;
+    const nextRow = section.rows[position.row + step];
+    const next = row.cells[position.column + step] ?? nextRow?.cells[backwards ? nextRow.cells.length - 1 : 0];
+    const target = next ? positionOf(next, position.table) : position;
+    if (isTextCell(next)) {
+      void this.open(target).then(() => {
+        if (this.editor?.input === document.activeElement && this.editor.cell === this.findCell(target)) {
+          this.editor.cell.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+      });
+    } else this.finishAndFocus(target);
+  }
+
+  private finishAndFocus(position: CellPosition): void {
+    const documentId = this.documentId();
+    const request = ++this.activation;
+    const previous = document.activeElement;
+    void this.finish().then((finished) => {
+      if (!finished || this.documentId() !== documentId || request !== this.activation ||
+          (document.activeElement !== previous && document.activeElement !== document.body)) return;
+      const destination = this.findCell(position);
+      if (!destination) return;
+      if (!destination.hasAttribute("tabindex")) destination.tabIndex = -1;
+      destination.focus({ preventScroll: true });
+      destination.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
   }
 
   private close(editor: EditingCell): void {
     if (this.editor === editor) this.editor = undefined;
-    editor.display.replaceWith(...editor.display.childNodes);
-    editor.input.remove();
+    editor.box.replaceWith(...editor.display.childNodes);
   }
 }

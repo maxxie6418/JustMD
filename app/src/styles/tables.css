@@ -64,8 +64,8 @@
 }
 .markdown-preview table[data-md-table] th:last-child .table-resize { inset-inline-end: 0; }
 .table-resize::before { content: ""; inline-size: 2px; block-size: 100%; border-radius: 2px; background: var(--primary); opacity: 0; }
-.table-resize:is(:hover, :active, :focus-visible) { background: transparent; }
-.table-resize:is(:hover, :active, :focus-visible)::before { opacity: 1; }
+.table-resize:is(:hover, :active) { background: transparent; }
+.table-resize:is(:hover, :active)::before { opacity: 1; }
 :is(.table-add-row, .table-add-column) {
   --table-add-thickness: 12px;
   --table-add-gap: 2px;
@@ -92,7 +92,6 @@
 :is(.table-add-row, .table-add-column)::before { content: ""; position: absolute; }
 .table-add-column::before { inset-block: 0; inset-inline-end: 100%; inline-size: calc(var(--table-add-gap) + 2px); }
 .table-add-row::before { inset-inline: 0; inset-block-end: 100%; block-size: calc(var(--table-add-gap) + 2px); }
-:is(.table-add-row, .table-add-column):focus-visible { outline-offset: -2px; }
 .table-widget:hover > :is(.table-add-row, .table-add-column),
 tr:hover .table-row-grip,
 th:hover :is(.table-column-menu, .table-column-grip, .table-resize),
@@ -100,11 +99,11 @@ th:hover :is(.table-column-menu, .table-column-grip, .table-resize),
   opacity: .85;
   pointer-events: auto;
 }
-:is(.table-column-menu, .table-row-grip, .table-column-grip, .table-add-column, .table-add-row, .table-resize):is(:hover, :focus-visible) {
+:is(.table-column-menu, .table-row-grip, .table-column-grip, .table-add-column, .table-add-row, .table-resize):hover {
   opacity: 1;
   color: var(--foreground);
 }
-:is(.table-add-row, .table-add-column):is(:hover, :focus-visible) { border-color: var(--primary); background: var(--card); color: var(--primary); }
+:is(.table-add-row, .table-add-column):hover { border-color: var(--primary); background: var(--card); color: var(--primary); }
 .table-popover { position: fixed; inset: auto; margin: 0; padding: 8px; width: min(230px, calc(100vw - 12px)); max-height: 80vh; overflow: auto; border: 1px solid var(--border); border-radius: 9px; background: var(--card); color: var(--foreground); box-shadow: 0 8px 24px #14151730; }
 .table-popover:popover-open { display: grid; gap: 4px; animation: appear-down var(--motion) both; }
 .table-popover :is(input, select) { width: 100%; padding: 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--background); color: var(--foreground); }

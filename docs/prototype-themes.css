@@ -316,9 +316,16 @@
 :is(#app, .style-preview-card)[data-palette],
 #app[data-palette] ~ #proto-console {
   --current-surface: color-mix(in srgb, var(--primary) 12%, var(--background));
+  --notice-warning-fg: light-dark(#92400e, #ffc477);
+  --notice-warning-bg: color-mix(in srgb, #f59e0b 12%, var(--card));
   --floating-shadow: 0 2px 10px rgb(var(--shadow-rgb) / calc(0.07 + 0.18 * var(--is-dark))), 0 0 0 1px var(--ring-color);
   --panel-shadow: 0 10px 32px -4px rgb(var(--shadow-rgb) / calc(0.11 + 0.28 * var(--is-dark))), 0 2px 8px -2px rgb(var(--shadow-rgb) / calc(0.05 + 0.15 * var(--is-dark))), 0 0 0 1px var(--ring-color);
   --flat-shadow: 0 1px 3px rgb(var(--shadow-rgb) / calc(0.06 + 0.18 * var(--is-dark)));
+}
+
+#notice-detail-card :is(#notice-save-paused, #notice-refresh-banner) {
+  color: var(--notice-warning-fg);
+  background: var(--notice-warning-bg);
 }
 
 #doc-container {
@@ -332,6 +339,14 @@
 .prototype-syntax-string { color: var(--syntax-string); }
 .prototype-syntax-number { color: var(--syntax-number); }
 .prototype-syntax-comment { color: var(--syntax-comment); }
+
+#app:is([data-ui-style="sheet"], [data-ui-style="editorial"]) #canvas-scroll {
+  padding-block-end: 0;
+}
+
+#app:is([data-ui-style="sheet"], [data-ui-style="editorial"]) #doc-container {
+  padding-block-end: 4.75rem;
+}
 
 /* Blend native document selection into the current reading surface. */
 #doc-container {
@@ -384,6 +399,15 @@
 
 /* The canvas can receive focus for scrolling without drawing a page-wide ring. */
 :is(#reading-canvas, #canvas-scroll):focus { outline: none; }
+#app :is(.resize-handle, #document-sheet *, #doc-container *):focus-visible { outline: none; }
+:is(#reading-canvas, #rendered-view)[data-dragging-table-selection] * { user-select: none; }
+:is(#reading-canvas, #rendered-view) td[data-table-selected] {
+  background-color: color-mix(in srgb, var(--primary) 13%, transparent);
+}
+#app[data-ui-style] .doc-table-frame:is([data-editing-table], :has(.table-cell-edit, [data-table-cell-editor])) {
+  outline: 1px solid color-mix(in srgb, var(--primary) 26%, transparent);
+  outline-offset: -1px;
+}
 :is(#welcome, #welcome-screen) { user-select: none; }
 :is(#welcome, #welcome-screen) img { -webkit-user-drag: none; }
 
@@ -391,9 +415,9 @@
 #app[data-ui-style],
 #app[data-ui-style] ~ #proto-console {
   & :where(:not(#doc-container *))::selection { color: var(--primary-foreground); background: var(--primary); }
-  & :is(button, a, select, input, [tabindex="0"]):where(:not(#document-find-input)):focus-visible {
-    outline: 2px solid var(--primary);
-    outline-offset: -2px;
+  & :is(button, a, select, input, textarea, summary, [tabindex="0"]):where(:not(.resize-handle, #document-sheet *, #doc-container *)):focus-visible {
+    outline: none;
+    background-color: var(--current-surface);
   }
   & :is(#style-editor-drawer, #notice-detail-modal) {
     background-color: rgb(var(--shadow-rgb) / calc(0.18 + 0.24 * var(--is-dark)));
@@ -407,8 +431,6 @@
 
 #app[data-ui-style] :is(#title-bar, #topbar) :is(.title-menu > summary, .title-about, .topbar-text-menu):focus-visible {
   background: color-mix(in srgb, var(--primary, #496579) 8%, transparent);
-  outline: 1px solid color-mix(in srgb, var(--primary, #496579) 38%, transparent);
-  outline-offset: -1px;
 }
 
 #app :is(#file-menu, #view-menu, #settings-menu)[open] > summary,
@@ -515,8 +537,9 @@
 
 @media (forced-colors: active) {
   .document-drop-overlay { border-color: Highlight; background: transparent; }
-  #app[data-ui-style] :is(#title-bar, #topbar) :is(.title-menu > summary, .title-about, .topbar-text-menu):focus-visible {
-    outline-color: Highlight;
+  #app[data-ui-style] :is(button, a, select, input, textarea, summary, [tabindex="0"]):where(:not(.resize-handle, #document-sheet *, #doc-container *)):focus-visible {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
   }
   #app[data-ui-style] :is(#welcome, #welcome-screen) .welcome-recents-trigger:focus-visible {
     forced-color-adjust: none;
@@ -1474,7 +1497,7 @@
 
 #theme-picker-menu {
   position: fixed;
-  inset: var(--theme-panel-top, 42px) 8px auto auto;
+  inset: var(--theme-panel-top, 42px) auto auto var(--theme-panel-left, 8px);
   margin: 0;
   padding: 0;
   display: grid;
@@ -1491,7 +1514,7 @@
 }
 #theme-picker-menu.hidden, #theme-picker-menu[popover]:not(:popover-open) { display: none; }
 #app #theme-picker-menu {
-  width: min(360px, calc(100cqw - 16px));
+  width: min(360px, calc(var(--theme-region-width, 100cqw) - 16px));
   max-height: calc(100cqh - var(--theme-panel-top, 42px) - 8px);
 }
 .theme-picker-header, .theme-picker-heading {
@@ -1504,35 +1527,19 @@
 .theme-picker-header h2 { margin: 0; font-size: 13px; font-weight: 600; }
 .theme-picker-header button { width: 26px; height: 26px; border-radius: 6px; color: var(--muted-foreground); font-size: 18px; }
 .theme-picker-header button:hover, .theme-picker-content button.theme-picker-action:hover { background: var(--accent); }
-#app[data-theme-example] #welcome-screen { visibility: hidden; }
-.theme-appearance-example {
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-end: calc(100% + 12px);
-  width: min(520px, calc(var(--theme-region-width, 100vw) - 388px));
-  max-height: 100%;
-  overflow: auto;
-  padding: 22px 26px;
-  border: 1px solid var(--border);
-  border-radius: var(--style-radius-lg, 12px);
-  background: var(--paper-sheet, var(--content));
-  box-shadow: var(--panel-shadow);
+#app[data-theme-example] { --theme-example-side-inset: 380px; }
+#app[data-theme-example-compact] {
+  --theme-example-side-inset: 16px;
+  --theme-example-panel-height: min(300px, 45dvh);
 }
-.theme-example-label {
-  margin-block-end: 12px;
-  color: var(--muted-foreground);
-  font: 11px/16px system-ui, sans-serif;
+#app[data-theme-example-compact] #theme-picker-menu {
+  inset-block-start: auto;
+  inset-block-end: 8px;
+  max-height: var(--theme-example-panel-height);
 }
-#theme-picker-menu[data-compact]:has(.theme-appearance-example:not([hidden])) { grid-template-rows: auto auto minmax(0, 1fr); }
-#theme-picker-menu[data-compact] .theme-appearance-example {
-  position: static;
-  width: auto;
-  max-height: 110px;
-  margin: 8px 12px 0;
-  padding: 8px 12px;
-  box-shadow: none;
+#app[data-theme-example-compact] :is(#reading-canvas, #canvas-scroll) {
+  padding-block-end: calc(var(--theme-example-panel-height) + 16px);
 }
-#theme-picker-menu[data-compact] .theme-example-label { margin-block-end: 4px; }
 .theme-picker-content {
   min-height: 0;
   padding: 10px 12px 12px;
@@ -1583,7 +1590,6 @@
   border-color: var(--primary, #496579);
   background: color-mix(in srgb, var(--primary, #496579) 10%, transparent);
 }
-.style-preview-card:focus-visible { outline: 2px solid var(--primary, #496579); outline-offset: 1px; }
 
 .style-thumb {
   width: 100%;
@@ -1784,7 +1790,6 @@
   border-color: var(--primary);
   background: color-mix(in srgb, var(--primary) 12%, transparent);
 }
-.palette-swatch-card:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .palette-chip {
   width: 18px;
   height: 18px;

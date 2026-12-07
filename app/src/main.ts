@@ -31,6 +31,10 @@ import { RecentDocuments } from "./features/recent-documents";
 import { WorkspaceTree, chooseWorkspace, openWorkspaceFile } from "./features/workspace";
 import { TableTextEditor } from "./editor/table-editing";
 import { TableExtension } from "./editor/table-extension";
+import { markdownTable } from "./editor/table-frame";
+import { pasteTableCells } from "./editor/table-text";
+import "./editor/table-selection.js";
+import type { TablePaste } from "./editor/table-selection";
 import { DocumentProperties } from "./features/document-properties";
 import { AutoSave } from "./features/auto-save";
 import { DocumentPersistence } from "./features/document-persistence";
@@ -121,9 +125,22 @@ let pendingAnchor: { doc: DocumentInfo; anchor: Anchor; mode: Mode } | undefined
 let jumping = false;
 let multipleDocuments = false;
 const tableText = new TableTextEditor(instantElement, () => current?.id, loadTable, reportError);
+const tableSelection = bindJustMDTableSelection(canvas, markdownTable, {
+  canPaste: () => mode === "instant" && !!current && !busy && !editorIsComposing(),
+  paste: (targets) => { void pasteSelectedTables(targets).catch(reportError); },
+  readCell: (cell) => {
+    if (cell.dataset.columnType === "multi_select") {
+      return [...cell.querySelectorAll(".table-tag")].map((tag) => tag.textContent?.trim()).filter(Boolean).join(", ");
+    }
+    const text = cell.cloneNode(true) as HTMLElement;
+    for (const decoration of text.querySelectorAll(".table-cell-placeholder, button, .table-resize")) decoration.remove();
+    return text.textContent?.trim() ?? "";
+  },
+});
 const documentProperties = new DocumentProperties(
   element("document-properties") as HTMLDetailsElement, element("status-properties"),
-  element("head-properties") as HTMLInputElement, changeDocumentProperties, editSourceSelection,
+  element("head-properties") as HTMLInputElement, element("view-properties-location") as HTMLSelectElement,
+  changeDocumentProperties, editSourceSelection,
 );
 const tableExtension = new TableExtension(previewElement, instantElement, loadTable, tableText,
   (url) => { void openPreviewLink(url).catch(reportError); }, reportError);
@@ -340,6 +357,7 @@ function useStatus(doc: DocumentInfo, status: DocumentStatus): void {
 }
 
 function showMode(next: Mode): void {
+  tableSelection.clear();
   editorTools.close();
   if (mode !== next) selectedCount = 0;
   if (mode !== next && mode === "preview") preview.suspend();
@@ -421,6 +439,24 @@ async function loadTable(index: number, inline = false) {
     }
   };
   return { source, commit: (edits: TextEdit[]) => inline ? write(edits) : runAction(() => write(edits)) };
+}
+
+async function pasteSelectedTables(targets: TablePaste[]): Promise<void> {
+  const doc = current;
+  const first = targets[0];
+  if (!doc || !first || !await tableText.finish()) return;
+  const session = await loadTable(Number(first.table.dataset.mdTable), true);
+  if (current !== doc) return;
+  const edits = pasteTableCells(session.source, first.changes);
+  for (const target of targets.slice(1)) {
+    const table = await readTableSource(doc, Number(target.table.dataset.mdTable));
+    edits.push(...pasteTableCells(table, target.changes));
+  }
+  if (!edits.length) return;
+  await runAction(async () => {
+    await session.commit(edits);
+    tableSelection.clear();
+  });
 }
 
 async function exportCurrent(format: ExportFormat): Promise<void> {
@@ -1249,14 +1285,6 @@ closeReview.addEventListener("close", () => {
   });
 });
 
-const highlightBlock = element("highlight-editing-block") as HTMLInputElement;
-highlightBlock.checked = localStorage.getItem("justmd.highlightEditingBlock") === "yes";
-instantElement.dataset.highlightEditing = String(highlightBlock.checked);
-highlightBlock.addEventListener("change", () => {
-  instantElement.dataset.highlightEditing = String(highlightBlock.checked);
-  localStorage.setItem("justmd.highlightEditingBlock", highlightBlock.checked ? "yes" : "no");
-});
-
 document.addEventListener("keydown", (event) => {
   if (event.isComposing || document.querySelector("dialog[open], :popover-open")) return;
   const handled = event.key === "Escape" ? documentFind.close(true) : event.key === "F3" && documentFind.navigate(event.shiftKey ? -1 : 1);
@@ -1274,6 +1302,13 @@ gutters.addEventListener("change", () => {
   localStorage.setItem("justmd.instantGutters", gutters.checked ? "yes" : "no");
 });
 bindMermaidRenderer(element("mermaid-renderer") as HTMLSelectElement);
+
+const tabScope = "dialog[open], :popover-open:not([role=tooltip]), details[open], .editor-popover:not([hidden]), form, #document-find:not([hidden]), #document-details";
+document.addEventListener("keydown", (event) => {
+  if (event.defaultPrevented || event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey ||
+      event.isComposing || editorIsComposing() || (event.target as Element | null)?.closest?.(tabScope)) return;
+  event.preventDefault();
+});
 
 document.addEventListener("keydown", (event) => {
   if (event.isComposing || (!event.ctrlKey && !event.metaKey) || event.altKey) return;
@@ -1382,12 +1417,15 @@ function followWikiLink(link: HTMLAnchorElement): void {
 canvas.addEventListener("click", (event) => {
   if (!current || busy || mode === "preview" || event.defaultPrevented || event.button !== 0 ||
       event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || !document.getSelection()?.isCollapsed ||
-      !(event.target instanceof Element) || event.target.closest("button,a,input,select,textarea,summary,[role=button],[contenteditable=false]")) return;
+      !(event.target instanceof Element) || event.target.closest("button,a,input,select,textarea:not(.source-tail-lines),summary,[role=button],[contenteditable=false]")) return;
   const tail = mode === "source" ? sourceElement.querySelector(".source-tail-lines") : instantElement.querySelector(".instant-tail-line");
   const bounds = tail?.getBoundingClientRect();
-  if (!bounds || event.clientY < bounds.bottom || bounds.top > canvas.getBoundingClientRect().bottom) return;
-  if (mode === "source") source?.focusTail();
-  else instant?.focusTail();
+  if (!tail || !bounds || event.clientY < bounds.top || event.clientX < bounds.left || event.clientX > bounds.right) return;
+  const lineHeight = parseFloat(getComputedStyle(tail).lineHeight);
+  if (!lineHeight) return;
+  const rows = Math.max(0, Math.floor((event.clientY - bounds.top) / lineHeight));
+  if (mode === "source") source?.focusTail(rows);
+  else instant?.focusTail(rows);
 });
 
 async function followDocumentJump(link: HTMLAnchorElement, target: "preview" | "instant"): Promise<void> {

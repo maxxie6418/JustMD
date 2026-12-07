@@ -38,11 +38,6 @@
     .is-wysiwyg [contenteditable="true"]:focus {
       outline: none;
     }
-    .is-wysiwyg.highlight-editing-block:not(.has-text-selection) [contenteditable="true"]:focus {
-      background-color: var(--accent, rgba(241, 245, 249, 0.7));
-      border-radius: 4px;
-    }
-
     .glass-card {
       background: var(--card, #ffffff);
     }
@@ -72,7 +67,6 @@
       padding: 3px 6px;
       font-size: 12px;
     }
-    .appearance-select:focus-visible { outline: 2px solid var(--primary, #2563eb); outline-offset: -1px; }
     .custom-select-trigger {
       display: inline-flex;
       align-items: center;
@@ -321,7 +315,6 @@
     #selection-style-menu { width: 158px; padding: 4px; }
     #selection-style-menu button { display: flex; align-items: center; width: 100%; gap: 9px; min-height: 28px; text-align: start; padding-inline: 8px; }
     #selection-style-menu :is(button, .context-menu-styles)[hidden] { display: none; }
-    #selection-style-menu button:focus-visible { background: var(--accent, #ebedf0); outline: 1px solid var(--primary, #2563eb); outline-offset: -1px; }
     .context-menu-glyph { display: grid; place-items: center; width: 18px; color: var(--muted-foreground, #71717a); font: 600 12px/1.2 ui-monospace, monospace; }
     .context-menu-styles [role="separator"] { height: 1px; margin: 4px 5px; background: var(--border, #e4e4e7); }
     [data-context-format="italic"] .context-menu-glyph { font-style: italic; }
@@ -334,7 +327,6 @@
     }
     #emoji-picker[hidden] { display: none; }
     #emoji-picker button { width: 100%; min-width: 0; padding: 0; }
-    #emoji-picker button:focus-visible { outline: 1px solid var(--primary, #2563eb); outline-offset: -1px; }
     #emoji-picker-title { flex: none; margin: 0; padding: 7px 10px 2px; color: var(--muted-foreground, #71717a); font-size: 12px; font-weight: 600; }
     #emoji-picker-panel { min-height: 0; max-height: 156px; overflow-y: auto; overscroll-behavior: contain; padding: 2px 8px 6px; }
     #emoji-picker-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 1px; }
@@ -351,7 +343,6 @@
     #emoji-picker-tabs [aria-selected="true"] { color: var(--primary, #2563eb); background: color-mix(in srgb, var(--primary, #2563eb) 12%, transparent); }
     .prototype-association summary { cursor: pointer; border-radius: 5px; padding-inline: 5px; }
     .prototype-association summary:hover { background: var(--accent, #ebedf0); }
-    .prototype-association summary:focus-visible { outline: 1px solid var(--primary, #2563eb); outline-offset: -1px; }
     .prototype-association summary::-webkit-details-marker { display: none; }
     .prototype-association summary svg { width: 13px; height: 13px; color: var(--muted-foreground, #71717a); }
     .prototype-association[open] summary svg { transform: rotate(180deg); }
@@ -375,6 +366,10 @@
     .tree-empty button { border-left: 2px solid var(--primary, #2563eb); padding-left: 8px; }
     .tree-empty button { color: var(--primary, #2563eb); }
     #rendered-view [data-editor-empty] { min-height: 1.5em; }
+    #rendered-view [data-blank-rows], #prototype-source-tail {
+      padding-block-start: calc(var(--blank-rows, 0) * 1lh);
+    }
+    #prototype-source-tail { height: calc((1 + var(--blank-rows, 0)) * 1lh); }
     #rendered-view [data-editor-empty]:is(:empty, :has(> br:only-child))::before {
       content: '输入 / 插入元素';
       color: var(--muted-foreground, #71717a);
@@ -476,10 +471,6 @@
     }
     .notice-action:hover { background: var(--accent, #ebedf0); color: var(--foreground, #3f3f46); }
     .notice-action.primary:hover { background: color-mix(in srgb, var(--primary, #2563eb) 13%, transparent); color: var(--primary, #2563eb); }
-    .dock-capsule:focus-visible, .dock-capsule button:focus-visible {
-      outline: 2px solid var(--primary, #2563eb);
-      outline-offset: 1px;
-    }
     /* The transparent bottom padding connects the capsule and the hover panel. */
     .info-detail {
       position: fixed;
@@ -633,8 +624,8 @@
       opacity: 0;
       transition: opacity 140ms ease;
     }
-    .resize-handle:is(:hover, :focus-visible, .is-dragging) .resize-handle-line { opacity: 1; }
-    .resize-handle:is(:focus-visible, .is-dragging) .resize-handle-line {
+    .resize-handle:is(:hover, .is-dragging) .resize-handle-line { opacity: 1; }
+    .resize-handle.is-dragging .resize-handle-line {
       --resize-guide: color-mix(in srgb, var(--primary) 46%, transparent);
     }
     #doc-container:has(:is(#resize-left, #resize-right).is-dragging) :is(#resize-left, #resize-right) .resize-handle-line {
@@ -801,7 +792,6 @@
     }
     #menu-document-tabs .document-tab { max-width: none; }
     #menu-document-tabs .document-tab + .document-tab { margin-top: 3px; }
-    #document-tabs button:focus-visible { outline: 2px solid var(--primary, #2563eb); outline-offset: -2px; }
     #topbar-save-status { display: inline-flex; white-space: nowrap; }
     #save-status-popover {
       display: grid;
@@ -962,7 +952,6 @@
       font-weight: 550;
     }
     .welcome-recent-list button:hover { background: var(--accent, #f4f4f5); }
-    #welcome-screen button:focus-visible { outline: 2px solid var(--primary, #2563eb); outline-offset: -2px; }
     #welcome-recents { position: relative; margin-top: 27px; }
     .welcome-recents-trigger {
       display: flex;
@@ -1014,7 +1003,9 @@
       .welcome-brand h1 { font-size: 24px; }
       .welcome-actions, #welcome-recents { margin-top: 14px; }
     }
-    #app.is-home :is(#canvas-scroll, #bottom-left-dock, #topbar-save-status, #btn-focus-mode, #topbar-mode-group, #act-show-home, #act-focus-mode, #act-save-md, #act-copy-md, #act-find-document, #file-export, #file-document-divider) {
+    #app.is-home :is(#bottom-left-dock, #topbar-save-status, #btn-focus-mode, #topbar-mode-group, #act-show-home, #act-focus-mode, #act-save-md, #act-copy-md, #act-find-document, #file-export, #file-document-divider),
+    #app.is-home:not([data-theme-example]) #canvas-scroll,
+    #app.is-home[data-theme-example] :is(#welcome-screen, #rendered-view, #source-view) {
       display: none;
     }
 
@@ -1078,10 +1069,6 @@
       border: 1.5px solid var(--primary, #2563eb);
       border-radius: 50%;
       background: var(--content, #fff);
-    }
-    :is(#style-editor-body, #body-layout-menu) input[type="range"]:focus-visible {
-      outline: 2px solid var(--primary, #2563eb);
-      outline-offset: 2px;
     }
     #style-editor-body input[type="range"]:disabled { cursor: default; }
     :is(#style-editor-body, #body-layout-menu) label:has(input[type="range"]) > :last-child {
@@ -1400,6 +1387,12 @@
                 <button id="act-toggle-status" type="button" class="view-menu-row" aria-pressed="true">
                   <span>字数胶囊</span><span id="lbl-status-state" class="view-value">显示中</span>
                 </button>
+                <label class="view-menu-row">
+                  <span>文档属性</span>
+                  <select id="view-properties-location" class="appearance-select" aria-label="文档属性位置">
+                    <option value="status">状态胶囊</option><option value="document">文档顶部</option>
+                  </select>
+                </label>
               </section>
               <div class="view-section">
                 <button id="act-focus-mode" type="button" class="view-menu-row">专注模式</button>
@@ -1471,10 +1464,6 @@
                 </section>
                 <section class="preference-group" aria-labelledby="pref-editing">
                   <h3 id="pref-editing">编辑与提示</h3>
-                  <label class="preference-row">
-                    <span>高亮当前编辑块</span>
-                    <input id="opt-highlight-editing-block" type="checkbox" class="w-4 h-4 accent-[var(--primary,#2563eb)]" />
-                  </label>
                   <label class="preference-row">
                     <span>即时编辑语法提示</span>
                     <input id="opt-gutters" type="checkbox" checked class="w-4 h-4 accent-[var(--primary,#2563eb)]" />
@@ -1754,12 +1743,22 @@
 
               <div id="rounded-text-selection" aria-hidden="true"></div>
 
+              <article id="theme-appearance-example" class="doc-styled space-y-5 leading-relaxed" aria-label="样式范例文档" hidden>
+                <h1>阅读与排版</h1>
+                <p>中英文混排示例。A clear layout makes long documents easier to read.</p>
+                <h2>段落与标题</h2>
+                <p>用标题划分章节，用段落组织信息。字号、行高和间距的变化会显示在这里。</p>
+                <blockquote><p>阅读时，可以根据需要调整文字和背景的对比度。</p></blockquote>
+                <ul><li><strong>粗体</strong>标出重点，<code>inline code</code>单独呈现。</li></ul>
+              </article>
+
               <!-- Rendered Content (Preview & Edit->WYSIWYG) -->
               <article id="rendered-view" class="doc-styled space-y-5 leading-relaxed"></article>
 
               <!-- Source .md Editor (Edit->Source) -->
               <div id="source-view" class="hidden">
-                <textarea id="source-editor" aria-label="Markdown 源码" spellcheck="false" wrap="soft" class="block w-full border-0 bg-transparent p-0 text-[13px] font-mono leading-relaxed text-[var(--code-foreground,#1e293b)] focus:outline-none overflow-hidden resize-none"></textarea>
+                <textarea id="source-editor" aria-label="Markdown 源码" spellcheck="false" wrap="soft" rows="1" class="block w-full border-0 bg-transparent p-0 text-[13px] font-mono leading-relaxed text-[var(--code-foreground,#1e293b)] focus:outline-none overflow-hidden resize-none"></textarea>
+                <textarea id="prototype-source-tail" aria-label="文末续写" spellcheck="false" rows="1" class="block w-full border-0 bg-transparent p-0 text-[13px] font-mono leading-relaxed text-[var(--code-foreground,#1e293b)] focus:outline-none overflow-hidden resize-none"></textarea>
               </div>
             </div>
           </main>
@@ -1771,6 +1770,7 @@
                 <span class="sr-only">文档状态，</span><span id="capsule-words" class="font-mono tabular-nums text-[var(--foreground,#3f3f46)]">0 字</span>
               </button>
               <section id="status-details" class="absolute bottom-full left-0 rounded-xl border border-[var(--border,#e4e4e7)] glass-card shadow-xl p-2.5 space-y-1.5" aria-label="文档状态" hidden>
+                <h2 class="status-section-heading">文档状态</h2>
                 <div class="flex items-center justify-between">
                   <span class="text-[var(--muted-foreground,#71717a)]">预计阅读</span>
                   <span id="capsule-read-time" class="font-mono text-[var(--foreground,#18181b)]">约 2 分钟</span>
@@ -1783,16 +1783,17 @@
                   <span class="text-[var(--muted-foreground,#71717a)]">文档宽度</span>
                   <span id="capsule-width" class="font-mono tabular-nums text-[var(--foreground,#18181b)]">760 px</span>
                 </div>
-                <div class="flex items-center justify-between pt-1 border-t border-[var(--border,#eceef1)]">
+                <div class="flex items-center justify-between">
                   <span class="text-[var(--muted-foreground,#71717a)]">编码格式</span>
                   <span class="font-mono text-[var(--muted-foreground,#71717a)]">.md · UTF-8</span>
                 </div>
-                <div id="status-properties" class="pt-1 border-t border-[var(--border,#eceef1)]" hidden>
-                  <button id="status-properties-toggle" class="status-properties-toggle" type="button" role="switch" aria-checked="true">
-                    <span>在文档头部显示属性</span><span class="status-properties-track" aria-hidden="true"></span>
+                <section id="status-properties" class="status-yaml-section" aria-labelledby="status-yaml-heading" hidden>
+                  <h2 class="status-section-heading" id="status-yaml-heading">YAML 属性</h2>
+                  <div id="status-properties-values" hidden></div>
+                  <button id="status-properties-toggle" class="status-properties-toggle" type="button" role="switch" aria-checked="false">
+                    <span>在文档顶部显示</span><span class="status-properties-track" aria-hidden="true"></span>
                   </button>
-                  <div id="status-properties-values" aria-label="文档属性" hidden></div>
-                </div>
+                </section>
               </section>
             </div>
 
@@ -1841,15 +1842,6 @@
           <h2 id="theme-picker-title">主题风格</h2>
           <button id="close-theme-picker" type="button" aria-label="关闭主题风格" title="关闭（Esc）">×</button>
         </header>
-        <article id="theme-appearance-example" class="theme-appearance-example doc-styled" aria-label="样式范例" hidden>
-          <div class="theme-example-label">样式范例</div>
-          <h1>阅读与排版</h1>
-          <p>中英文混排示例。A clear layout makes long documents easier to read.</p>
-          <h2>段落与标题</h2>
-          <p>用标题划分章节，用段落组织信息。字号、行高和间距的变化会显示在这里。</p>
-          <blockquote><p>阅读时，可以根据需要调整文字和背景的对比度。</p></blockquote>
-          <ul><li><strong>粗体</strong>标出重点，<code>inline code</code>单独呈现。</li></ul>
-        </article>
         <div class="theme-picker-content">
           <section aria-labelledby="theme-style-heading">
             <div class="theme-picker-heading"><h3 id="theme-style-heading">界面风格</h3><span data-ui-style-display></span></div>
@@ -2326,12 +2318,12 @@
               <span id="notice-dialog-dot" class="notice-level-dot" role="img"></span>
               <span id="notice-modal-title" tabindex="-1" class="text-sm font-semibold text-[var(--foreground,#18181b)] truncate">外部应用已修改当前文档</span>
               <span id="notice-modal-file" class="font-mono truncate max-w-[40cqw] px-2 py-0.5 rounded-md bg-[var(--secondary,#f1f5f9)] text-[var(--muted-foreground,#71717a)]">ui-spec.md</span>
-              <span id="notice-save-paused" class="hidden px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-600 font-medium shrink-0">自动保存已暂停</span>
+              <span id="notice-save-paused" class="hidden px-2 py-0.5 rounded-md font-medium shrink-0">自动保存已暂停</span>
             </div>
             <button id="btn-close-notice-modal" type="button" aria-label="关闭提示窗口" class="shrink-0 w-7 h-7 rounded-md flex items-center justify-center text-[var(--muted-foreground,#71717a)] hover:bg-[var(--accent,#f4f4f5)] transition-colors" title="关闭（Esc）">✕</button>
           </div>
 
-          <div id="notice-refresh-banner" class="hidden shrink-0 flex flex-wrap items-center justify-between gap-2 px-5 py-2 border-b border-[var(--border,#e4e4e7)] bg-amber-500/10 text-[var(--foreground,#18181b)]">
+          <div id="notice-refresh-banner" class="hidden shrink-0 flex flex-wrap items-center justify-between gap-2 px-5 py-2 border-b border-[var(--border,#e4e4e7)]">
             <span id="notice-refresh-text" role="status"></span>
             <button id="btn-notice-refresh" type="button" class="rounded-md border border-[var(--border,#e4e4e7)] bg-[var(--background,#ffffff)] px-2.5 py-1 font-medium hover:bg-[var(--accent,#f4f4f5)]">刷新对比</button>
           </div>
@@ -2391,7 +2383,7 @@
               <dt class="text-[var(--muted-foreground,#71717a)]">项目版本</dt>
               <dd class="mt-1">
                 <div class="about-version-row">
-                  <span id="about-version" class="font-mono">0.6.69</span>
+                  <span id="about-version" class="font-mono">0.7.0</span>
                   <button id="about-update-action" type="button">检查更新</button>
                   <span id="about-update-status" role="status"></span>
                   <div id="about-update-info" hidden>
@@ -2489,6 +2481,7 @@
   <script src="./prototype-document.js"></script>
   <script src="./prototype-obsidian.js"></script>
   <script src="./prototype-editor-tools.js"></script>
+  <script src="../app/src/editor/table-selection.js"></script>
   <script src="../app/src/features/font-stepper.js" defer></script>
   <script>
     document.getElementById('welcome-version').textContent = document.getElementById('about-version').textContent;
@@ -2683,7 +2676,7 @@
       windowed: false,
       windowBounds: null,
       showStatusCapsule: true,
-      showPropertiesInDocument: true,
+      showPropertiesInDocument: false,
       showGutters: true,
       uiStyle: 'seamless',
       palette: 'pure',
@@ -2701,7 +2694,7 @@
       customSources: {}
     };
     const prototypePropertiesLocationKey = 'justmd.prototypePropertiesLocation';
-    try { state.showPropertiesInDocument = localStorage.getItem(prototypePropertiesLocationKey) !== 'status'; } catch {}
+    try { state.showPropertiesInDocument = localStorage.getItem(prototypePropertiesLocationKey) === 'document'; } catch {}
     const interactiveTablesKey = 'justmd.prototypeInteractiveTables';
     let interactiveTables = false;
     try { interactiveTables = localStorage.getItem(interactiveTablesKey) === 'true'; } catch {}
@@ -2744,6 +2737,7 @@
       statusProperties: document.getElementById('status-properties'),
       statusPropertiesToggle: document.getElementById('status-properties-toggle'),
       statusPropertiesValues: document.getElementById('status-properties-values'),
+      viewPropertiesLocation: document.getElementById('view-properties-location'),
       noticeCapsuleWrap: document.getElementById('notice-capsule-wrap'),
       noticePillShell: document.getElementById('notice-pill-shell'),
       noticePillBtn: document.getElementById('notice-pill-btn'),
@@ -2832,7 +2826,6 @@
       btnOpenAbout: document.getElementById('btn-open-about'),
       aboutDialog: document.getElementById('about-dialog'),
       optGutters: document.getElementById('opt-gutters'),
-      optHighlightEditingBlock: document.getElementById('opt-highlight-editing-block'),
       optObsidianSyntax: document.getElementById('opt-obsidian-syntax'),
       // Window controls
       winMin: document.getElementById('win-min'),
@@ -3418,11 +3411,74 @@
       return yamlHeader + lines.join('\n');
     }
 
+    const prototypeTableSelection = bindJustMDTableSelection(el.renderedView, '#doc-active-table, .prototype-md-table', {
+      canPaste: () => state.appMode === 'edit' && state.editSubMode === 'wysiwyg',
+      paste: pastePrototypeTableCells,
+      readCell: cell => {
+        if (cell.closest('#doc-active-table')) {
+          const { rows } = DOCUMENTS[state.activeDocId].tableData;
+          return String(rows[cell.parentElement.sectionRowIndex]?.[cell.cellIndex] ?? '');
+        }
+        return cell.textContent?.trim() ?? '';
+      },
+    });
+
+    function pastePrototypeTableCells(targets) {
+      const doc = DOCUMENTS[state.activeDocId];
+      const parts = generateMarkdownSource(state.activeDocId).split(/(\r\n|\r|\n)/);
+      const linePrefix = doc.tableData && `| ${doc.tableData.headers.join(' | ')} |`;
+      const demoStart = parts.findIndex((part, i) => i % 2 === 0 && part === linePrefix) / 2;
+      const obsidian = el.optObsidianSyntax.checked;
+      let changed = false;
+      for (const { table, changes } of targets) {
+        const demo = table.id === 'doc-active-table';
+        if (demo && demoStart < 0) continue;
+        for (const { row, column, value } of changes) {
+          const cell = table.tBodies[0].rows[row].cells[column];
+          const line = demo ? demoStart + 2 + row : Number(cell.dataset.mdLine);
+          const index = demo ? column + 1 : Number(cell.dataset.mdCell);
+          if (!Number.isInteger(line) || parts[line * 2] === undefined) continue;
+          const cells = prototypeTableParts(parts[line * 2], obsidian);
+          if (cells[index] === undefined) continue;
+          const text = value.trim().replace(/\r\n?|\n/g, ' ');
+          const escaped = text.replace(/(\\*)\|/g, (_, slashes) => slashes + (slashes.length % 2 ? '|' : '\\|'));
+          if (demo) doc.tableData.rows[row][column] = text;
+          cells[index] = ` ${escaped} `;
+          parts[line * 2] = cells.join('|');
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      setPrototypeMarkdown(parts.join(''));
+      renderDocument();
+      triggerSaveStatusPulse();
+    }
+
+    function openPrototypeTableCell(cell) {
+      const editor = cell.matches('[data-table-text]') ? cell : cell.querySelector('[data-table-text]');
+      if (!editor) { cell.tabIndex = -1; cell.focus({ preventScroll: true }); return; }
+      editor.contentEditable = 'true';
+      editor.dataset.tableCellEditor = '';
+      editor.focus({ preventScroll: true });
+      getSelection()?.collapse(editor, editor.childNodes.length);
+      editor.addEventListener('blur', () => {
+        editor.removeAttribute('contenteditable');
+        delete editor.dataset.tableCellEditor;
+      }, { once: true });
+    }
+
+    el.renderedView.addEventListener('dblclick', event => {
+      if (state.appMode !== 'edit' || state.editSubMode !== 'wysiwyg' || event.target.closest('button, a, [draggable=true]')) return;
+      const cell = event.target.closest('tbody td');
+      if (!cell || !cell.matches('[data-table-text]') && !cell.querySelector('[data-table-text]')) return;
+      openPrototypeTableCell(cell);
+    });
+
     function autoSizeSourceEditor() {
       if (el.sourceView.classList.contains('hidden')) return;
       const scrollTop = el.canvasScroll.scrollTop;
       el.sourceEditor.style.height = 'auto';
-      el.sourceEditor.style.height = `${Math.max(420, el.sourceEditor.scrollHeight + 8)}px`;
+      el.sourceEditor.style.height = `${el.sourceEditor.scrollHeight}px`;
       if (el.canvasScroll.scrollTop !== scrollTop) el.canvasScroll.scrollTop = scrollTop;
     }
 
@@ -4178,7 +4234,8 @@
       const text = [...block.childNodes].map(inlinePrototypeMarkdown).join('').replace(/\n+$/, '');
       if (block.dataset.mdLine === undefined) {
         if (!text.trim()) return;
-        block.dataset.mdLine = appendPrototypeMarkdown(text);
+        const rows = Number(block.dataset.blankRows ?? 0);
+        block.dataset.mdLine = appendPrototypeMarkdown('\n'.repeat(rows) + text) + rows;
         delete block.dataset.editorEmpty;
         appendPrototypeInput();
         return;
@@ -4228,6 +4285,45 @@
       block.setAttribute('aria-label', '新增段落');
       el.renderedView.insertBefore(block, el.renderedView.querySelector('.prototype-footnotes'));
     }
+
+    const prototypeSourceTail = document.getElementById('prototype-source-tail');
+    function setPrototypeBlankRows(target, rows) {
+      target.dataset.blankRows = String(rows);
+      target.style.setProperty('--blank-rows', String(rows));
+    }
+
+    el.canvasScroll.addEventListener('click', event => {
+      if (state.showHome || state.appMode !== 'edit' || event.defaultPrevented || event.button ||
+          event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !getSelection()?.isCollapsed ||
+          event.target.closest('button,a,input,select,textarea:not(#prototype-source-tail),summary')) return;
+      const tail = state.editSubMode === 'source' ? prototypeSourceTail : el.renderedView.querySelector('[data-editor-empty]');
+      const bounds = tail?.getBoundingClientRect();
+      if (!bounds || event.clientY < bounds.top || event.clientX < bounds.left || event.clientX > bounds.right) return;
+      const lineHeight = parseFloat(getComputedStyle(tail).lineHeight);
+      if (!lineHeight) return;
+      setPrototypeBlankRows(tail, Math.floor((event.clientY - bounds.top) / lineHeight));
+      tail.focus({ preventScroll: true });
+      if (tail !== prototypeSourceTail) getSelection()?.collapse(tail, 0);
+    });
+
+    function commitPrototypeSourceTail() {
+      const text = prototypeSourceTail.value;
+      if (!text) return;
+      const source = el.sourceEditor.value;
+      const prefix = '\n'.repeat(1 + Number(prototypeSourceTail.dataset.blankRows ?? 0));
+      const cursor = source.length + prefix.length + prototypeSourceTail.selectionStart;
+      setPrototypeBlankRows(prototypeSourceTail, 0);
+      prototypeSourceTail.value = '';
+      el.sourceEditor.value = source + prefix + text;
+      el.sourceEditor.dispatchEvent(new Event('input'));
+      el.sourceEditor.focus({ preventScroll: true });
+      el.sourceEditor.setSelectionRange(cursor, cursor);
+    }
+
+    prototypeSourceTail.addEventListener('input', event => {
+      if (!event.isComposing) commitPrototypeSourceTail();
+    });
+    prototypeSourceTail.addEventListener('compositionend', commitPrototypeSourceTail);
 
     function preparePrototypeBlocks(doc, markdown, editable, obsidian) {
       if (doc.rawMarkdown === undefined) {
@@ -4824,10 +4920,13 @@
         setStatusDetailsOpen(true);
       }
     };
-    el.statusPropertiesToggle.onclick = () => {
+    function setPropertiesLocation(showInDocument) {
+      state.showPropertiesInDocument = showInDocument;
+      const location = showInDocument ? 'document' : 'status';
+      el.viewPropertiesLocation.value = location;
+      try { localStorage.setItem(prototypePropertiesLocationKey, location); } catch {}
+      if (state.showHome) return;
       const doc = DOCUMENTS[state.activeDocId];
-      state.showPropertiesInDocument = !state.showPropertiesInDocument;
-      try { localStorage.setItem(prototypePropertiesLocationKey, state.showPropertiesInDocument ? 'document' : 'status'); } catch {}
       const body = el.renderedView.querySelector(':scope > :not(.prototype-properties)');
       const top = body?.getBoundingClientRect().top;
       const scrolledPastTop = el.renderedView.offsetWidth && top < el.canvasScroll.getBoundingClientRect().top;
@@ -4836,9 +4935,13 @@
       mountActiveDocumentProperties(doc, state.appMode === 'edit' && state.editSubMode === 'wysiwyg');
       if (scrolledPastTop) el.canvasScroll.scrollTop += body.getBoundingClientRect().top - top;
       syncStatusProperties();
-    };
+    }
+    el.viewPropertiesLocation.value = state.showPropertiesInDocument ? 'document' : 'status';
+    el.viewPropertiesLocation.onchange = () => setPropertiesLocation(el.viewPropertiesLocation.value === 'document');
+    el.statusPropertiesToggle.onclick = () => setPropertiesLocation(!state.showPropertiesInDocument);
 
     function renderDocument() {
+      prototypeTableSelection.clear();
       const doc = DOCUMENTS[state.activeDocId];
       const mdSource = generateMarkdownSource(state.activeDocId);
       const obsidian = prototypeObsidianOptions();
@@ -4847,6 +4950,7 @@
       const sampleMermaidAttrs = sampleMermaid && sampleMermaid.first <= sampleMermaid.last
         ? `data-md-line="${sampleMermaid.first}" data-md-end="${sampleMermaid.last}" data-code-language="mermaid"` : '';
       el.sourceEditor.value = mdSource;
+      setPrototypeBlankRows(prototypeSourceTail, 0);
       if (state.appMode === 'edit' && state.editSubMode === 'source') autoSizeSourceEditor();
 
       const isWysiwyg = state.appMode === 'edit' && state.editSubMode === 'wysiwyg';
@@ -5041,6 +5145,27 @@
       }
       bindTableButtons(doc);
       preparePrototypeBlocks(doc, mdSource, editableAttr, obsidian);
+      for (const table of el.renderedView.querySelectorAll('.prototype-md-table')) {
+        if (table.parentElement.classList.contains('doc-table-frame')) continue;
+        const frame = document.createElement('div');
+        frame.className = 'doc-table-frame overflow-x-auto';
+        table.replaceWith(frame);
+        frame.append(table);
+      }
+      for (const editor of el.renderedView.querySelectorAll('tbody td[contenteditable=true], tbody td [data-text-row][contenteditable=true]')) {
+        editor.removeAttribute('contenteditable');
+        editor.dataset.tableText = '';
+      }
+      if (isWysiwyg) {
+        const lines = mdSource.split(/\r\n|\n|\r/);
+        for (const block of el.renderedView.querySelectorAll(':scope > p[data-md-line]')) {
+          const line = Number(block.dataset.mdLine);
+          let previous = line - 1;
+          while (previous >= 0 && !lines[previous].trim()) previous--;
+          const rows = line - previous - (previous < 0 ? 1 : 2);
+          if (rows > 0) setPrototypeBlankRows(block, rows);
+        }
+      }
       prototypePopulateToc(el.renderedView, doc.headings);
       mountActiveDocumentProperties(doc, isWysiwyg);
       syncStatusProperties(mdSource);
@@ -5329,13 +5454,13 @@
       const isEdit = state.appMode === 'edit' && state.editSubMode === 'wysiwyg';
       if (isEdit) {
         el.renderedView.querySelectorAll('td[data-cell-row]').forEach(td => {
-          td.onclick = (e) => {
+          td.ondblclick = (e) => {
             e.stopPropagation();
             openCellTagPopover(doc, Number(td.dataset.cellRow), Number(td.dataset.cellCol), td);
           };
         });
         el.renderedView.querySelectorAll('td[data-date-row]').forEach(td => {
-          td.onclick = (e) => {
+          td.ondblclick = (e) => {
             e.stopPropagation();
             openCellDatePopover(doc, Number(td.dataset.dateRow), Number(td.dataset.dateCol), td);
           };
@@ -5575,7 +5700,7 @@
       el.protoLblTree.classList.toggle('text-[var(--primary,#2563eb)]', insets.showLeft);
       el.protoLblTree.classList.toggle('text-[var(--muted-foreground,#71717a)]', !insets.showLeft);
       el.topEditToolbar.style.left = insets.isDesktop && insets.showLeft ? `${sidebarWidth}px` : '0px';
-      el.canvasScroll.style.paddingLeft = `${insets.leftReserve}px`;
+      el.canvasScroll.style.paddingLeft = `var(--theme-example-side-inset, ${insets.leftReserve}px)`;
       el.canvasScroll.style.paddingRight = `${insets.rightReserve}px`;
       el.floatingOutlineWrap.classList.toggle('hidden', !insets.isDesktop || !insets.showOutline);
       el.floatingOutlineWrap.classList.toggle('flex', insets.isDesktop && insets.showOutline);
@@ -5734,12 +5859,18 @@
 
     function positionThemePicker() {
       const frame = state.showHome ? document.getElementById('workspace-frame') : el.canvasScroll;
-      const top = frame.getBoundingClientRect().top - el.app.getBoundingClientRect().top - el.app.clientTop;
+      const bounds = frame.getBoundingClientRect();
+      const app = el.app.getBoundingClientRect();
+      const top = bounds.top - app.top - el.app.clientTop;
+      const left = Math.max(0, bounds.left - app.left - el.app.clientLeft);
+      const width = Math.min(bounds.width, el.app.clientWidth - left);
       el.themePickerMenu.style.setProperty('--theme-panel-top', Math.max(8, top + 8) + 'px');
-      el.themePickerMenu.style.setProperty('--theme-region-width', el.app.clientWidth + 'px');
-      el.themePickerMenu.toggleAttribute('data-compact', el.app.clientWidth < 700);
+      el.themePickerMenu.style.setProperty('--theme-panel-left', (left + 8) + 'px');
+      el.themePickerMenu.style.setProperty('--theme-region-width', width + 'px');
+      if (state.showHome && themePickerExample.hidden) el.canvasScroll.scrollTop = 0;
       themePickerExample.hidden = !state.showHome;
       el.app.toggleAttribute('data-theme-example', state.showHome);
+      el.app.toggleAttribute('data-theme-example-compact', state.showHome && width < 700);
       el.themePickerMenu.classList.remove('hidden');
       const editingSource = state.appMode === 'edit' && state.editSubMode === 'source';
       document.getElementById('body-layout-source-hint').classList.toggle('hidden', !editingSource);
@@ -5753,6 +5884,7 @@
       el.themePickerMenu.classList.add('hidden');
       themePickerExample.hidden = true;
       el.app.removeAttribute('data-theme-example');
+      el.app.removeAttribute('data-theme-example-compact');
       for (const trigger of [el.viewThemePicker, el.btnThemePicker, el.btnBodyLayout]) trigger.setAttribute('aria-expanded', 'false');
     }
 
@@ -6526,10 +6658,35 @@
       state.focusShowOutline = e.target.checked;
       syncLayout();
     };
+    const prototypeTabScope = 'dialog[open], :popover-open:not(.info-detail), .menu-dropdown:not(.hidden), ' +
+      '.menu-group:has(> .menu-dropdown:not(.hidden)), .editor-popover:not([hidden]), details[open], form, #status-details:not([hidden]), ' +
+      '#style-editor-drawer:not(.hidden), #cell-tag-popover:not(.hidden), #cell-date-popover:not(.hidden), #col-schema-popover:not(.hidden)';
+    window.addEventListener('keydown', event => {
+      if (event.defaultPrevented || event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || event.isComposing ||
+          event.target.closest?.(prototypeTabScope)) return;
+      event.preventDefault();
+      const cell = event.target.closest?.('tbody td');
+      if (!cell || !el.renderedView.contains(cell) || state.appMode !== 'edit' || state.editSubMode !== 'wysiwyg') return;
+      const row = cell.parentElement;
+      const step = event.shiftKey ? -1 : 1;
+      const nextRow = row.parentElement.rows[row.sectionRowIndex + step];
+      const next = row.cells[cell.cellIndex + step] ?? nextRow?.cells[event.shiftKey ? nextRow.cells.length - 1 : 0];
+      if (!next) return;
+      openPrototypeTableCell(next);
+      next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+
     window.addEventListener('keydown', (e) => {
       if (editorTools?.onKey(e)) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.isComposing) {
-        const action = { n: 'act-new-document', o: e.shiftKey ? 'act-open-folder' : 'act-open-single', s: 'act-save-md' }[e.key.toLowerCase()];
+        const key = e.key.toLowerCase();
+        if (key === 'e' && !e.shiftKey && !state.showHome && !state.styleEditorOpen && !document.querySelector('dialog[open]')) {
+          e.preventDefault();
+          closeAllMenus();
+          switchPrototypeMode(state.appMode === 'preview' ? 'edit' : 'preview');
+          return;
+        }
+        const action = { n: 'act-new-document', o: e.shiftKey ? 'act-open-folder' : 'act-open-single', s: 'act-save-md' }[key];
         if (action && (!e.shiftKey || action === 'act-open-folder')) {
           e.preventDefault();
           if (!state.styleEditorOpen && !document.querySelector('dialog[open]') && !(action === 'act-save-md' && state.showHome)) {
@@ -6601,8 +6758,16 @@
       target.classList.add('is-doc-entering');
     }
 
-    el.appModePreview.onclick = () => { state.appMode = 'preview'; renderDocument(); syncLayout(); pulseDocTransition(); };
-    el.appModeEdit.onclick = () => { state.appMode = 'edit'; renderDocument(); syncLayout(); pulseDocTransition(); };
+    function switchPrototypeMode(mode) {
+      if (state.appMode === mode) return;
+      state.appMode = mode;
+      renderDocument();
+      syncLayout();
+      pulseDocTransition();
+    }
+
+    el.appModePreview.onclick = () => switchPrototypeMode('preview');
+    el.appModeEdit.onclick = () => switchPrototypeMode('edit');
 
     el.pickWysiwyg.onclick = () => {
       state.appMode = 'edit';
@@ -6758,15 +6923,6 @@
       aboutUpdateInfo.hidden = false;
     };
     el.optGutters.onchange = (e) => { state.showGutters = e.target.checked; renderDocument(); };
-    const highlightEditingBlockKey = 'justmd.prototypeHighlightEditingBlock';
-    try { el.optHighlightEditingBlock.checked = localStorage.getItem(highlightEditingBlockKey) === 'true'; } catch {}
-    const syncEditingBlockHighlight = () => el.renderedView.classList.toggle('highlight-editing-block', el.optHighlightEditingBlock.checked);
-    syncEditingBlockHighlight();
-    el.optHighlightEditingBlock.onchange = () => {
-      syncEditingBlockHighlight();
-      try { localStorage.setItem(highlightEditingBlockKey, String(el.optHighlightEditingBlock.checked)); } catch {}
-    };
-
     const obsidianSyntaxKey = 'justmd.prototypeObsidianSyntax';
     const interactiveTablesToggle = document.getElementById('opt-interactive-tables');
     interactiveTablesToggle.checked = interactiveTables;

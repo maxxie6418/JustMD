@@ -26,6 +26,7 @@ export class TableControls {
     widget: HTMLElement;
   }>();
   private readonly popup = document.createElement("div");
+  private cellFrame?: Element;
   private drag: Drag | undefined;
   private readonly observer: MutationObserver;
   private disposed = false;
@@ -39,9 +40,12 @@ export class TableControls {
     this.popup.setAttribute("role", "dialog");
     this.popup.setAttribute("aria-label", "表格设置");
     document.body.append(this.popup);
+    this.popup.addEventListener("toggle", () => {
+      if (!this.popup.matches(":popover-open")) this.clearCellFrame();
+    });
     this.observer = new MutationObserver((records) => {
       for (const record of records) {
-        if (Array.from(record.removedNodes).some((node) => node instanceof HTMLInputElement && node.classList.contains("table-cell-input"))) {
+        if (Array.from(record.removedNodes).some((node) => node instanceof HTMLElement && node.classList.contains("table-cell-edit"))) {
           const table = (record.target as Element).closest<HTMLTableElement>(markdownTable);
           if (table) this.decorateTable(table);
         }
@@ -66,6 +70,7 @@ export class TableControls {
   dispose(): void {
     this.disposed = true;
     this.observer.disconnect();
+    this.clearCellFrame();
     this.popup.remove();
   }
 
@@ -143,10 +148,7 @@ export class TableControls {
         cell.tabIndex = 0;
         const position = { table: table.dataset.mdTable!, row: rowIndex, column: index };
         if (kind === "text") continue;
-        cell.addEventListener("pointerdown", (event) => {
-          if (!(event.target as Element).closest("button")) this.text.keepFocus(event);
-        });
-        cell.addEventListener("click", (event) => {
+        cell.addEventListener("dblclick", (event) => {
           if (!(event.target as HTMLElement).closest("button")) void this.editCell(position).catch(this.reportError);
         });
         cell.addEventListener("keydown", (event) => {
@@ -348,6 +350,8 @@ export class TableControls {
     };
     if (!input.onkeydown) input.onkeydown = (event) => { if (event.key === "Enter") { event.preventDefault(); apply.click(); } };
     this.showPopup(cell, input, ...actions, apply);
+    this.cellFrame = cell.closest(".doc-table-frame") ?? undefined;
+    this.cellFrame?.setAttribute("data-editing-table", "");
     input.focus({ preventScroll: true });
   }
 
@@ -405,11 +409,17 @@ export class TableControls {
   }
 
   private showPopup(anchor: HTMLElement, ...children: HTMLElement[]): void {
+    this.clearCellFrame();
     if (this.popup.matches(":popover-open")) this.popup.hidePopover();
     this.popup.replaceChildren(...children);
     const rect = anchor.getBoundingClientRect();
     this.popup.showPopover();
     this.popup.style.left = `${Math.max(6, Math.min(rect.left, innerWidth - this.popup.offsetWidth - 6))}px`;
     this.popup.style.top = `${Math.max(6, Math.min(rect.bottom + 5, innerHeight - this.popup.offsetHeight - 6))}px`;
+  }
+
+  private clearCellFrame(): void {
+    this.cellFrame?.removeAttribute("data-editing-table");
+    this.cellFrame = undefined;
   }
 }

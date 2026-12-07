@@ -81,14 +81,21 @@ export class DocumentProperties {
   private mode = "preview";
 
   constructor(private readonly panel: HTMLDetailsElement, private readonly status: HTMLElement,
-    private readonly placement: HTMLInputElement,
+    private readonly placement: HTMLInputElement, viewLocation: HTMLSelectElement,
     private readonly commit: (id: number, raw: string, edits: TextEdit[]) => void,
     private readonly editSource: (from: TextPoint, to: TextPoint) => void) {
-    placement.checked = localStorage.getItem(localKey) !== "false";
-    placement.addEventListener("change", () => {
-      localStorage.setItem(localKey, String(placement.checked));
+    const syncControls = (showHead: boolean) => {
+      placement.checked = showHead;
+      viewLocation.value = showHead ? "document" : "status";
+    };
+    syncControls(localStorage.getItem(localKey) === "true");
+    const setLocation = (showHead: boolean) => {
+      syncControls(showHead);
+      localStorage.setItem(localKey, String(showHead));
       this.render();
-    });
+    };
+    placement.addEventListener("change", () => setLocation(placement.checked));
+    viewLocation.addEventListener("change", () => setLocation(viewLocation.value === "document"));
   }
 
   setDocument(id: number | undefined, raw = ""): void {
@@ -110,7 +117,7 @@ export class DocumentProperties {
     const showHead = this.placement.checked;
     const editable = this.mode === "instant";
     this.panel.hidden = this.id === undefined || this.mode === "source" || !showHead || (!editable && !this.raw);
-    this.status.hidden = this.id === undefined || showHead;
+    this.status.hidden = this.id === undefined || showHead || !this.raw;
     if (this.panel.hidden && this.status.hidden) return;
     const info = metadata(this.raw);
     const id = this.id!;

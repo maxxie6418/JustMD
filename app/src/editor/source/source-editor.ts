@@ -29,6 +29,7 @@ export class SourceEditor {
   private readonly tail = document.createElement("textarea");
   private editable = true;
   private tailComposing = false;
+  private tailRows = 0;
   private pendingMarks = new Map<string, string>();
   private pendingPosition = -1;
 
@@ -101,8 +102,11 @@ export class SourceEditor {
     return this.view.composing || this.tailComposing;
   }
 
-  focusTail(): void {
-    if (this.editable && !this.isComposing()) this.tail.focus({ preventScroll: true });
+  focusTail(rows = this.tailRows): void {
+    if (!this.editable || this.isComposing()) return;
+    this.tailRows = rows;
+    this.tail.style.setProperty("--blank-rows", String(rows));
+    this.tail.focus({ preventScroll: true });
   }
 
   visibleLine(viewportTop: number): number {
@@ -337,9 +341,7 @@ export class SourceEditor {
     const text = this.tail.value;
     if (!text || !this.editable || this.tailComposing || !this.tail.isConnected) return;
     const { doc } = this.view.state;
-    const last = doc.line(doc.lines);
-    const beforeLast = doc.lines > 1 ? doc.line(doc.lines - 1).text : "";
-    const gap = last.text ? "\n\n" : beforeLast ? "\n" : "";
+    const gap = "\n".repeat(1 + this.tailRows);
     const marks = this.pendingPosition === doc.length && !text.includes("\n") ? [...this.pendingMarks.values()] : [];
     const open = marks.join("");
     const close = marks.reverse().join("");
@@ -347,6 +349,8 @@ export class SourceEditor {
     const head = doc.length + gap.length + open.length + this.tail.selectionEnd;
     this.pendingMarks.clear();
     this.tail.value = "";
+    this.tailRows = 0;
+    this.tail.style.removeProperty("--blank-rows");
     this.view.dispatch({
       changes: { from: doc.length, insert: gap + open + text + close },
       selection: { anchor, head },

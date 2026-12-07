@@ -120,7 +120,12 @@ export class Workbench {
       button.addEventListener("click", () => this.setDock(dock));
     }
     bindFileExportMenu(element<HTMLDetailsElement>("file-menu"));
-    bindAppearance(() => this.closeMenus());
+    bindAppearance(() => this.closeMenus(), (visible) => {
+      this.root.toggleAttribute("data-theme-example", visible);
+      element("theme-appearance-example").hidden = !visible;
+      this.updateSheetVisibility();
+      if (this.root.dataset.home === "true") this.canvas.scrollTop = 0;
+    });
     this.bindChoices();
     this.bindFocus();
     this.bindResize(element("sidebar-resize"), () => this.sidebarNode.offsetWidth,
@@ -392,6 +397,10 @@ export class Workbench {
     });
   }
 
+  private updateSheetVisibility(): void {
+    this.sheet.hidden = !this.hasDocument && !this.root.hasAttribute("data-theme-example");
+  }
+
   private render(): void {
     const data = this.root.dataset;
     Object.assign(data, {
@@ -399,7 +408,8 @@ export class Workbench {
       focus: String(this.focused), hasDocument: String(this.hasDocument), fullWidth: String(this.readingWidth === "full"),
     });
     if (this.readingWidth !== "full") this.root.style.setProperty("--reading-width", this.readingWidth + "px");
-    element("document-sheet").hidden = element("reading-handles").hidden = !this.hasDocument;
+    this.updateSheetVisibility();
+    element("reading-handles").hidden = !this.hasDocument;
     const desktop = innerWidth >= desktopWidth;
     const sidebarOpen = !this.focused && (desktop ? this.sidebar : this.narrowSidebar);
     data.hasWorkspace = String(this.hasWorkspace);

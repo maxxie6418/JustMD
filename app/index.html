@@ -81,6 +81,10 @@
               <select id="view-dock" class="appearance-select"><option value="top">固定顶部</option><option value="bottom">底部浮动</option><option value="hidden">隐藏</option></select>
             </label>
             <button id="toggle-status" type="button" class="menu-row" aria-pressed="true">字数胶囊 <span id="view-status-state" class="view-value"></span></button>
+            <label class="menu-row">
+              <span>文档属性</span>
+              <select id="view-properties-location" class="appearance-select"><option value="status">状态胶囊</option><option value="document">文档顶部</option></select>
+            </label>
           </section>
           <section class="view-section">
             <button id="view-focus" type="button" class="menu-row" hidden>专注模式</button>
@@ -130,7 +134,6 @@
           </section>
           <section class="preference-group" aria-labelledby="settings-editing">
             <h3 id="settings-editing">编辑与提示</h3>
-            <label>高亮当前编辑块<input id="highlight-editing-block" type="checkbox" /></label>
             <label>即时编辑语法提示<input id="instant-gutters" type="checkbox" checked /></label>
             <label>持续保留仅提示信息<input id="keep-notices" type="checkbox" /></label>
           </section>
@@ -275,6 +278,16 @@
       <div id="document-sheet" hidden>
       <div id="rounded-text-selection" aria-hidden="true"></div>
       <details id="document-properties" class="document-properties" hidden></details>
+      <article id="theme-appearance-example" class="document-column markdown-preview" aria-label="样式范例文档" hidden>
+        <div class="preview-chunk">
+          <h1>阅读与排版</h1>
+          <p>中英文混排示例。A clear layout makes long documents easier to read.</p>
+          <h2>段落与标题</h2>
+          <p>用标题划分章节，用段落组织信息。字号、行高和间距的变化会显示在这里。</p>
+          <blockquote><p>阅读时，可以根据需要调整文字和背景的对比度。</p></blockquote>
+          <ul><li><strong>粗体</strong>标出重点，<code>inline code</code>单独呈现。</li></ul>
+        </div>
+      </article>
       <article id="preview" class="document-column markdown-preview" aria-label="Markdown 预览" hidden></article>
       <div id="instant" class="document-column markdown-preview" aria-label="Markdown 即时编辑画布" data-gutters="true" hidden></div>
       <div id="source" class="document-column" hidden></div>
@@ -300,12 +313,20 @@
       <div id="status-capsule" class="capsule-info" hidden>
         <button id="document-status" class="dock-pill" type="button" aria-describedby="document-details"></button>
         <div id="document-details" class="status-details document-details">
-          <span>预计阅读</span><span id="document-reading-time"></span>
-          <span>当前模式</span><span id="document-mode-detail"></span>
-          <span>文档宽度</span><span id="document-width-detail"></span>
-          <span>编码格式</span><span id="document-format-detail"></span>
-          <label class="document-properties-placement">在文档头部显示属性<input id="head-properties" type="checkbox" /></label>
-          <div id="status-properties" class="status-properties" aria-label="文档属性" hidden></div>
+          <section aria-labelledby="document-status-heading">
+            <h2 id="document-status-heading">文档状态</h2>
+            <div class="document-state-rows">
+              <span>预计阅读</span><span id="document-reading-time"></span>
+              <span>当前模式</span><span id="document-mode-detail"></span>
+              <span>文档宽度</span><span id="document-width-detail"></span>
+              <span>编码格式</span><span id="document-format-detail"></span>
+            </div>
+          </section>
+          <section aria-labelledby="document-yaml-heading">
+            <h2 id="document-yaml-heading">YAML 属性</h2>
+            <div id="status-properties" class="status-properties" hidden></div>
+            <label class="document-properties-placement">在文档顶部显示<input id="head-properties" type="checkbox" /></label>
+          </section>
         </div>
       </div>
       <div id="notice-stack" class="notice-stack">
@@ -326,17 +347,6 @@
         <h2 id="theme-picker-title">主题风格</h2>
         <button id="close-theme-picker" type="button" aria-label="关闭主题风格" title="关闭（Esc）">×</button>
       </header>
-      <article id="theme-appearance-example" class="theme-appearance-example markdown-preview" aria-label="样式范例" hidden>
-        <div class="theme-example-label">样式范例</div>
-        <div class="preview-chunk">
-          <h1>阅读与排版</h1>
-          <p>中英文混排示例。A clear layout makes long documents easier to read.</p>
-          <h2>段落与标题</h2>
-          <p>用标题划分章节，用段落组织信息。字号、行高和间距的变化会显示在这里。</p>
-          <blockquote><p>阅读时，可以根据需要调整文字和背景的对比度。</p></blockquote>
-          <ul><li><strong>粗体</strong>标出重点，<code>inline code</code>单独呈现。</li></ul>
-        </div>
-      </article>
       <div class="theme-picker-content">
         <section aria-labelledby="theme-style-heading">
           <div class="theme-picker-heading"><h3 id="theme-style-heading">界面风格</h3><span data-style-name></span></div>

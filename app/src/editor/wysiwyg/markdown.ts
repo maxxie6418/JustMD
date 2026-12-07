@@ -236,6 +236,11 @@ export class MarkdownPage {
     return line;
   }
 
+  blankRowsBefore(nodeIndex: number): number {
+    const record = this.records[nodeIndex];
+    return record ? Math.max(0, lineBreaks(record.prefix) - (nodeIndex ? 2 : 0)) : 0;
+  }
+
   previewUpdate(doc: PMNode, firstLine: number): TextEdit | null | undefined {
     const records = this.records;
     const tail = this.tail;
@@ -247,7 +252,7 @@ export class MarkdownPage {
     }
   }
 
-  update(doc: PMNode, firstLine: number): TextEdit | null | undefined {
+  update(doc: PMNode, firstLine: number, appendRows = 0): TextEdit | null | undefined {
     const nodes: PMNode[] = [];
     doc.forEach((node) => nodes.push(node));
     if (this.finalPage && isBlankParagraph(doc.lastChild)) nodes.pop();
@@ -278,7 +283,7 @@ export class MarkdownPage {
         prefix = right[0].prefix;
         right[0] = { ...right[0], prefix: "\n\n" };
       } else {
-        prefix = left.length ? "\n\n" : "";
+        prefix = "\n".repeat((left.length ? 2 : 0) + appendRows);
       }
     }
     const replacement: Record[] = [];

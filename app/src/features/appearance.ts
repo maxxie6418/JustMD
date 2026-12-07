@@ -43,7 +43,7 @@ function preference<T extends string>(key: string, values: Record<T, unknown>, f
   return saved && Object.hasOwn(values, saved) ? saved as T : fallback;
 }
 
-export function bindAppearance(closeMenus: () => void): void {
+export function bindAppearance(closeMenus: () => void, showExample: (visible: boolean) => void): void {
   const root = document.documentElement;
   const [oldStyle, oldPalette] = legacy[localStorage.getItem("justmd.theme") ?? ""] ?? ["seamless", "pure"];
   let style = preference(prefs.style, styles, localStorage.getItem(prefs.style) === "glass" ? "soft" : oldStyle);
@@ -59,7 +59,6 @@ export function bindAppearance(closeMenus: () => void): void {
   const systemDark = matchMedia("(prefers-color-scheme: dark)");
   const useDark = () => mode === "dark" || (mode === "auto" && systemDark.matches);
   const panel = document.querySelector<HTMLElement>("#theme-picker-menu")!;
-  const example = panel.querySelector<HTMLElement>("#theme-appearance-example")!;
   const content = panel.querySelector<HTMLElement>(".theme-picker-content")!;
   const closeButton = panel.querySelector<HTMLButtonElement>("#close-theme-picker")!;
   const styleGrid = panel.querySelector<HTMLElement>(".style-preview-grid")!;
@@ -152,15 +151,16 @@ export function bindAppearance(closeMenus: () => void): void {
 
   function place(): void {
     const open = panel.matches(":popover-open");
-    const onHome = open && root.dataset.hasDocument === "false" && !canvas.hidden;
-    example.hidden = !onHome;
-    root.toggleAttribute("data-theme-example", onHome);
+    const onHome = open && root.dataset.home === "true";
+    if (onHome !== root.hasAttribute("data-theme-example")) showExample(onHome);
+    const frame = canvas.hidden ? region : canvas;
+    const compact = frame.clientWidth < 700;
+    root.toggleAttribute("data-theme-example-compact", onHome && compact);
     if (!open) return;
-    const { right, top, width } = (canvas.hidden ? region : canvas).getBoundingClientRect();
-    panel.style.right = `${Math.max(8, innerWidth - right + 8)}px`;
+    const { left, top, width } = frame.getBoundingClientRect();
+    panel.style.setProperty("--theme-panel-left", `${Math.max(8, left + 8)}px`);
     panel.style.setProperty("--theme-panel-top", `${Math.max(8, top + 8)}px`);
     panel.style.setProperty("--theme-region-width", `${width}px`);
-    panel.toggleAttribute("data-compact", width < 700);
   }
   function dismiss(): void {
     panel.hidePopover();
@@ -194,7 +194,7 @@ export function bindAppearance(closeMenus: () => void): void {
   const observer = new ResizeObserver(place);
   observer.observe(region);
   observer.observe(canvas);
-  new MutationObserver(place).observe(root, { attributes: true, attributeFilter: ["data-has-document"] });
+  new MutationObserver(place).observe(root, { attributes: true, attributeFilter: ["data-home"] });
   for (const button of viewModes) {
     button.addEventListener("click", () => { mode = button.dataset.colorMode as ColorMode; apply(); });
   }

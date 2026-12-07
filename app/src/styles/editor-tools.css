@@ -19,7 +19,6 @@
 #selection-style-menu { width: 158px; padding: 4px; }
 #selection-style-menu button { display: flex; align-items: center; width: 100%; gap: 9px; min-height: 28px; text-align: start; padding-inline: 8px; }
 #selection-style-menu :is(button, .context-menu-styles)[hidden] { display: none; }
-#selection-style-menu button:focus-visible { background: var(--accent, #ebedf0); outline: 1px solid var(--primary, #2563eb); outline-offset: -1px; }
 .context-menu-glyph { display: grid; place-items: center; width: 18px; color: var(--muted-foreground, #71717a); font: 600 12px/1.2 ui-monospace, monospace; }
 .context-menu-styles [role="separator"] { height: 1px; margin: 4px 5px; background: var(--border, #e4e4e7); }
 [data-context-format="italic"] .context-menu-glyph { font-style: italic; }
@@ -32,7 +31,6 @@
 }
 #emoji-picker[hidden] { display: none; }
 #emoji-picker button { width: 100%; min-width: 0; padding: 0; }
-#emoji-picker button:focus-visible { outline: 1px solid var(--primary, #2563eb); outline-offset: -1px; }
 #emoji-picker-title { flex: none; margin: 0; padding: 7px 10px 2px; color: var(--muted-foreground, #71717a); font-size: 12px; font-weight: 600; }
 #emoji-picker-panel { min-height: 0; max-height: 156px; overflow-y: auto; overscroll-behavior: contain; padding: 2px 8px 6px; }
 #emoji-picker-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 1px; }

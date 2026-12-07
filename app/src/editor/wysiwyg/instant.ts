@@ -25,17 +25,11 @@ const documentTail = new Plugin({
     if (isBlankParagraph(next.doc.lastChild)) return null;
     return next.tr.insert(next.doc.content.size, schema.nodes.paragraph.create()).setMeta("addToHistory", false);
   },
-  props: {
-    decorations: ({ doc }) => {
-      const tail = doc.lastChild;
-      if (!tail || !isBlankParagraph(tail)) return DecorationSet.empty;
-      return DecorationSet.create(doc, [
-        Decoration.node(doc.content.size - tail.nodeSize, doc.content.size, { class: "instant-tail-line" }),
-      ]);
-    },
-  },
 });
 
+function isTailSelection(state: EditorState): boolean {
+  return state.selection.empty && state.selection.$from.parent === state.doc.lastChild && isBlankParagraph(state.doc.lastChild);
+}
 
 function codeDecorations(doc: PMNode): DecorationSet {
   const decorations: Decoration[] = [];
@@ -66,6 +60,7 @@ export class InstantView {
   private editable = true;
   private lastFocused = 0;
   private pageRevision = 0;
+  private tailRows = 0;
 
   constructor(
     root: HTMLElement,
@@ -152,10 +147,11 @@ export class InstantView {
     if (focus) this.focus(index, atEnd, line);
   }
 
-  focusTail(): void {
+  focusTail(rows: number): void {
     const index = this.pages.length - 1;
     const view = this.views.get(index);
     if (!view || !this.editable || this.isComposing()) return;
+    this.tailRows = rows;
     view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)));
     view.focus();
   }
@@ -451,12 +447,14 @@ export class InstantView {
   private mount(index: number, parent: HTMLElement, page: Retained) {
     this.documents.set(index, page);
     const writeBack = (doc: PMNode): boolean => {
-      const edit = page.model.update(doc, this.pages[index].firstLine);
+      const atLastPage = index === this.pages.length - 1;
+      const edit = page.model.update(doc, this.pages[index].firstLine, atLastPage ? this.tailRows : 0);
       if (edit === null) {
         this.onError("此区块可在源码模式中编辑。");
         return false;
       }
       if (edit) {
+        if (atLastPage) this.tailRows = 0;
         page.preserve = true;
         this.shiftLines(index, lineBreaks(edit.insert) - (edit.to.line - edit.from.line));
         this.onEdit([edit]);
@@ -497,6 +495,7 @@ export class InstantView {
           view.updateState(view.state);
           return;
         }
+        if (index === this.pages.length - 1 && !view.composing && !isTailSelection(next)) this.tailRows = 0;
         page.state = next;
         view.updateState(next);
       },
@@ -517,15 +516,24 @@ export class InstantView {
 
   private plugins(index: number) {
     const nodes = schema.nodes;
+    const lastPage = index === this.pages.length - 1;
     return [
-      ...(index === this.pages.length - 1 ? [documentTail] : []),
+      ...(lastPage ? [documentTail] : []),
       new Plugin({
         props: {
-          decorations: ({ selection, doc }) => {
-            const { $head } = selection;
-            if (!selection.empty || !$head.depth || !$head.parent.isTextblock) return DecorationSet.empty;
-            const start = $head.before();
-            return DecorationSet.create(doc, [Decoration.node(start, start + $head.parent.nodeSize, { "data-active-editing-block": "" })]);
+          decorations: ({ doc }) => {
+            const decorations: Decoration[] = [];
+            const model = this.documents.get(index)?.model;
+            doc.forEach((node, offset, nodeIndex) => {
+              const isTail = lastPage && nodeIndex === doc.childCount - 1 && isBlankParagraph(node);
+              const rows = isTail ? this.tailRows : model?.blankRowsBefore(nodeIndex) ?? 0;
+              if (!rows && !isTail) return;
+              decorations.push(Decoration.node(offset, offset + node.nodeSize, {
+                class: isTail ? "instant-tail-line" : "instant-spaced-block",
+                style: `--blank-rows: ${rows}`,
+              }));
+            });
+            return DecorationSet.create(doc, decorations);
           },
         },
       }),

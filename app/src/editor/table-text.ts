@@ -1,4 +1,5 @@
 import type { TableSource, TextEdit } from "../bridge/documents";
+import type { CellChange } from "./table-selection";
 
 export const cellText = (raw: string) => raw.replace(/\\\|/g, "|").trim();
 export function newMarkdownTable(text: string): string {
@@ -9,7 +10,7 @@ export function newMarkdownTable(text: string): string {
   return ["| 列1 | 列2 |", "| --- | --- |", ...rows].join("\n");
 }
 
-export const cellValue = (text: string) => text.replace(/\r?\n/g, " ").replace(/(\\*)\|/g, (_, slashes: string) => slashes + (slashes.length % 2 === 0 ? "\\|" : "|"));
+export const cellValue = (text: string) => text.replace(/\r\n?|\n/g, " ").replace(/(\\*)\|/g, (_, slashes: string) => slashes + (slashes.length % 2 === 0 ? "\\|" : "|"));
 
 type CellSource = { from: number; to: number; value: string };
 
@@ -36,34 +37,67 @@ export function splitTableLine(line: string, obsidian = false): CellSource[] {
 
 export const tableIndent = (line: string) => /^[ \t]*(?:>[ \t]*)*(?:[-+*][ \t]+|\d+[.)][ \t]+)?/.exec(line)![0];
 
-export function readTextCell(table: TableSource, row: number, column: number) {
-  const lines = table.source.split(/\r\n|\r|\n/);
+function readRow(table: TableSource, lines: string[], headerCount: number, row: number) {
   const index = row + 2;
   const rowText = lines[index];
-  const headers = splitTableLine(lines[0].slice(tableIndent(lines[0]).length), table.obsidian);
-  if (rowText === undefined || !headers[column]) throw new Error("当前单元格已不可用。");
+  if (rowText === undefined) throw new Error("当前单元格已不可用。");
   const prefix = tableIndent(rowText).length;
   const source = rowText.slice(prefix);
   const cells = splitTableLine(source, table.obsidian);
-  if (cells.length > headers.length) throw new Error("请先在源码中处理多出的单元格。");
-  const cell = cells[column];
-  const original = cell?.value ?? "";
+  if (cells.length > headerCount) throw new Error("请先在源码中处理多出的单元格。");
   const point = (offset: number) => ({ line: table.firstLine + index, column: prefix + offset });
 
-  function edits(text: string): TextEdit[] {
-    if (text.trim() === original) return [];
-    const value = cellValue(text.trim());
-    if (value === original) return [];
-    if (cell) {
-      // Keep delimiters and padding outside the edited cell intact.
+  function edits(values: ReadonlyMap<number, string>): TextEdit[] {
+    const edits: TextEdit[] = [];
+    const missing = new Map<number, string>();
+    const extendsRow = [...values].some(([column, value]) => column >= cells.length && value.trim());
+    for (const [column, text] of [...values].sort(([a], [b]) => a - b)) {
+      if (column >= headerCount) throw new Error("当前单元格已不可用。");
+      const cell = cells[column];
+      const original = cell?.value ?? "";
+      if (text.trim() === original) continue;
+      const value = cellValue(text.trim());
+      if (value === original) continue;
+      if (!cell) {
+        missing.set(column, value);
+        continue;
+      }
       const needsSpace = source[cell.to] === "|" && (value.match(/\\+$/)?.[0].length ?? 0) % 2 === 1;
-      const insert = !value && !source.includes("|") ? "| |" : value + (needsSpace ? " " : "");
-      return [{ from: point(cell.from), to: point(cell.to), insert }];
+      const insert = !value && !source.includes("|") && !extendsRow ? "| |" : value + (needsSpace ? " " : "");
+      edits.push({ from: point(cell.from), to: point(cell.to), insert });
     }
-    const end = source.trimEnd().length;
-    const trailingSeparator = source[end - 1] === "|" && cells.at(-1)!.to < end;
-    const insert = (trailingSeparator ? "" : " |") + "  |".repeat(column - cells.length) + " " + value + " |";
-    return [{ from: point(end), to: point(end), insert }];
+    if (missing.size) {
+      const end = source.trimEnd().length;
+      const trailingSeparator = source[end - 1] === "|" && cells.at(-1)!.to < end;
+      let insert = trailingSeparator ? "" : " |";
+      const lastMissing = [...missing.keys()].at(-1)!;
+      for (let column = cells.length; column <= lastMissing; column++) {
+        insert += ` ${missing.get(column) ?? ""} |`;
+      }
+      edits.push({ from: point(end), to: point(end), insert });
+    }
+    return edits;
   }
-  return { original, edits };
+  return { cells, edits };
+}
+
+export function readTextCell(table: TableSource, row: number, column: number) {
+  const lines = table.source.split(/\r\n|\r|\n/);
+  const headerCount = splitTableLine(lines[0].slice(tableIndent(lines[0]).length), table.obsidian).length;
+  if (column >= headerCount) throw new Error("当前单元格已不可用。");
+  const { cells, edits } = readRow(table, lines, headerCount, row);
+  return { original: cells[column]?.value ?? "", edits: (value: string) => edits(new Map([[column, value]])) };
+}
+
+export function pasteTableCells(table: TableSource, changes: CellChange[]): TextEdit[] {
+  const lines = table.source.split(/\r\n|\r|\n/);
+  const headerCount = splitTableLine(lines[0].slice(tableIndent(lines[0]).length), table.obsidian).length;
+  const rows = new Map<number, Map<number, string>>();
+  for (const { row, column, value } of changes) {
+    let values = rows.get(row);
+    if (!values) rows.set(row, values = new Map());
+    values.set(column, value);
+  }
+  return [...rows].sort(([a], [b]) => a - b).flatMap(([row, values]) =>
+    readRow(table, lines, headerCount, row).edits(values));
 }

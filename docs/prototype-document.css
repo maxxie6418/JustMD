@@ -10,23 +10,6 @@
 }
 #rendered-view [data-math-edit] { user-select: text; }
 
-#rendered-view.is-wysiwyg :is(th, td):is(
-  [data-md-cell][contenteditable="true"]:focus,
-  :has([data-text-row][contenteditable="true"]:focus)
-) {
-  background-color: color-mix(in srgb, var(--primary, #2563eb) 8%, var(--content, #fff));
-  box-shadow: inset 0 0 0 1.5px var(--primary, #2563eb);
-}
-@media (forced-colors: active) {
-  #rendered-view.is-wysiwyg :is(th, td):is(
-    [data-md-cell][contenteditable="true"]:focus,
-    :has([data-text-row][contenteditable="true"]:focus)
-  ) {
-    outline: 2px solid Highlight;
-    outline-offset: -2px;
-  }
-}
-
 .doc-styled :is(h3, h4, h5, h6) { line-height: 1.4; }
 .doc-styled h3 { font-size: max(var(--doc-body-size, 15px), var(--doc-h3-size, 16px)); }
 #rendered-view.doc-styled :is(h4, h5, h6) {
@@ -142,6 +125,8 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+.status-section-heading { margin: 0; color: var(--foreground); font: inherit; font-weight: 650; }
+.status-yaml-section { padding-block-start: 8px; border-block-start: 1px solid var(--border); }
 .status-properties-toggle {
   display: flex;
   width: 100%;
@@ -180,4 +165,4 @@
 .status-properties-toggle[aria-checked="true"] .status-properties-track::after {
   background: var(--primary-foreground, #fff);
 }
-#status-properties-values:not([hidden]) { padding-block-start: 4px; }
+#status-properties-values:not([hidden]) { padding-block: 4px; }

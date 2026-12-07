@@ -131,10 +131,15 @@
 #save-details::before { inset: -7px 0 auto; }
 .status-details > span:nth-child(odd) { color: var(--muted-foreground); }
 .status-details > span:nth-child(even) { text-align: end; }
-.document-details { bottom: calc(100% + 6px); left: 0; width: min(208px, 85vw); transform: translateY(4px); }
-.document-details > span:nth-child(n+7) { padding-top: 4px; border-top: 1px solid var(--border); }
-.document-properties-placement, .status-properties { grid-column: 1 / -1; }
-.document-properties-placement { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.document-details { bottom: calc(100% + 6px); left: 0; width: min(226px, 85vw); grid-template-columns: minmax(0, 1fr); gap: 8px; transform: translateY(4px); }
+.document-details > section + section { padding-block-start: 8px; border-block-start: 1px solid var(--border); }
+.document-details h2 { margin: 0 0 6px; color: var(--foreground); font: inherit; font-weight: 650; }
+.document-state-rows { display: grid; grid-template-columns: auto auto; gap: 6px 12px; }
+.document-state-rows > span:nth-child(odd) { color: var(--muted-foreground); }
+.document-state-rows > span:nth-child(even) { text-align: end; }
+.status-properties { max-block-size: clamp(60px, calc(100dvh - 224px), 260px); overflow-y: auto; overscroll-behavior: contain; margin-block-end: 6px; }
+.status-properties > .document-property-body { margin-block-start: 0; }
+.document-properties-placement { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted-foreground); }
 .capsule-info:hover .document-details, .capsule-info:focus-within .document-details { visibility: visible; opacity: 1; transform: none; }
 .notice-stack { position: relative; flex: 1; min-width: 0; }
 .external-notice { width: fit-content; max-width: 100%; pointer-events: auto; }
@@ -213,9 +218,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.paused-badge { padding: 2px 6px; border-radius: 5px; white-space: nowrap; color: #92400e; background: #fffbeb; }
+.paused-badge { padding: 2px 6px; border-radius: 5px; white-space: nowrap; }
 #conflict-close { margin-inline-start: auto; font-size: 17px; }
-.conflict-refresh-row { justify-content: space-between; background: #fffbeb; }
+.conflict-refresh-row { justify-content: space-between; }
+:is(.conflict-refresh-row, .paused-badge) { background: var(--notice-warning-bg); color: var(--notice-warning-fg); }
 .conflict-refresh-row button, .conflict-actions button { border-color: var(--border); }
 .comparison-scroll { flex: 1; min-height: 0; overflow: auto; }
 .comparison-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 100%; }
@@ -239,11 +245,11 @@
 .comparison-source { margin-block-start: 10px; padding-block-start: 7px; border-top: 1px solid var(--border); }
 .comparison-source summary { cursor: pointer; color: var(--primary); font-size: 12px; }
 .comparison-source pre { margin-block-start: 7px; }
-.conflict-actions { justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--border); border-bottom: 0; background: #fafafa; }
+.conflict-actions { justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--border); border-bottom: 0; background: var(--sidebar, var(--card)); }
 .conflict-actions p { margin: 0; color: var(--muted-foreground); }
 .conflict-actions > div { display: flex; gap: 6px; margin-inline-start: auto; }
-.conflict-actions .conflict-overwrite { background: var(--primary); color: white; border-color: var(--primary); }
-.conflict-actions .conflict-overwrite:not(:disabled):hover { background: #1d4ed8; }
+.conflict-actions .conflict-overwrite { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.conflict-actions .conflict-overwrite:not(:disabled):hover { background: color-mix(in srgb, var(--primary) 88%, var(--foreground)); }
 @media (max-width: 660px) {
   .comparison-columns { grid-template-columns: minmax(0, 1fr); }
   .comparison-columns > section + section { border-inline-start: 0; border-top: 1px solid var(--border); }

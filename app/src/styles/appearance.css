@@ -1,14 +1,20 @@
 /* The prototype supplies the shared palette tokens and card artwork. */
-html[data-theme-example] #welcome { visibility: hidden; }
+html[data-home="true"][data-theme-example] :is(#welcome, #preview) { display: none; }
+html[data-home="true"][data-theme-example] #reading-canvas { padding-inline: var(--theme-example-side-inset) 16px; }
 #app[data-ui-style] .reader-bar { background: var(--thumb-topbar-bg, var(--sidebar)); border-bottom-color: var(--thumb-topbar-border, var(--border)); }
 #app[data-ui-style] #workspace-sidebar { border-inline-end-color: var(--thumb-sidebar-border, var(--border)); }
 #app[data-ui-style] #reading-canvas { background: var(--thumb-canvas-bg, var(--content)); }
 #app[data-ui-style][data-paper="true"] #reading-canvas { background: var(--paper-desk); }
+#app[data-paper="true"][data-theme-example] #reading-canvas { padding-block-start: 16px; }
 #app[data-ui-style] :is(.outline[data-expanded="true"], .menu-panel, .editor-mode-menu) { border-radius: var(--style-radius-md); }
 #app[data-ui-style] :is(.tree-row, .mode-segments button, .appearance-select) { border-radius: var(--style-radius-sm); }
 #app[data-ui-style] :is(.table-popover, #about-dialog) { border-radius: var(--style-radius-lg); }
 #app[data-ui-style="sheet"] #document-sheet,
 #app[data-ui-style="craft"] #document-sheet { background: var(--paper-sheet); border: 1px solid var(--thumb-sheet-border, var(--border)); border-radius: var(--style-radius-md); box-shadow: var(--floating-shadow); }
+#app:is([data-ui-style="sheet"], [data-ui-style="craft"], [data-ui-style="editorial"]):not([data-paper="true"]) #document-sheet {
+  min-height: calc(100% - 16px);
+  margin-block: 8px;
+}
 #app[data-ui-style="flat"] :is(.bottom-dock, .focus-capsule, .menu-panel, #theme-picker-menu) { box-shadow: none; border-radius: var(--style-radius-sm); }
 #app[data-ui-style="editorial"] #document-sheet { border-block: 1px solid var(--subtle-rule); }
 #app[data-ui-style="soft"] :is(.top-dock, .bottom-dock, .focus-capsule) { box-shadow: var(--floating-shadow); border-color: transparent; }

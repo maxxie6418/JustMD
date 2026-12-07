@@ -37,6 +37,8 @@ JustMD 是一款面向 Windows 和 macOS 的轻量 Markdown 阅读与编辑器�
 
 ## 上手
 
+想先试用，可以下载 Windows x64 单文件版（`_x64-portable.exe`），双击即可运行，无需安装。 [查看最新版本与下载](https://github.com/maxxie6418/JustMD/releases/latest)
+
 1. 在「文件」菜单打开一个 Markdown 文件，或打开文件夹来浏览其中的文档。
 2. 使用「预览」阅读，点「编辑」修改正文，或在编辑旁的 `⋯` 菜单选择「源码模式」。
 3. 查看保存状态确认写入结果，也可以用 `Ctrl+S`（Windows）或 `⌘S`（macOS）手动保存。

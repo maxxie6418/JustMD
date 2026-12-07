@@ -98,9 +98,9 @@ tags:
 
 这是一个[行内链接](https://typora.io/ "Typora 官网")，这是一个[引用式链接][markdown-reference]，自动链接示例是 <https://typora.io/>。
 
-![Typora 工具栏设置截图](typora-toolbar.png "Typora 工具栏设置")
+![JustMD 浅色主题截图](docs/screenshots/theme-light.png "JustMD 浅色主题")
 
-*图注样例 · 工具栏设置截图。*
+*图注样例 · JustMD 浅色主题。*
 
 脚注可用来查看上标、悬停提示和返回链接。[^sample]
 

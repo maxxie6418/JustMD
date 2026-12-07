@@ -4,6 +4,10 @@
 
 JustMD 是一款为快速阅读 AI 编写的 Markdown 文档而设计的轻量桌面应用。把生成的方案、报告或笔记保存为 `.md`，用 JustMD 打开即可按排版阅读，也可以直接编辑原文。
 
+## 下载试用
+
+想先试用，可以下载 Windows x64 单文件版（`_x64-portable.exe`），双击即可运行，无需安装。 [查看最新版本与下载](https://github.com/maxxie6418/JustMD/releases/latest)
+
 ## 功能特色
 
 - **启动迅速。** 双击已关联的 Markdown 文件，启动后直接进入正文。

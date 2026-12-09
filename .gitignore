@@ -1,4 +1,5 @@
 /app/dist/
+/app/dist-android/
 /app/node_modules/
 /app/.misans-*.tmp
 /app/public/fonts/misans-sc.woff2
@@ -7,5 +8,6 @@
 /app/target/
 /release/*.exe
 /release/*.zip
+/release/*.apk
 /release/*.sig
 /release/latest.json

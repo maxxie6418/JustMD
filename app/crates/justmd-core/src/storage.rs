@@ -48,7 +48,7 @@ pub fn read_markdown(path: &Path) -> Result<LoadedMarkdown, String> {
     decode_markdown(bytes)
 }
 
-pub(crate) fn decode_markdown(bytes: Vec<u8>) -> Result<LoadedMarkdown, String> {
+pub fn decode_markdown(bytes: Vec<u8>) -> Result<LoadedMarkdown, String> {
     let mut text = String::from_utf8(bytes).map_err(|_| "该文件不是有效的 UTF-8 文本。")?;
     let bom = text.starts_with('\u{feff}');
     if bom {

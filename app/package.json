@@ -9,6 +9,9 @@
     "package:windows": "tauri build --target x86_64-pc-windows-msvc --bundles nsis && node scripts/collect-windows-artifacts.mjs",
     "package:windows:portable": "npm run build -- --ci --target x86_64-pc-windows-msvc -- --locked && node scripts/collect-windows-artifacts.mjs --portable",
     "package:windows:release": "tauri build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked && node scripts/collect-windows-artifacts.mjs --updater",
+    "package:android": "node scripts/package-android.mjs",
+    "dev:android-frontend": "vite --config android/vite.config.mjs",
+    "build:android-frontend": "tsc --noEmit && vite build --config android/vite.config.mjs",
     "dev:frontend": "vite",
     "build:frontend": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit"

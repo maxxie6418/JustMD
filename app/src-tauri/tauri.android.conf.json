@@ -1,0 +1,24 @@
+{
+  "identifier": "app.justmd.reader",
+  "version": "0.8.12",
+  "build": {
+    "beforeDevCommand": "npm run dev:android-frontend",
+    "beforeBuildCommand": "npm run build:android-frontend",
+    "frontendDist": "../dist-android"
+  },
+  "app": {
+    "windows": [{ "label": "main", "title": "JustMD" }],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' about:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "fileAssociations": [
+      { "ext": ["md", "markdown"], "mimeType": "text/markdown", "role": "Viewer", "androidIntentActionFilters": ["view", "send"] },
+      { "ext": ["md", "markdown"], "mimeType": "text/x-markdown", "role": "Viewer", "androidIntentActionFilters": ["view", "send"] },
+      { "ext": ["txt"], "mimeType": "text/plain", "role": "Viewer", "androidIntentActionFilters": ["view", "send"] },
+      { "ext": ["html", "htm"], "mimeType": "text/html", "role": "Viewer", "androidIntentActionFilters": ["view", "send"] }
+    ],
+    "android": { "minSdkVersion": 29 }
+  }
+}

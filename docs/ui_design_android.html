@@ -1,0 +1,824 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>JustMD Android 阅读原型</title>
+  <link rel="icon" href="brand/justmd-logo.svg">
+  <style>
+    :root {
+      color-scheme: light;
+      font: 16px/1.55 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+      color: #192c29;
+      background: #e9efeb;
+      --accent: #196652;
+      --muted: #526761;
+      --line: #dce5df;
+      --tint: #ebf4ed;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; }
+    [hidden] { display: none !important; }
+    button, input { font: inherit; }
+    button { color: inherit; cursor: pointer; }
+    button:disabled { opacity: .45; cursor: default; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+    .stage {
+      display: grid;
+      grid-template-columns: minmax(250px, 310px) minmax(0, 414px);
+      justify-content: center;
+      align-items: center;
+      gap: clamp(36px, 8vw, 116px);
+      min-height: 100dvh;
+      padding: 32px;
+      background: radial-gradient(ellipse at 62% 24%, #f6f8f5, transparent 58%), #e9efeb;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+    .brand img { width: 33px; height: 33px; }
+    .stage-title { font-size: clamp(32px, 4vw, 49px); line-height: 1.17; margin: 20px 0 12px; letter-spacing: -.055em; text-wrap: balance; }
+    .stage-description { color: var(--muted); margin: 0 0 32px; max-width: 24ch; }
+    .attachment-label { font-size: 14px; margin: 0 0 10px; }
+    .attachment-list { display: grid; gap: 8px; }
+    .attachment {
+      display: grid;
+      grid-template-columns: 40px minmax(0, 1fr) 18px;
+      align-items: center;
+      gap: 12px;
+      min-height: 62px;
+      padding: 8px 13px;
+      text-align: left;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: var(--paper, #f8faf8);
+    }
+    .attachment:hover, .attachment[aria-current="true"] { background: var(--tint); border-color: var(--accent); }
+    .attachment-type {
+      display: grid;
+      place-items: center;
+      width: 40px;
+      height: 38px;
+      border-radius: 9px;
+      color: var(--accent);
+      background: var(--tint);
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .attachment-name { overflow-wrap: anywhere; font-size: 14px; font-weight: 600; }
+    .attachment > svg { color: var(--muted); }
+
+    .phone {
+      --paper: #fcfdfb;
+      --ink: #23342f;
+      --muted: #526761;
+      --line: #dce5df;
+      --tint: #edf4ed;
+      --body-size: 17px;
+      position: relative;
+      height: min(810px, calc(100dvh - 64px));
+      min-height: 420px;
+      overflow: hidden;
+      border: 1px solid #cbd8ce;
+      border-radius: 30px;
+      color: var(--ink);
+      background: var(--paper);
+      box-shadow: 0 18px 54px #2846371c, 0 2px 8px #2846370a;
+    }
+    .phone[data-theme="dark"] {
+      color-scheme: dark;
+      --paper: #17221f;
+      --ink: #e1ece6;
+      --muted: #abbeb4;
+      --line: #364941;
+      --tint: #243831;
+      --accent: #8fd4b7;
+    }
+    .phone-content, .reader { height: 100%; }
+    .reader { display: flex; flex-direction: column; }
+    .reader-header {
+      flex: none;
+      display: grid;
+      grid-template-columns: 44px minmax(0, 1fr) 44px 44px;
+      align-items: center;
+      gap: 3px;
+      padding: 11px 13px 11px 10px;
+      padding-top: max(11px, env(safe-area-inset-top));
+      border-bottom: 1px solid var(--line);
+    }
+    .file-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 15px;
+      font-weight: 650;
+      padding-inline: 5px;
+    }
+    .icon-button {
+      display: inline-grid;
+      place-items: center;
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      border: 0;
+      border-radius: 10px;
+      background: transparent;
+      font-weight: 650;
+    }
+    .icon-button:hover:not(:disabled), .icon-button[aria-expanded="true"] { background: var(--tint); }
+    svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .svg-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+    .search-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto auto;
+      align-items: center;
+      gap: 3px;
+      padding: 5px 9px 5px 16px;
+      border-bottom: 1px solid var(--line);
+    }
+    .search-row input {
+      min-width: 0;
+      width: 100%;
+      height: 40px;
+      padding-inline: 9px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      color: var(--ink);
+      background: var(--tint);
+    }
+    .match-count { padding-inline: 4px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    ::highlight(justmd-matches) { background-color: #fbe4a5; color: #35280b; }
+    ::highlight(justmd-current) { background-color: #f5bf5f; color: #35280b; }
+    .reading-scroll {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: none;
+      overflow-anchor: none;
+    }
+    .document {
+      max-width: 64ch;
+      margin-inline: auto;
+      padding: 33px 25px 38px;
+      font-size: var(--body-size);
+      line-height: 1.78;
+      overflow-wrap: anywhere;
+    }
+    .document h1 {
+      color: var(--ink);
+      font-size: clamp(28px, calc(var(--body-size) * 1.85), 40px);
+      font-weight: 760;
+      line-height: 1.18;
+      letter-spacing: -.047em;
+      margin: 0 0 13px;
+    }
+    .document h2 {
+      font-size: 1.16em;
+      line-height: 1.35;
+      margin: 28px 0 10px;
+      letter-spacing: -.025em;
+    }
+    .document p { margin: 0 0 13px; }
+    .document ul { padding-left: 1.25em; margin: 0 0 15px; }
+    .document li + li { margin-top: 5px; }
+    .document .intro { color: var(--muted); }
+    .document blockquote {
+      margin: 20px 0 22px;
+      padding: 10px 14px;
+      color: var(--muted);
+      background: var(--tint);
+      border-inline-start: 3px solid var(--accent);
+      border-radius: 0 9px 9px 0;
+    }
+    .document blockquote p { margin: 0; }
+    .document a { color: var(--accent); text-underline-offset: .18em; }
+    .plain { white-space: pre-wrap; }
+    .plain p { margin-bottom: 1.3em; }
+    .html-card div { border-bottom: 1px solid var(--line); padding: 11px 0; }
+    .html-card div strong { color: var(--accent); margin-inline-end: 13px; }
+    .document details {
+      margin: 14px 0;
+      padding: 9px 13px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--tint);
+    }
+    .document summary { cursor: pointer; font-weight: 650; }
+    .document details p { margin: 9px 0 3px; }
+    .reader-footer {
+      display: flex;
+      flex: none;
+      align-items: center;
+      min-height: 60px;
+      padding: 8px 17px;
+      padding-bottom: max(8px, env(safe-area-inset-bottom));
+      gap: 14px;
+      border-top: 1px solid var(--line);
+    }
+    .progress-group { display: flex; align-items: center; flex: 1; gap: 10px; }
+    .progress-track { flex: 1; height: 5px; min-width: 12px; border-radius: 6px; overflow: hidden; background: var(--line); }
+    .progress-fill { display: block; height: 100%; background: var(--accent); border-radius: inherit; width: 0%; }
+    .progress-value { min-width: 4ch; text-align: end; color: var(--accent); font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .outline-button {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 44px;
+      padding: 0 4px 0 12px;
+      border: 0;
+      border-inline-start: 1px solid var(--line);
+      background: transparent;
+      font-size: 14px;
+      font-weight: 650;
+    }
+    .outline-button:hover { color: var(--accent); }
+    .resume {
+      position: absolute;
+      z-index: 1;
+      bottom: calc(70px + env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      width: max-content;
+      max-width: calc(100% - 32px);
+      padding: 6px 12px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      color: var(--ink);
+      background: var(--tint);
+      box-shadow: 0 3px 12px #18352a14;
+      font-size: 14px;
+      pointer-events: none;
+    }
+    .home {
+      display: grid;
+      height: 100%;
+      align-content: center;
+      justify-items: center;
+      gap: 16px;
+      padding: 20px;
+    }
+    .home img { width: 58px; height: 58px; }
+    .home h2 { margin: 0 0 5px; font-size: 29px; line-height: 1; }
+    .open-button {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 46px;
+      padding: 8px 19px;
+      color: var(--accent);
+      background: var(--tint);
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      font-weight: 650;
+    }
+    .open-button:hover { border-color: var(--accent); }
+    .sheet-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      display: grid;
+      align-items: end;
+      background: #152f2750;
+    }
+    .sheet {
+      max-height: 84%;
+      overflow: auto;
+      padding: 13px 18px max(20px, env(safe-area-inset-bottom));
+      border-radius: 22px 22px 0 0;
+      background: var(--paper);
+      animation: slide-in 170ms cubic-bezier(.22, 1, .36, 1);
+    }
+    @keyframes slide-in { from { transform: translateY(8px); opacity: .7; } }
+    .sheet-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .sheet h2 { margin: 0; font-size: 19px; }
+    .sheet nav button {
+      display: block;
+      width: 100%;
+      min-height: 48px;
+      padding: 8px 4px;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      background: transparent;
+      text-align: left;
+    }
+    .sheet nav button:hover { color: var(--accent); }
+    .settings-row { display: flex; justify-content: space-between; align-items: center; min-height: 50px; gap: 10px; }
+    .font-stepper { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+    .settings-row output { min-width: 3ch; text-align: center; }
+    .theme-picker { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 10px 0 0; border: 0; margin: 0; }
+    .theme-picker legend { padding: 0; }
+    .theme-picker label { display: flex; align-items: center; min-height: 44px; gap: 4px; }
+    .theme-picker input { accent-color: var(--accent); }
+    @media (max-width: 710px) {
+      .stage { display: block; padding: 0; }
+      .demo { display: none; }
+      .phone { height: 100dvh; min-height: 0; border: 0; border-radius: 0; box-shadow: none; }
+      .document { padding-inline: clamp(17px, 6vw, 32px); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .sheet { animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-back" viewBox="0 0 24 24"><path d="M19 12H5m7 7-7-7 7-7"/></symbol>
+    <symbol id="icon-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-find" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+    <symbol id="icon-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+    <symbol id="icon-open" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H7l-4 8V7Zm0 11h16l3-8"/></symbol>
+  </svg>
+  <main class="stage">
+    <aside class="demo" aria-label="原型控制">
+      <div class="brand"><img src="brand/justmd-logo.svg" alt="">JustMD</div>
+      <h1 class="stage-title">Android 阅读原型</h1>
+      <p class="stage-description">从对话打开附件。滚动一段后返回，再打开同一份附件试试续读。</p>
+      <h2 class="attachment-label">对话中的示例附件</h2>
+      <div id="demo-attachments" class="attachment-list"></div>
+    </aside>
+
+    <section id="phone" class="phone" aria-label="JustMD 阅读器">
+      <div id="phone-content" class="phone-content">
+        <section id="home" class="home" aria-label="JustMD 首页" hidden>
+          <img src="brand/justmd-logo.svg" alt="">
+          <h2>JustMD</h2>
+          <button id="open-file" class="open-button" type="button"><svg aria-hidden="true"><use href="#icon-open"/></svg>打开文件</button>
+        </section>
+        <section id="reader" class="reader" aria-label="附件阅读">
+          <header class="reader-header">
+            <button id="back" class="icon-button" aria-label="返回" title="返回" type="button"><svg aria-hidden="true"><use href="#icon-back"/></svg></button>
+            <span id="filename" class="file-name" tabindex="-1"></span>
+            <button id="find" class="icon-button" aria-label="查找" aria-controls="search-row" aria-expanded="false" title="查找" type="button"><svg aria-hidden="true"><use href="#icon-find"/></svg></button>
+            <button id="appearance" class="icon-button" aria-label="阅读设置" title="阅读设置" type="button">Aa</button>
+          </header>
+          <div id="search-row" class="search-row" role="search" hidden>
+            <input id="search" type="search" aria-label="查找当前附件" placeholder="查找当前附件" autocomplete="off">
+            <output id="match-count" class="match-count" aria-live="polite"></output>
+            <button id="match-prev" class="icon-button" aria-label="上一个结果" type="button"><svg aria-hidden="true"><use href="#icon-up"/></svg></button>
+            <button id="match-next" class="icon-button" aria-label="下一个结果" type="button"><svg aria-hidden="true"><use href="#icon-down"/></svg></button>
+          </div>
+          <div id="reading-scroll" class="reading-scroll" tabindex="0" role="region" aria-label="正文">
+            <article id="document" class="document"></article>
+          </div>
+          <footer class="reader-footer">
+            <div class="progress-group">
+              <div id="progress-track" class="progress-track" role="progressbar" aria-label="阅读进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <span id="progress-fill" class="progress-fill"></span>
+              </div>
+              <output id="progress-value" class="progress-value" aria-hidden="true">0%</output>
+            </div>
+            <button id="outline" class="outline-button" type="button"><svg aria-hidden="true"><use href="#icon-list"/></svg>目录</button>
+          </footer>
+          <div id="resume" class="resume" role="status" hidden></div>
+        </section>
+      </div>
+      <div id="sheet-overlay" class="sheet-overlay" hidden>
+        <section class="sheet" role="dialog" aria-labelledby="sheet-title">
+          <header class="sheet-header">
+            <h2 id="sheet-title"></h2>
+            <button id="sheet-close" class="icon-button" aria-label="关闭面板" type="button"><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
+          </header>
+          <div id="sheet-body"></div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <template id="sample-md">
+    <div data-anchor>
+      <h1>周末的河岸漫步</h1>
+      <p class="intro">从旧车站走到河边，把一段熟悉的城区留给步行。全程约四公里，可以随时停下来。</p>
+      <blockquote><p>早一点出门。沿河的步道早上更安静，西岸的树荫也还在。</p></blockquote>
+    </div>
+    <section data-anchor>
+      <h2>从旧车站出发</h2>
+      <p>从南出口出来，穿过车站广场，沿着书店一侧的小路步行。路口有两家早餐铺，买杯热饮再往河岸走。</p>
+    </section>
+    <section data-anchor>
+      <h2>沿河往北</h2>
+      <p>下台阶就是亲水步道。靠内侧的坡道稍缓，想要避开台阶可以走这里。前半段适合看水鸟，过桥后开阔一些。</p>
+      <ul>
+        <li>石桥下有长椅，可以坐着看船经过。</li>
+        <li>沿河往北遇到第一个岔口时，靠水的一条通向码头。</li>
+        <li>下雨后木栈道容易滑，改走上层的石板路。</li>
+      </ul>
+    </section>
+    <section data-anchor>
+      <h2>在市集停一会儿</h2>
+      <p>离开步道后转进市场。入口先是花摊，再往里才是卖面包和水果的小店。带一只布袋，走到喜欢的摊位再决定买什么。</p>
+      <p>想避开人流，可以在东侧的露台坐十分钟。出门时顺着同一条巷子往回走，能直接接上去公园的路。</p>
+    </section>
+    <section data-anchor>
+      <h2>在公园结束</h2>
+      <p>公园北门旁有站点。想多走一段，可以沿银杏道绕到另一侧，从小桥回望刚刚经过的河面。</p>
+      <p>路线留给当天的心情。在哪一段停得久一点，就从那里开始记这次散步。</p>
+    </section>
+  </template>
+
+  <template id="sample-txt">
+    <div class="plain">
+      <p data-anchor>沿河手记
+
+周六，早晨
+河边的风比街上冷一点。早点铺刚开门，店主把两张折叠凳摆到阳光里。</p>
+      <p data-anchor>08:25
+从旧车站旁的小路过去，听到一辆自行车在石板上轻响。骑车的人慢慢拐弯，车篮里的面包露出一点纸袋。</p>
+      <p data-anchor>08:47
+石桥下很静。对岸有人把鱼竿架在栏杆上，然后转身和朋友聊天。经过时他们只抬了抬手。</p>
+      <p data-anchor>09:10
+在河岸停一会儿。水面上有两种颜色，桥影里的深一些，阳光照到的地方亮得看不清边界。</p>
+      <p data-anchor>09:36
+从市集回来，袋子里多了两个梨。看了一眼地图，本来预定的路线已经偏了三条街。</p>
+      <p data-anchor># 待补
+- 下次走对岸
+- 顺路把那家小店的地址记下来
+
+风停了一会儿。把外套留在手里，继续往公园走。</p>
+      <p data-anchor>10:20
+公园出口处有人扫落叶。回来时再经过车站，广场上的人已经多起来。</p>
+    </div>
+  </template>
+
+  <template id="sample-html">
+    <div data-anchor>
+      <h1>河岸漫步路线卡</h1>
+      <p class="intro">旧车站出发，沿河往北，最后从公园北门离开。</p>
+      <p><a href="#route-weather">跳到雨天备选路线</a></p>
+    </div>
+    <section class="html-card" data-anchor>
+      <h2>路线与用时</h2>
+      <div><strong>出发</strong>旧车站南出口</div>
+      <div><strong>步行 20 分钟</strong>石桥下的河岸步道</div>
+      <div><strong>步行 25 分钟</strong>市集东入口</div>
+      <div><strong>步行 15 分钟</strong>公园北门</div>
+    </section>
+    <section data-anchor>
+      <h2>沿途停靠</h2>
+      <details>
+        <summary>车站附近的早餐</summary>
+        <p>南出口沿街有两家早点店。选择门外可以坐一会儿的那一家。</p>
+      </details>
+      <details>
+        <summary>河边的休息点</summary>
+        <p>石桥东侧有一排长椅，桥底还有一块遮阴的平台。</p>
+      </details>
+    </section>
+    <section id="route-weather" data-anchor>
+      <h2>雨天备选路线</h2>
+      <p>从车站沿内街前往市集，接着走公园外侧的人行道。经过石桥时可停在廊檐下看河。</p>
+    </section>
+    <section data-anchor>
+      <h2>回程</h2>
+      <p>公园北门有公交站。继续步行则可沿银杏道返回车站，途中经过一家旧书店。</p>
+    </section>
+  </template>
+
+  <template id="appearance-template">
+    <div class="settings-row">
+      <span>正文字号</span>
+      <div class="font-stepper">
+        <button class="icon-button" type="button" data-font-step="-1" aria-label="减小字号">−</button>
+        <output id="font-size"></output>
+        <button class="icon-button" type="button" data-font-step="1" aria-label="增大字号">+</button>
+      </div>
+    </div>
+    <fieldset class="theme-picker">
+      <legend>明暗</legend>
+      <label><input name="theme" type="radio" value="system">跟随系统</label>
+      <label><input name="theme" type="radio" value="light">浅色</label>
+      <label><input name="theme" type="radio" value="dark">深色</label>
+    </fieldset>
+  </template>
+
+  <script>
+    const elements = Object.fromEntries(Array.from(document.querySelectorAll('[id]'), node => [node.id, node]));
+    const samples = [
+      { id: 'md', type: 'MD', name: '周末的河岸漫步.md' },
+      { id: 'txt', type: 'TXT', name: '沿河手记.txt' },
+      { id: 'html', type: 'HTML', name: '河岸漫步路线卡.html' },
+    ];
+    const fileOptions = elements['demo-attachments'];
+    const article = elements.document;
+    const scroller = elements['reading-scroll'];
+    const overlay = elements['sheet-overlay'];
+    const sheetBody = elements['sheet-body'];
+    const storageKey = 'justmd.android-reader-prototype.positions';
+    const prefersDark = matchMedia('(prefers-color-scheme: dark)');
+    let saved = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(storageKey)) ?? {};
+    } catch {}
+    const positions = saved.positions ?? {};
+    let fontSize = Math.min(22, Math.max(15, Number(saved.fontSize) || 17));
+    let theme = ['system', 'dark', 'light'].includes(saved.theme) ? saved.theme : 'system';
+    let current;
+    let blocks = [];
+    let matches = [];
+    let matchIndex = -1;
+    let saveTimer;
+    let resumeTimer;
+    let returnFocus;
+
+    function persist() {
+      clearTimeout(saveTimer);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify({ positions, fontSize, theme }));
+      } catch {}
+    }
+
+    function scrollRange() {
+      return Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    }
+
+    function updateProgress() {
+      const range = scrollRange();
+      const ratio = range === 0 ? 1 : Math.min(1, Math.max(0, scroller.scrollTop / range));
+      const percentage = ratio >= .999 ? 100 : Math.min(99, Math.floor(ratio * 100));
+      elements['progress-track'].setAttribute('aria-valuenow', percentage);
+      elements['progress-fill'].style.width = percentage + '%';
+      elements['progress-value'].textContent = percentage + '%';
+      return ratio;
+    }
+
+    function blockSpan(index, bounds) {
+      const next = blocks[index + 1]?.getBoundingClientRect();
+      return Math.max(1, next ? next.top - bounds.top : bounds.height);
+    }
+
+    function capturePosition() {
+      const ratio = updateProgress();
+      if (scroller.scrollTop <= 0) return { index: 0, fraction: 0, ratio: 0 };
+      const top = scroller.getBoundingClientRect().top;
+      const index = Math.max(0, blocks.findLastIndex(block => block.getBoundingClientRect().top <= top));
+      const bounds = blocks[index].getBoundingClientRect();
+      const fraction = (top - bounds.top) / blockSpan(index, bounds);
+      return { index, fraction, ratio };
+    }
+
+    function restorePosition(position) {
+      scroller.scrollTop = 0;
+      if (position?.ratio > 0) {
+        const block = blocks[position.index];
+        if (position.ratio >= .999) {
+          scroller.scrollTop = scrollRange();
+        } else if (block) {
+          const bounds = block.getBoundingClientRect();
+          scroller.scrollTop = bounds.top - scroller.getBoundingClientRect().top + position.fraction * blockSpan(position.index, bounds);
+        } else {
+          scroller.scrollTop = position.ratio * scrollRange();
+        }
+      }
+      updateProgress();
+    }
+
+    function remember() {
+      if (current) positions[current.id] = capturePosition();
+      persist();
+    }
+
+    function hideResume() {
+      clearTimeout(resumeTimer);
+      elements.resume.hidden = true;
+    }
+
+    function syncAttachments() {
+      for (const button of fileOptions.children) {
+        button.setAttribute('aria-current', String(button.dataset.sample === current?.id));
+      }
+    }
+
+    function openSample(sample, focus = true) {
+      remember();
+      closeSheet(false);
+      hideResume();
+      setSearch(false, false);
+      current = sample;
+      article.replaceChildren(elements['sample-' + sample.id].content.cloneNode(true));
+      blocks = Array.from(article.querySelectorAll('[data-anchor]'));
+      elements.filename.textContent = sample.name;
+      elements.filename.title = sample.name;
+      elements.home.hidden = true;
+      elements.reader.hidden = false;
+      elements.outline.hidden = sample.id !== 'md';
+      const position = positions[sample.id];
+      restorePosition(position);
+      syncAttachments();
+      if (position?.ratio > 0) {
+        elements.resume.textContent = '已回到上次阅读位置';
+        elements.resume.hidden = false;
+        resumeTimer = setTimeout(hideResume, 2300);
+      }
+      if (focus) elements.filename.focus({ preventScroll: true });
+    }
+
+    function showHome() {
+      remember();
+      hideResume();
+      setSearch(false, false);
+      current = undefined;
+      elements.reader.hidden = true;
+      elements.home.hidden = false;
+      syncAttachments();
+      elements['open-file'].focus({ preventScroll: true });
+    }
+
+    function createAttachmentList(container) {
+      for (const sample of samples) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'attachment';
+        button.dataset.sample = sample.id;
+        button.innerHTML = '<span class="attachment-type" aria-hidden="true"></span><span class="attachment-name"></span><svg aria-hidden="true"><use href="#icon-next"/></svg>';
+        button.querySelector('.attachment-type').textContent = sample.type;
+        button.querySelector('.attachment-name').textContent = sample.name;
+        button.addEventListener('click', () => openSample(sample));
+        container.append(button);
+      }
+    }
+
+    function showSheet(title, trigger) {
+      elements['sheet-title'].textContent = title;
+      sheetBody.replaceChildren();
+      returnFocus = trigger;
+      overlay.hidden = false;
+      elements['phone-content'].inert = true;
+      elements['sheet-close'].focus();
+      return sheetBody;
+    }
+
+    function closeSheet(focus = true) {
+      if (overlay.hidden) return;
+      overlay.hidden = true;
+      elements['phone-content'].inert = false;
+      if (focus) returnFocus.focus({ preventScroll: true });
+    }
+
+    function scrollToContent(top) {
+      hideResume();
+      scroller.scrollTop += top - scroller.getBoundingClientRect().top - 18;
+      remember();
+    }
+
+    function applyAppearance() {
+      elements.phone.dataset.theme = theme === 'system' ? (prefersDark.matches ? 'dark' : 'light') : theme;
+      elements.phone.style.setProperty('--body-size', fontSize + 'px');
+      if (current) updateProgress();
+    }
+
+    function setFontButtons() {
+      sheetBody.querySelector('#font-size').textContent = fontSize;
+      sheetBody.querySelector('[data-font-step="-1"]').disabled = fontSize === 15;
+      sheetBody.querySelector('[data-font-step="1"]').disabled = fontSize === 22;
+    }
+
+    function updateMatches() {
+      const result = matches[matchIndex];
+      if (window.Highlight) {
+        CSS.highlights.set('justmd-matches', new Highlight(...matches));
+        CSS.highlights.set('justmd-current', new Highlight(...(result ? [result] : [])));
+      }
+      const query = elements.search.value.trim();
+      elements['match-count'].textContent = result ? (matchIndex + 1) + ' / ' + matches.length : (query ? '无结果' : '');
+      elements['match-prev'].disabled = matches.length < 2;
+      elements['match-next'].disabled = matches.length < 2;
+      return result;
+    }
+
+    function selectMatch(index) {
+      if (!matches.length) return;
+      matchIndex = (index + matches.length) % matches.length;
+      const result = updateMatches();
+      const details = result.startContainer.parentElement.closest('details');
+      if (details) details.open = true;
+      scrollToContent(result.getBoundingClientRect().top);
+    }
+
+    function runSearch() {
+      const query = elements.search.value.trim().toLowerCase();
+      matches = [];
+      matchIndex = -1;
+      if (query) {
+        const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const text = node.data.toLowerCase();
+          for (let index = text.indexOf(query); index >= 0; index = text.indexOf(query, index + query.length)) {
+            const range = new Range();
+            range.setStart(node, index);
+            range.setEnd(node, index + query.length);
+            matches.push(range);
+          }
+        }
+      }
+      if (matches.length) selectMatch(0);
+      else updateMatches();
+    }
+
+    function setSearch(visible, focus = true) {
+      elements['search-row'].hidden = !visible;
+      elements.find.setAttribute('aria-expanded', String(visible));
+      if (visible) {
+        elements.search.focus();
+      } else {
+        elements.search.value = '';
+        runSearch();
+        if (focus) elements.find.focus();
+      }
+      if (current) updateProgress();
+    }
+
+    createAttachmentList(fileOptions);
+    applyAppearance();
+    openSample(samples[0], false);
+
+    elements.back.addEventListener('click', showHome);
+    elements['open-file'].addEventListener('click', event => {
+      const body = showSheet('选择示例附件', event.currentTarget);
+      const list = document.createElement('div');
+      list.className = 'attachment-list';
+      createAttachmentList(list);
+      body.append(list);
+    });
+    elements['sheet-close'].addEventListener('click', () => closeSheet());
+    overlay.addEventListener('click', event => {
+      if (event.target === overlay) closeSheet();
+    });
+    elements.outline.addEventListener('click', event => {
+      const body = showSheet('目录', event.currentTarget);
+      const nav = document.createElement('nav');
+      for (const heading of article.querySelectorAll('h2')) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = heading.textContent;
+        button.addEventListener('click', () => {
+          closeSheet();
+          scrollToContent(heading.getBoundingClientRect().top);
+        });
+        nav.append(button);
+      }
+      body.append(nav);
+    });
+    elements.appearance.addEventListener('click', event => {
+      const body = showSheet('阅读设置', event.currentTarget);
+      body.append(elements['appearance-template'].content.cloneNode(true));
+      body.querySelector('input[value="' + theme + '"]').checked = true;
+      setFontButtons();
+    });
+    sheetBody.addEventListener('click', event => {
+      const step = event.target.dataset.fontStep;
+      if (!step) return;
+      const position = capturePosition();
+      fontSize += Number(step);
+      applyAppearance();
+      restorePosition(position);
+      setFontButtons();
+      remember();
+    });
+    sheetBody.addEventListener('change', event => {
+      if (event.target.name !== 'theme') return;
+      theme = event.target.value;
+      applyAppearance();
+      persist();
+    });
+    prefersDark.addEventListener('change', applyAppearance);
+    elements.find.addEventListener('click', () => setSearch(elements['search-row'].hidden));
+    elements.search.addEventListener('input', runSearch);
+    elements.search.addEventListener('keydown', event => {
+      if (event.key === 'Enter') selectMatch(matchIndex + (event.shiftKey ? -1 : 1));
+    });
+    elements['match-prev'].addEventListener('click', () => selectMatch(matchIndex - 1));
+    elements['match-next'].addEventListener('click', () => selectMatch(matchIndex + 1));
+    article.addEventListener('click', event => {
+      const link = event.target.closest('a[href^="#"]');
+      if (!link) return;
+      const destination = article.querySelector(link.getAttribute('href'));
+      if (!destination) return;
+      event.preventDefault();
+      scrollToContent(destination.getBoundingClientRect().top);
+    });
+    article.addEventListener('toggle', () => {
+      if (current) updateProgress();
+    }, true);
+    scroller.addEventListener('scroll', () => {
+      if (!current) return;
+      positions[current.id] = capturePosition();
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(persist, 180);
+    }, { passive: true });
+    window.addEventListener('resize', () => {
+      if (current) restorePosition(positions[current.id]);
+    });
+    window.addEventListener('pagehide', remember);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) remember();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      if (!overlay.hidden) closeSheet();
+      else if (!elements['search-row'].hidden) setSearch(false);
+    });
+  </script>
+</body>
+</html>

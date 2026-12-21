@@ -1,5 +1,7 @@
 # JustMD
 
+本项目采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。第三方组件和字体遵循各自的许可证。
+
 ## 概述
 
 JustMD 是一款为快速阅读 AI 编写的 Markdown 文档而设计的轻量桌面应用。把生成的方案、报告或笔记保存为 `.md`，用 JustMD 打开即可按排版阅读，也可以直接编辑原文。

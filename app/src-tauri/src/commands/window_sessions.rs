@@ -21,7 +21,7 @@ pub struct WindowSessions {
 pub(super) struct WindowSession {
     pub(super) documents: DocumentsState,
     pub(super) workspace: WorkspaceState,
-    pub(super) initial_paths: Mutex<Vec<PathBuf>>,
+    pub(super) initial_paths: Mutex<Option<Vec<PathBuf>>>,
     #[cfg(windows)]
     pub(super) offline_html: super::OfflineHtmlState,
 }
@@ -36,6 +36,26 @@ impl WindowSessions {
         self.register("main", paths)
     }
 
+    // Finder can deliver files before the main webview requests its startup paths.
+    #[cfg(target_os = "macos")]
+    pub(super) fn queue_startup_file(&self, path: &Path) -> Result<bool, String> {
+        let sessions = self.sessions.lock().map_err(|_| "窗口会话暂不可用。")?;
+        let Some(main) = sessions.get("main") else {
+            return Ok(false);
+        };
+        let mut initial = main
+            .initial_paths
+            .lock()
+            .map_err(|_| "启动文件暂不可用。")?;
+        if let Some(paths) = initial.as_mut() {
+            if !paths.iter().any(|queued| queued == path) {
+                paths.push(path.to_path_buf());
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub(super) fn register_drop(&self, paths: Vec<PathBuf>) -> Result<String, String> {
         let number = self.next_label.fetch_add(1, Ordering::Relaxed);
         let label = format!("document-{number}");
@@ -47,7 +67,7 @@ impl WindowSessions {
         let session = WindowSession {
             documents: DocumentsState::with_disk_lock(self.disk_io.clone()),
             workspace: WorkspaceState::default(),
-            initial_paths: Mutex::new(paths),
+            initial_paths: Mutex::new(Some(paths)),
             #[cfg(windows)]
             offline_html: super::OfflineHtmlState::default(),
         };
@@ -88,7 +108,7 @@ impl WindowSessions {
         Ok(None)
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
     pub(super) fn install_when_documents_are_safe(
         &self,
         install: impl FnOnce() -> Result<(), String>,
@@ -117,4 +137,20 @@ pub fn release_window_session(window: &Window, event: &WindowEvent) {
     if matches!(event, WindowEvent::Destroyed) {
         window.state::<WindowSessions>().remove(window.label());
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn finder_files_queue_once_until_the_webview_takes_startup_paths() {
+    let sessions = WindowSessions::default();
+    sessions.register("main", Vec::new()).unwrap();
+    let file = Path::new("/tmp/中文 文件.md");
+    assert!(sessions.queue_startup_file(file).unwrap());
+    assert!(sessions.queue_startup_file(file).unwrap());
+    let main = sessions.sessions.lock().unwrap()["main"].clone();
+    assert_eq!(
+        main.initial_paths.lock().unwrap().take(),
+        Some(vec![file.to_owned()])
+    );
+    assert!(!sessions.queue_startup_file(file).unwrap());
 }

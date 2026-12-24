@@ -1,4 +1,4 @@
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
 mod app_update;
 mod disk_state;
 mod documents;
@@ -11,7 +11,7 @@ mod recent_documents;
 mod window_sessions;
 mod workspace;
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
 pub use app_update::*;
 pub use documents::*;
 pub use offline_html::*;
@@ -35,7 +35,10 @@ enum UpdateMode {
 }
 
 pub fn updates_configured(config: &tauri::Config) -> bool {
-    cfg!(all(windows, target_arch = "x86_64")) && config.plugins.0.contains_key("updater")
+    cfg!(any(
+        target_os = "macos",
+        all(windows, target_arch = "x86_64")
+    )) && config.plugins.0.contains_key("updater")
 }
 
 fn update_mode(config: &tauri::Config) -> Option<UpdateMode> {

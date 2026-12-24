@@ -11,3 +11,5 @@
 /release/*.apk
 /release/*.sig
 /release/latest.json
+/release/*.app.tar.gz
+/release/*.dmg

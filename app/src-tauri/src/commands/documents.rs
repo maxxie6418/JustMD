@@ -103,7 +103,7 @@ impl OpenDocuments {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
 impl DocumentsState {
     pub(super) fn install_when_documents_are_safe<'a>(
         states: impl Iterator<Item = &'a Self>,
@@ -567,7 +567,7 @@ pub async fn open_dropped_document(
             return Err("单文档模式请一次拖入一个文件。".into());
         }
         if new_window {
-            open_drop_window(&window, paths)?;
+            open_drop_window(window.app_handle(), paths)?;
             return Ok(None);
         }
         let _selection = state
@@ -580,8 +580,18 @@ pub async fn open_dropped_document(
     .map_err(|_| "文件打开任务已中断。")?
 }
 
-fn open_drop_window(window: &Window, paths: Vec<PathBuf>) -> Result<(), String> {
-    let app = window.app_handle();
+#[cfg(target_os = "macos")]
+pub fn open_finder_files(app: &AppHandle, urls: Vec<tauri::Url>) -> Result<(), String> {
+    let sessions = app.state::<WindowSessions>();
+    for path in urls.into_iter().filter_map(|url| url.to_file_path().ok()) {
+        if supports_readable_path(&path) && path.is_file() && !sessions.queue_startup_file(&path)? {
+            open_drop_window(app, vec![path])?;
+        }
+    }
+    Ok(())
+}
+
+fn open_drop_window(app: &AppHandle, paths: Vec<PathBuf>) -> Result<(), String> {
     let mut config = app
         .config()
         .app
@@ -607,12 +617,12 @@ fn open_drop_window(window: &Window, paths: Vec<PathBuf>) -> Result<(), String> 
 pub async fn open_initial_drop(window: Window) -> Result<Option<DocumentSelection>, String> {
     async_runtime::spawn_blocking(move || {
         let session = window_session(&window)?;
-        let paths = std::mem::take(
-            &mut *session
-                .initial_paths
-                .lock()
-                .map_err(|_| "拖入文件暂不可用。")?,
-        );
+        let paths = session
+            .initial_paths
+            .lock()
+            .map_err(|_| "拖入文件暂不可用。")?
+            .take()
+            .unwrap_or_default();
         if paths.is_empty() {
             return Ok(None);
         }
@@ -788,6 +798,33 @@ pub fn unsaved_documents(window: Window) -> Result<Vec<UnsavedDocument>, String>
 mod draft_tests {
     use super::{document_storage::publish_draft, *};
     use justmd_core::document::TextPoint;
+
+    #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
+    #[test]
+    fn updater_checks_other_windows_before_installing() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("update-test.md");
+        std::fs::write(&file, "saved").unwrap();
+        let main = DocumentsState::default();
+        let other = DocumentsState::default();
+        let key = resolve_path(&file, None).unwrap();
+        open_selected(&other, file.clone(), key.clone(), false).unwrap();
+        let check = || [&main, &other].into_iter();
+        DocumentsState::install_when_documents_are_safe(check(), || Ok(())).unwrap();
+        std::fs::write(&file, "external edit").unwrap();
+        open_selected(&other, file.clone(), key.clone(), false).unwrap();
+        let conflict =
+            DocumentsState::install_when_documents_are_safe(check(), || panic!("conflict"));
+        assert!(conflict.unwrap_err().contains("冲突"));
+
+        let draft = DocumentsState::default();
+        open_selected(&draft, file, key, true).unwrap();
+        let dirty =
+            DocumentsState::install_when_documents_are_safe([&main, &draft].into_iter(), || {
+                panic!("unsaved draft")
+            });
+        assert!(dirty.unwrap_err().contains("未保存"));
+    }
 
     #[test]
     fn a_draft_can_be_published_without_overwriting_then_rebinds_its_tab() {

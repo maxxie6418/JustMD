@@ -1588,10 +1588,19 @@ element("settings-default-apps").addEventListener("click", (event) => {
 });
 void getDocumentCoreStatus().then(({ version, app_updates, windows }) => {
   element("settings-default-apps").hidden = !windows;
+  for (const control of exports) {
+    if (control.dataset.export === "pdf") control.hidden = !windows;
+  }
+  if (navigator.platform.startsWith("Mac")) {
+    for (const key of document.querySelectorAll("[aria-keyshortcuts] kbd")) {
+      key.textContent = key.textContent?.replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl+", "⌘") ?? "";
+    }
+    titleFindButton.title = "文内查找（⌘F）";
+  }
   element("about-version").textContent = version;
   element("welcome-version").textContent = version;
   coreStatus.hidden = true;
-  if (app_updates) bindAppUpdates(app_updates, installAppUpdate);
+  if (app_updates) bindAppUpdates(app_updates, installAppUpdate, !windows && appWindow.label === "main");
 }).catch((error: unknown) => {
   coreStatus.textContent = "无法连接文档内核。";
   reportError(error);

@@ -2,7 +2,7 @@ export function bindFileExportMenu(root: HTMLDetailsElement): void {
   const branch = root.querySelector<HTMLElement>(".file-exports")!;
   const trigger = branch.querySelector<HTMLButtonElement>("#file-export-trigger")!;
   const menu = branch.querySelector<HTMLElement>("#file-export-menu")!;
-  const options = () => [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+  const options = () => [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled):not([hidden])")];
 
   function position(): void {
     if (menu.hidden) return;

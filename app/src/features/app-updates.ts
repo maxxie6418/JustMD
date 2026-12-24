@@ -24,7 +24,7 @@ const labels: Record<Phase, string> = {
   installing: "正在安装…",
 };
 
-export function bindAppUpdates(mode: AppUpdateMode, installUpdate: () => Promise<void>): void {
+export function bindAppUpdates(mode: AppUpdateMode, installUpdate: () => Promise<void>, checkOnLaunch = false): void {
   const dialog = document.querySelector<HTMLDialogElement>("#about-dialog")!;
   const action = dialog.querySelector<HTMLButtonElement>("#about-update-action")!;
   const close = dialog.querySelector<HTMLButtonElement>("#about-close")!;
@@ -52,18 +52,25 @@ export function bindAppUpdates(mode: AppUpdateMode, installUpdate: () => Promise
     return error instanceof Error ? error.message : String(error);
   }
 
-  async function check(): Promise<void> {
+  async function check(background = false): Promise<void> {
     update = null;
     show("checking");
     try {
       update = await invoke<AppUpdate | null>(mode === "portable" ? "check_portable_update" : "check_app_update");
-      if (update) show("available", `发现新版本 ${update.version}。`);
-      else {
+      if (update) {
+        show("available", `发现新版本 ${update.version}。`);
+        if (background) {
+          const about = document.querySelector<HTMLButtonElement>("#open-about")!;
+          about.textContent = "有更新";
+          about.title = `关于 JustMD · 发现新版本 ${update.version}`;
+        }
+      } else {
         show("idle");
-        action.textContent = "已是最新版本";
+        if (!background) action.textContent = "已是最新版本";
       }
     } catch (error) {
-      show("idle");
+      show("idle", background ? "" : describe(error));
+      if (background) return;
       action.textContent = "检查失败，重试";
       action.title = describe(error);
     }
@@ -109,6 +116,7 @@ export function bindAppUpdates(mode: AppUpdateMode, installUpdate: () => Promise
   }
 
   action.hidden = false;
+  if (checkOnLaunch) void check(true);
   action.addEventListener("click", () => {
     if (phase === "idle") void check();
     else if (phase === "available") void (mode === "portable" ? downloadPortable() : download());

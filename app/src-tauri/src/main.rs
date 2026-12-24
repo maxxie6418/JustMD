@@ -49,24 +49,24 @@ fn main() {
         commands::document_storage::save_document,
         commands::document_storage::save_conflict_copy,
         commands::open_preview_link,
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
         commands::check_app_update,
         #[cfg(all(windows, target_arch = "x86_64", feature = "portable"))]
         commands::portable_update::check_portable_update,
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
         commands::download_app_update,
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
         commands::install_app_update,
     ];
+    let sessions = commands::WindowSessions::default();
+    sessions
+        .register_main()
+        .expect("failed to register main window");
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(commands::RecentDocuments::default())
-        .manage(commands::WindowSessions::default())
-        .setup(|app| {
-            app.state::<commands::WindowSessions>().register_main()?;
-            Ok(())
-        })
+        .manage(sessions)
         .on_window_event(commands::route_window_close)
         .on_window_event(commands::route_document_drop)
         .on_webview_event(commands::route_webview_document_drop)
@@ -85,7 +85,7 @@ fn main() {
             commands(invoke)
         });
     let context = tauri::generate_context!();
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
     let builder = if commands::updates_configured(context.config()) {
         builder
             .plugin(tauri_plugin_updater::Builder::new().build())
@@ -93,5 +93,15 @@ fn main() {
     } else {
         builder
     };
-    builder.run(context).expect("failed to run JustMD");
+    let app = builder.build(context).expect("failed to build JustMD");
+    #[cfg(target_os = "macos")]
+    app.run(|handle, event| {
+        if let tauri::RunEvent::Opened { urls } = event
+            && let Err(error) = commands::open_finder_files(handle, urls)
+        {
+            eprintln!("无法打开 Finder 文件（{error}）");
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    app.run(|_, _| {});
 }

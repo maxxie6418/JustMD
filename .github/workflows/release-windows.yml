@@ -1,4 +1,4 @@
-name: Windows release
+name: Desktop release
 
 on:
   push:
@@ -12,7 +12,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  mac:
+    runs-on: macos-15
+    permissions:
+      contents: read
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Check Mac build and tests
+        run: |
+          test "$(uname -m)" = arm64
+          npm ci --no-audit --no-fund
+          cargo test --locked --workspace
+      - name: Build signed Apple Silicon update
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.JUSTMD_UPDATER_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.JUSTMD_UPDATER_KEY_PASSWORD }}
+        run: npm run package:mac:release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: justmd-mac
+          path: release/
+          if-no-files-found: error
+          retention-days: 3
+
   package:
+    needs: mac
     runs-on: windows-latest
     timeout-minutes: 35
     defaults:
@@ -46,7 +81,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.JUSTMD_UPDATER_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.JUSTMD_UPDATER_KEY_PASSWORD }}
         run: npm run package:windows:release
-      - name: Publish update manifest, installer and portable executable
+      - uses: actions/download-artifact@v4
+        with:
+          name: justmd-mac
+          path: release
+      - name: Publish desktop release and shared update manifest
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/publish-windows-release.ps1 -Repository $env:GITHUB_REPOSITORY -Commit $env:GITHUB_SHA

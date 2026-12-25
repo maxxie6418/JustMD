@@ -255,6 +255,7 @@ mod tests {
             let copy = dir.path().join(format!("copy-{index}.md"));
             write_copy(&copy, &buffer).unwrap();
             assert_eq!(fs::read(&copy).unwrap(), expected.as_bytes());
+            assert_eq!(document.path, path);
             assert_eq!(
                 write_copy(&copy, &buffer).unwrap_err().kind(),
                 io::ErrorKind::AlreadyExists

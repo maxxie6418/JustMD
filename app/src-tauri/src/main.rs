@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+#[cfg(windows)]
+mod placement;
 
 use tauri::Manager;
 
@@ -67,6 +69,14 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(commands::RecentDocuments::default())
         .manage(sessions)
+        .setup(|_app| {
+            #[cfg(windows)]
+            if let Some(window) = _app.get_window("main") {
+                placement::restore(&window);
+                window.show()?;
+            }
+            Ok(())
+        })
         .on_window_event(commands::route_window_close)
         .on_window_event(commands::route_document_drop)
         .on_webview_event(commands::route_webview_document_drop)
@@ -85,6 +95,12 @@ fn main() {
             commands(invoke)
         });
     let context = tauri::generate_context!();
+    #[cfg(windows)]
+    let context = {
+        let mut context = context;
+        context.config_mut().app.windows[0].visible = false;
+        context
+    };
     #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
     let builder = if commands::updates_configured(context.config()) {
         builder

@@ -494,6 +494,8 @@ pub async fn complete_window_close(window: Window, discard: bool) -> Result<(), 
                 return Err("仍有未保存的内容，请重新确认关闭。".into());
             }
         }
+        #[cfg(windows)]
+        crate::placement::save(&window);
         window.destroy().map_err(|error| error.to_string())
     })
     .await

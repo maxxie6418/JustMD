@@ -2,6 +2,10 @@
 
 按[开发计划](DEVELOPMENT_PLAN.md)与[任务拆解](DEVELOPMENT_TASKS.md)推进。编号 `M2.5.1` 属于父任务 `M2.5`，沿用父任务的前置依赖。实现和验收以[产品功能清单](PRODUCT_FEATURES.md)、[架构设计](ARCHITECTURE.md)和[原型页](ui_design.html)为准。
 
+## JustMD 2.0 重构规划
+
+[重构总纲与任务包索引](refactor/README.md) · [性能验收方案](refactor/benchmarks.md)。仅完成规划，TP01 至 TP10 均未启动。任务状态按重构索引单独维护。
+
 ## 进度回填
 
 1. 开始做一项时，在对应行把「完成状态」改为 `进行中`。

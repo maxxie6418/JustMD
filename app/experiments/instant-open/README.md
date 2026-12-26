@@ -1,5 +1,7 @@
 # 双击打开摸底实验
 
+后续的 [AppKit 与优化 Tauri 实测](routes.md) 包含首屏优先排版、切换动效和两个 macOS 试用包的构建方式。下文保留第一轮记录。
+
 基于 main 的 2d8de27（0.7.11），本地分支 experiment/instant-open。仅覆盖 TP01 的一部分，未完成选型。macOS 27.3.1 arm64，release，系统文件缓存已预热，合成样本包含标题、中英混排和强调。未测 Windows、Finder 事件分发、磁盘冷缓存和退出回收。
 
 ## 结果

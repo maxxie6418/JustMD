@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "instant-reader"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+justmd-core = { path = "../../../crates/justmd-core" }
+pulldown-cmark = { version = "0.13", default-features = false }

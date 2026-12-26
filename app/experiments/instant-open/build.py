@@ -1,7 +1,8 @@
-"""Build an isolated, timed macOS copy without changing the desktop project."""
+"""Build an isolated, timed desktop copy without changing the desktop project."""
 from pathlib import Path
 import argparse
 import shutil
+import os
 import subprocess
 
 
@@ -13,20 +14,26 @@ parser.add_argument("--optimized", action="store_true", help="Time the trial opt
 args = parser.parse_args()
 out = args.directory.resolve()
 out.mkdir(parents=True, exist_ok=False)
-(out / "docs").symlink_to(app.parent / "docs")
+def link(src, dst):
+    if os.name == "nt":
+        subprocess.run(["cmd", "/d", "/c", "mklink", "/J", dst, src], check=True)
+    else:
+        dst.symlink_to(src)
+
+link(app.parent / "docs", out / "docs")
 out = out / "app"
 out.mkdir()
 for name in ['src', 'src-tauri', 'crates', 'public', 'scripts']:
     shutil.copytree(app / name, out / name, ignore=shutil.ignore_patterns('gen', 'target'))
 for name in ['Cargo.toml', 'Cargo.lock', 'package.json', 'index.html', 'vite.config.mjs', 'tsconfig.json']:
     shutil.copy(app / name, out)
-(out / 'node_modules').symlink_to(app / 'node_modules')
+link(app / 'node_modules', out / 'node_modules')
 
 def replace(file, old, new):
     path = out / file
-    source = path.read_text()
+    source = path.read_text(encoding="utf8")
     assert source.count(old) == 1, old
-    path.write_text(source.replace(old, new))
+    path.write_text(source.replace(old, new), encoding="utf8")
 
 replace('src-tauri/tauri.conf.json', 'app.justmd.desktop', 'app.justmd.instantprobe')
 if args.trial or args.optimized:
@@ -104,6 +111,24 @@ type EditMode =""")
     if not args.trial:
         replace('src/main.ts', '  void invoke("probe", {stage: "request"});', '')
         replace('src/main.ts', 'let initialSelection =', 'void invoke("probe", {stage: "request"});\nlet initialSelection =')
-subprocess.run(['npm','run','build:frontend'], cwd=out, check=True)
+if os.name == "nt":
+    variant = "fast" if args.optimized or args.trial else "base"
+    replace("src-tauri/tauri.conf.json", "app.justmd.instantprobe", "app.justmd.winlab." + variant)
+    if not args.trial:
+        main = "src-tauri/src/main.rs"
+        replace(main, 'eprintln!("PROBE {stage}");', """
+    use std::io::Write;
+    if let Some(path) = std::env::var_os("JUSTMD_TRACE") {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(path) {
+            let _ = writeln!(f, "{stage} {now}");
+        }
+    }""")
+        replace(main, 'eprintln!("PROBE main");', 'probe("main".into());')
+        replace(main, 'eprintln!("PROBE setup"); _app.show()?; _app.get_window("main").unwrap().set_focus()?;', 'probe("setup".into());')
+        replace("src/main.ts", "  waitForLayout();", "  if (result?.document?.name?.startsWith('probe-')) waitForLayout();")
+        replace("src/main.ts", "  requestAnimationFrame(() => requestAnimationFrame(ready));",
+                "  if (result?.document?.name?.startsWith('probe-')) requestAnimationFrame(() => requestAnimationFrame(ready));")
+subprocess.run(['npm.cmd' if os.name == 'nt' else 'npm','run','build:frontend'], cwd=out, check=True)
 subprocess.run(['cargo','build','--release','--offline','--locked','-p','justmd',
                 '--features','tauri/custom-protocol','--bin','justmd'], cwd=out, check=True)

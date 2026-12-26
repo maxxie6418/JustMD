@@ -1,0 +1,28 @@
+test disk::tests::a_stale_write_or_io_failure_preserves_both_versions ... ok
+test disk::tests::saving_and_copying_preserve_bom_and_original_line_endings ... ok
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+PASS: C2 mixed UTF-16 selection, both directions, mocked CF_UNICODETEXT
+C1 mixed Home equals original. End different.
+C1 long Home equals original. End different.
+C1 code Home equals original. End different.
+C2 mixed Home equals original. End different.
+C2 long Home equals original. End different.
+C2 code Home equals original. End different.
+baseline A 5 []
+baseline B 5 []
+baseline C1 5 []
+baseline C2 5 []
+baseline A 30 []
+baseline B 30 []
+baseline C1 30 []
+baseline C2 30 []
+empty A 5 []
+empty B 5 []
+empty C1 5 []
+empty C2 5 []
+empty A 30 []
+empty B 30 []
+empty C1 30 []
+empty C2 30 []

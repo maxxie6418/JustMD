@@ -80,6 +80,11 @@ impl DiskSnapshot {
         Err(io::Error::new(io::ErrorKind::Interrupted, "源文件仍在变化"))
     }
 
+    #[cfg(feature = "winlab")]
+    pub fn into_lab_markdown(self) -> Result<LoadedMarkdown, String> {
+        decode_markdown(self.bytes.ok_or("源文件已不存在。")?)
+    }
+
     pub fn markdown(&self) -> Result<LoadedMarkdown, String> {
         let bytes = self.bytes.as_ref().ok_or("源文件已不存在。")?;
         decode_markdown(bytes.clone())

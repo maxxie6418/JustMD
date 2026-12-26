@@ -112,6 +112,32 @@ pub(crate) struct LocalEdit {
 }
 
 impl MarkdownIndex {
+    // Only for documents certified to have independent, single-line blocks.
+    #[cfg(feature = "winlab")]
+    pub(crate) fn parse_lab(text: &str, ends: &[usize]) -> Self {
+        let mut start = 0;
+        let events = ends.iter().flat_map(|&end| {
+            let base = start;
+            start = end;
+            Parser::new_ext(&text[base..end], options(base == 0))
+                .into_offset_iter()
+                .map(move |(event, range)| (event, base + range.start..base + range.end))
+        });
+        let (blocks, mut headings, tables) = scan(events);
+        assign_heading_ids(&mut headings);
+        let chunks = chunk_ranges(&blocks);
+        Self {
+            blocks,
+            headings,
+            tables,
+            chunks,
+            references: Default::default(),
+            footnotes: Default::default(),
+            obsidian: false,
+            wiki_pipes: vec![],
+        }
+    }
+
     pub fn parse(text: &str) -> Self {
         Self::with_obsidian(text, false)
     }

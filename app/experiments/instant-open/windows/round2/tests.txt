@@ -1,0 +1,18 @@
+test document::lab::tests::unsafe_boundaries_fall_back ... ok
+test disk::tests::a_stale_write_or_io_failure_preserves_both_versions ... ok
+test disk::tests::saving_and_copying_preserve_bom_and_original_line_endings ... ok
+test document::lab::tests::segmented_index_matches_whole ... ok
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+PASS: mixed UTF-16 selection, both directions, mocked CF_UNICODETEXT
+PASS: C3 selection spanning prefix and indexed rows, full copy equals C2
+PASS refs 345125 39.85 41.99
+PASS guard 64 25.06 24.16
+PASS varied 1654134 58.56 120.77
+PASS rich 9266708 359.11 368.67
+PASS queued End before ready 929.55
+PASS close during indexing 0
+PASS external change notification
+1280 PASS
+390 PASS

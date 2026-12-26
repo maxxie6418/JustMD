@@ -4,7 +4,7 @@
 
 ## JustMD 2.0 重构规划
 
-[重构总纲与任务包索引](refactor/README.md) · [性能验收方案](refactor/benchmarks.md)。仅完成规划，TP01 至 TP10 均未启动。任务状态按重构索引单独维护。
+[重构总纲与任务包索引](refactor/README.md) · [性能验收方案](refactor/benchmarks.md)。TP01 Windows 独立摸底已启动，后续任务未启动。任务状态按重构索引单独维护。
 
 ## 进度回填
 

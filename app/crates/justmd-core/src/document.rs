@@ -59,6 +59,9 @@ pub struct DocumentSession {
     markdown: MarkdownIndex,
 }
 
+#[cfg(feature = "winlab")]
+mod lab;
+
 impl DocumentSession {
     pub fn new(path: PathBuf, file: LoadedMarkdown) -> Self {
         Self {

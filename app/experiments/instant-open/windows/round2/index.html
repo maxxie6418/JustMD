@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JustMD · Windows 大文件对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#183538;font:15px/1.7 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}main{max-width:1080px;margin:auto;padding:40px 5vw 70px}header,nav,.line{display:flex;gap:12px;align-items:center;flex-wrap:wrap}header{justify-content:space-between;color:#156a58;font-weight:600}h1{font-size:clamp(26px,4vw,40px);line-height:1.3;margin:30px 0 12px}h2{font-size:20px;margin:0 0 14px}small,figcaption{color:#576e74;font-size:13px}p{max-width:850px}article{background:white;border:1px solid #d9e2df;border-radius:14px;padding:24px;margin:20px 0}nav{gap:6px;margin:24px 0 16px}button{font:inherit;font-size:14px;border-radius:8px;border:1px solid #d2e0dc;background:white;color:#294846;padding:6px 15px;cursor:pointer}button[aria-pressed=true]{color:white;background:#17594e;border-color:#17594e}button:disabled{opacity:.4}hr{border:0;border-top:1px solid #e3ece8;margin:20px 0}.legend{display:flex;flex-wrap:wrap;gap:17px;margin:8px 0 25px;font-size:14px}.legend span:before{content:'';display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--tone);margin-right:7px}.entry{display:grid;grid-template-columns:132px auto 95px;gap:12px;align-items:center;margin:14px 0}.track{height:17px;border-radius:4px;background:#eef3f1}.track i{display:block;height:100%;border-radius:4px}.entry b{text-align:right;font-weight:600}.entry label{color:#416064}.pair{margin:20px 0 24px}.pair strong{display:flex;justify-content:space-between;gap:12px;font-size:15px}.diff{color:#126954}.hint{padding:13px 17px;background:#e8f5f0;border-radius:8px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}img{max-width:100%;border:1px solid #d8e5de;border-radius:8px}figure{margin:0}a{color:#146558}#switch{margin-left:auto}footer{margin-top:24px} @media(max-width:610px){main{padding:24px 4vw}article{padding:16px}.entry{grid-template-columns:44px auto 76px;font-size:13px;gap:9px}.entry em{display:none}.grid{grid-template-columns:1fr}button{padding:6px 10px}#switch{width:100%;margin-top:6px}.pair strong{font-size:14px}}
+</style>
+<main>
+<header><span>JustMD　/　Windows 实验 02</span><small>0.7.11　·　Release x64　·　2026.12.26</small></header>
+<h1>100 MiB 文档，约 0.47 秒可以滚动</h1>
+<p>在由独立标题和段落组成的文档上，C3 先呈现开头，再在后台完成文档会话。两版都保留文件监听、最近记录和全文索引。复杂结构仍走完整解析路径。</p>
+<nav id="size"><div id="switch"><button id="med">中位数</button> <button id="tail">P95</button></div></nav>
+<article><h2>从启动到阅读</h2>
+<div class="legend"><span style="--tone:#61758d">C2　上一轮原生会话版</span><span style="--tone:#15826d">C3　分批索引版</span></div>
+<div id="time" aria-live="polite"></div><p class="hint" id="hint"></p>
+<small>时间均从新进程创建前起计，三个时点不相加。C2 在绘制之前完成会话，C3 的后台工作与阅读可以重叠。每个指标按当前两版的较大值缩放。</small></article>
+<article><h2>内存占用</h2><div id="mem"></div><small id="memnote"></small></article>
+<article><h2>哪些内容能加速</h2>
+<div class="grid">
+<figure><a href="varied-first.png"><img src="varied-first.png" alt="中文长文"></a><figcaption>分批解析 · 独立标题与中英文段落</figcaption></figure>
+<figure><a href="rich-first.png"><img src="rich-first.png" alt="引用、列表与代码"></a><figcaption>完整解析 · 混合引用、列表与代码</figcaption></figure></div>
+<p>两版沿用同一套 DirectWrite 排版。C3 只为开头及所需的段落创建显示文本，不再常驻整份 UTF-16 展示副本。遇到引用定义、脚注、代码围栏或不确定的块边界，就回到全文解析。</p>
+<small>实测环境为 Windows 11、i7-13700KF、RTX 4070，主屏 100% 缩放。系统文件缓存已热，不含资源管理器分发。均为只读原型。</small></article>
+<footer><a href="report.md">技术报告</a>　<a href="summary.csv">统计表</a>　<a href="pairs.csv">启动明细</a>　<a href="memory.csv">内存明细</a></footer>
+</main>
+<script>
+const data={"100m": {"C2": {"response": [1807.26, 1844.7], "layout": [1860.69, 1888.87], "visible": [2015.91, 2066.3], "scroll": [2038.96, 2083.09], "ready": [1807.26, 1844.7], "ready_MiB": [377.19, 382.08], "return_MiB": [377.74, 382.63], "exit": [38.28, 56.72], "peak": 1133.61, "idle": 377.01}, "C3": {"response": [228.94, 236.57], "layout": [281.7, 294.33], "visible": [444.5, 454.25], "scroll": [468.74, 485.33], "ready": [912.21, 941.54], "ready_MiB": [202.29, 207.72], "return_MiB": [202.37, 207.75], "exit": [33.41, 52.17], "peak": 315.46, "idle": 202.07}}, "10m": {"C2": {"response": [193.06, 195.61], "layout": [226.88, 241.78], "visible": [409.38, 412.42], "scroll": [432.31, 445.84], "ready": [193.06, 195.61], "ready_MiB": [46.9, 47.27], "return_MiB": [47.26, 47.64], "exit": [14.61, 16.32], "peak": 115.4, "idle": null}, "C3": {"response": [41.22, 42.64], "layout": [90.43, 99.87], "visible": [260.98, 264.92], "scroll": [280.14, 297.49], "ready": [137.31, 144.57], "ready_MiB": [31.42, 32.13], "return_MiB": [31.46, 32.13], "exit": [14.23, 15.75], "peak": 40.69, "idle": null}}, "1m": {"C2": {"response": [37.47, 37.72], "layout": [72.17, 78.18], "visible": [248.03, 252.58], "scroll": [282.78, 285.58], "ready": [37.47, 37.72], "ready_MiB": [13.47, 13.56], "return_MiB": [13.62, 13.71], "exit": [11.29, 12.03], "peak": null, "idle": null}, "C3": {"response": [23.7, 24.28], "layout": [69.31, 71.91], "visible": [232.72, 245.39], "scroll": [266.01, 278.13], "ready": [81.7, 82.75], "ready_MiB": [11.93, 12.05], "return_MiB": [12.06, 12.25], "exit": [11.14, 11.65], "peak": null, "idle": null}}, "baseline": {"C2": {"response": [21.35, 23.15], "layout": [64.57, 66.33], "visible": [235.37, 235.74], "scroll": [251.87, 252.81], "ready": [21.35, 23.15], "ready_MiB": [10.02, 10.05], "return_MiB": [10.36, 10.43], "exit": [11.27, 12.08], "peak": null, "idle": null}, "C3": {"response": [20.96, 21.22], "layout": [57.17, 62.71], "visible": [233.59, 237.68], "scroll": [249.95, 269.75], "ready": [61.68, 69.63], "ready_MiB": [9.97, 10.03], "return_MiB": [10.39, 10.41], "exit": [10.84, 10.89], "peak": null, "idle": null}}}, $=id=>document.getElementById(id)
+let selected='100m',q=0
+const large=()=>['100m','10m'].includes(selected)
+function pair(title,key,unit,mode){
+ const nums=['C2','C3'].map(v=>{const a=data[selected][v][key];return Array.isArray(a)?a[mode]:a})
+ const change=Math.round(100*(nums[1]/nums[0]-1))
+ const amount=change===0?'接近':(change<0?'降低 ':'增加 ')+Math.abs(change)+'%'
+ let html='<div class="pair"><strong>'+title+'<span class="diff">'+amount+'</span></strong>'
+ nums.forEach((x,i)=>{html+='<div class="entry"><label>'+['C2 <em>原版</em>','C3 <em>分批</em>'][i]+'</label><div class="track"><i style="background:'+['#61758d','#15826d'][i]+';width:'+(100*x/Math.max(...nums))+'%"></i></div><b>'+x.toFixed(unit==='ms'?0:1)+' '+unit+'</b></div>'})
+ return html+'</div>'
+}
+function render(){
+ if(!large())q=0
+ for(const b of document.querySelectorAll('[data-size]'))b.setAttribute('aria-pressed',b.dataset.size===selected)
+ $('med').setAttribute('aria-pressed',!q);$('tail').setAttribute('aria-pressed',!!q);$('tail').disabled=!large()
+ $('time').innerHTML=[['正文可见','visible'],['滚动生效','scroll'],['完整会话就绪','ready']].map(([t,k])=>pair(t,k,'ms',q)).join('<hr>')
+ $('hint').textContent=large()?'每版 20 次独立启动，轮换顺序。跳至末尾、返回顶部后检查正文像素。':'每版 5 次探索性测试，仅展示中位数。'
+ $('mem').innerHTML=(large()?pair('启动峰值 · 6 次中位数','peak','MiB',0)+'<hr>':'')+pair('末尾跳转并回到顶部','return_MiB','MiB',q)+(selected==='100m'?'<hr>'+pair('静置 60 秒 · 单次','idle','MiB',0):'')
+ $('memnote').textContent='按进程私有工作集统计。峰值单独采样，瞬时尖峰可能更高。小文件未测峰值。'
+}
+for(const [key,name] of Object.entries({'100m':'100 MiB','10m':'10 MiB','1m':'1 MiB',baseline:'100 KiB'})){
+ const b=document.createElement('button');b.dataset.size=key;b.textContent=name;b.onclick=()=>{selected=key;render()};$('size').insertBefore(b,$('switch'))
+}
+$('med').onclick=()=>{q=0;render()};$('tail').onclick=()=>{q=1;render()};render()
+</script></html>

@@ -1,0 +1,2 @@
+sample,variant,run,main_us,setup_us,request_us,response_us,layout_us,frame_us,settled_us,notes
+100m,A,1,1798249861215076,1798249884603191,1798249884706800,1798249885790430,1798249886847974,1798249886849455,1798249886927465,main to setup 23388 ms exceeded visible deadline. WM_CLOSE sent during load timed out. Second normal close succeeded.

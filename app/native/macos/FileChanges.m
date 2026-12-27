@@ -96,7 +96,37 @@ static void errorText(void *ctx, const uint8_t *bytes, size_t len) {
     NSUInteger session = _session;
     dispatch_async(_queue, ^{ [self probe:session]; });
 }
-- (BOOL)changed { return _revision != _baseline && !_ignored; }
+// A save may discover a conflict before a vnode event arrives. The
+// completion runs after probe's result has been delivered on the main queue.
+- (void)recheckThen:(dispatch_block_t)completion {
+    if (!_running) return;
+    NSUInteger session = _session;
+    dispatch_async(_queue, ^{
+        self->_stamp = nil;
+        [self probe:session];
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_running && session == self->_session) completion();
+        });
+    });
+}
+- (void)recheck { [self recheckThen:nil]; }
+- (void)resetBaseline:(uint64_t)revision {
+    if (!revision) return;
+    // Invalidate any pending probes of the pre-save inode. Check the new
+    // path immediately in case another writer raced the save completion.
+    BOOL resume = _running;
+    [self stop];
+    _baseline = _revision = revision;
+    _ignored = NO;
+    _error = nil;
+    _accepted = nil;
+    if (resume) {
+        [self start:revision];
+        if (self.onChange) self.onChange();
+    }
+}
+- (BOOL)atBaseline { return _revision == _baseline; }
+- (BOOL)changed { return !self.atBaseline && !_ignored; }
 - (void)ignore {
     _ignored = YES;
     if (self.onChange) self.onChange();
@@ -114,7 +144,9 @@ static void errorText(void *ctx, const uint8_t *bytes, size_t len) {
 }
 @end
 
-static NSColor *amber(JMDStyle *style) {
+static NSColor *warningInk(JMDStyle *style, BOOL dirty) {
+    if (dirty) return style.dark ? [NSColor colorWithSRGBRed:1 green:.56 blue:.55 alpha:1] :
+        [NSColor colorWithSRGBRed:.74 green:.14 blue:.14 alpha:1];
     return style.dark ? [NSColor colorWithSRGBRed:1 green:.76 blue:.37 alpha:1] :
         [NSColor colorWithSRGBRed:.62 green:.34 blue:.03 alpha:1];
 }
@@ -150,7 +182,6 @@ static NSButton *action(NSView *view, NSString *title, id target, SEL selector) 
         _dot = [[NSView alloc] initWithFrame:NSMakeRect(12,11,8,8)];
         _dot.wantsLayer = YES;
         _dot.layer.cornerRadius = 4;
-        _dot.toolTip = @"需留意";
         [self addSubview:_dot];
         _message = caption(self,@"源文件已更新",nil,12,NSFontWeightMedium);
         _message.frame = NSMakeRect(30,7,92,17);
@@ -165,17 +196,21 @@ static NSButton *action(NSView *view, NSString *title, id target, SEL selector) 
     return self;
 }
 - (void)updateStyle:(JMDStyle *)style error:(NSString *)error {
-    NSColor *ink = amber(style);
-    self.layer.backgroundColor = [style.background blendedColorWithFraction:.11 ofColor:NSColor.systemOrangeColor].CGColor;
+    NSColor *ink = warningInk(style,_dirty);
+    NSColor *indicator = _dirty ? NSColor.systemRedColor : NSColor.systemOrangeColor;
+    self.layer.backgroundColor = [style.background blendedColorWithFraction:.11 ofColor:indicator].CGColor;
     self.layer.borderColor = [ink colorWithAlphaComponent:.24].CGColor;
-    _dot.layer.backgroundColor = NSColor.systemOrangeColor.CGColor;
+    _dot.layer.backgroundColor = indicator.CGColor;
+    _dot.toolTip = _dirty ? @"重要，当前文档有未保存的修改" : @"需留意";
     _message.textColor = _ignore.contentTintColor = _details.contentTintColor = ink;
     _update.layer.backgroundColor = ink.CGColor;
     _update.contentTintColor = style.background;
     _message.stringValue = error ? @"源文件不可用" : @"源文件已更新";
-    [self setAccessibilityLabel:[@"需留意，" stringByAppendingString:_message.stringValue]];
+    [self setAccessibilityLabel:[NSString stringWithFormat:@"%@，%@",_dot.toolTip,_message.stringValue]];
     _message.toolTip = error;
     _update.hidden = error != nil;
+    _update.toolTip = _dirty ? @"确认后将丢弃当前修改，显示源文件版本" : @"显示源文件的新版本";
+    _ignore.toolTip = _dirty ? @"保留当前修改，保存时仍会检查冲突" : @"忽略这次更新";
 }
 - (void)ignore:(id)sender { if (_onIgnore) _onIgnore(); }
 - (void)update:(id)sender { if (_onUpdate) _onUpdate(); }
@@ -210,7 +245,7 @@ static void rightText(void *ctx, const uint8_t *bytes, size_t len) {
     uint64_t _revision;
     NSUInteger _generation;
     NSTextField *_banner;
-    NSButton *_refresh, *_ignore, *_update;
+    NSButton *_refresh, *_ignore, *_update, *_overwrite, *_saveCopy;
     NSTextView *_left, *_right;
     JMDStyle *_style;
 }
@@ -237,7 +272,7 @@ static void rightText(void *ctx, const uint8_t *bytes, size_t len) {
         style:(JMDStyle *)style text:(NSString *)original source:(BOOL)source {
     _url = url;
     _watch = watch;
-    _original = original;
+    _original = original.copy;
     _source = source;
     _style = style;
     CGFloat w = MIN(876,MAX(382,NSWidth(window.frame)-36));
@@ -249,8 +284,17 @@ static void rightText(void *ctx, const uint8_t *bytes, size_t len) {
     _sheet.backgroundColor = style.background;
     NSView *v = _sheet.contentView;
     v.wantsLayer = YES;
-    NSTextField *title = caption(v,@"外部应用已修改当前文档",amber(style),16,NSFontWeightSemibold);
-    title.frame = NSMakeRect(18,h-38,w-64,22);
+    BOOL important = _conflict || _dirty;
+    NSColor *ink = warningInk(style,important);
+    NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(20,h-31,9,9)];
+    dot.wantsLayer = YES;
+    dot.layer.cornerRadius = 4.5;
+    dot.layer.backgroundColor = (important ? NSColor.systemRedColor : NSColor.systemOrangeColor).CGColor;
+    dot.toolTip = important ? @"重要" : @"需留意";
+    [v addSubview:dot];
+    NSString *heading = _conflict ? @"源文件已变化，保存前请确认" : @"外部应用已修改当前文档";
+    NSTextField *title = caption(v,heading,ink,16,NSFontWeightSemibold);
+    title.frame = NSMakeRect(36,h-38,w-84,22);
     NSTextField *name = caption(v,url.lastPathComponent,style.secondary,12,NSFontWeightRegular);
     name.frame = NSMakeRect(18,h-59,w-36,17);
     name.toolTip = url.path;
@@ -259,21 +303,49 @@ static void rightText(void *ctx, const uint8_t *bytes, size_t len) {
     close.contentTintColor = style.secondary;
     close.frame = NSMakeRect(w-42,h-39,26,26);
     close.keyEquivalent = @"\e";
+    close.toolTip = @"关闭并保留当前内容（Esc）";
     CGFloat half = floor((w-48)/2);
-    _left = [self column:NSMakeRect(18,64,half,h-162) title:@"当前显示" ink:style.accent];
-    _right = [self column:NSMakeRect(30+half,64,half,h-162) title:@"源文件版本" ink:NSColor.systemGreenColor];
-    _banner = caption(v,@"",amber(style),12,NSFontWeightMedium);
-    _banner.frame = NSMakeRect(17,21,w-243,18);
+    BOOL compact = important && w < 600;
+    CGFloat bottom = compact ? 94 : 64;
+    _left = [self column:NSMakeRect(18,bottom,half,h-98-bottom)
+        title:_dirty ? @"当前修改（未保存）" : @"当前显示" ink:style.accent];
+    NSColor *green = style.dark ? [NSColor colorWithSRGBRed:.40 green:.82 blue:.59 alpha:1] :
+        [NSColor colorWithSRGBRed:.08 green:.45 blue:.29 alpha:1];
+    _right = [self column:NSMakeRect(30+half,bottom,half,h-98-bottom) title:@"源文件版本" ink:green];
+    _banner = caption(v,@"",ink,12,NSFontWeightMedium);
+    // In a compact sheet, the hint and refresh action get their own row.
+    CGFloat edge = compact ? w-18 : w-(_conflict ? 288 : 176);
+    CGFloat row = compact ? 51 : 14;
+    _banner.frame = NSMakeRect(17,row+7,edge-88,18);
     _refresh = action(v,@"刷新对比",self,@selector(refreshSheet:));
-    _refresh.frame = NSMakeRect(w-240,14,62,32);
+    _refresh.frame = NSMakeRect(edge-68,row,68,32);
     _refresh.contentTintColor = style.accent;
-    _ignore = action(v,@"忽略",self,@selector(ignore:));
-    _ignore.contentTintColor = style.secondary;
-    _ignore.frame = NSMakeRect(w-175,14,52,32);
-    _update = action(v,@"更新内容显示",self,@selector(update:));
-    _update.frame = NSMakeRect(w-115,14,97,32);
-    _update.layer.backgroundColor = style.accent.CGColor;
-    _update.contentTintColor = style.background;
+    if (_conflict) {
+        _update = action(v,@"抛弃当前",self,@selector(update:));
+        _update.frame = NSMakeRect(w-280,14,78,32);
+        _update.contentTintColor = ink;
+        _update.toolTip = @"放弃当前未保存的修改，改用右侧源文件版本";
+        _overwrite = action(v,@"覆盖更新",self,@selector(overwrite:));
+        _overwrite.frame = NSMakeRect(w-192,14,86,32);
+        _overwrite.contentTintColor = style.background;
+        _overwrite.layer.backgroundColor = style.accent.CGColor;
+        _saveCopy = action(v,@"另存为",self,@selector(saveCopy:));
+        _saveCopy.frame = NSMakeRect(w-96,14,78,32);
+        _saveCopy.contentTintColor = style.foreground;
+        _saveCopy.toolTip = @"将当前修改另存为新文件，保留原文件和当前窗口";
+        for (NSButton *button in @[_update,_saveCopy]) {
+            button.layer.borderWidth = 1;
+            button.layer.borderColor = style.separator.CGColor;
+        }
+    } else {
+        _ignore = action(v,@"忽略",self,@selector(ignore:));
+        _ignore.contentTintColor = style.secondary;
+        _ignore.frame = NSMakeRect(w-175,14,52,32);
+        _update = action(v,@"更新内容显示",self,@selector(update:));
+        _update.frame = NSMakeRect(w-115,14,97,32);
+        _update.layer.backgroundColor = style.accent.CGColor;
+        _update.contentTintColor = style.background;
+    }
     [window beginSheet:_sheet completionHandler:nil];
     [self refresh];
 }
@@ -292,11 +364,13 @@ static void rightText(void *ctx, const uint8_t *bytes, size_t len) {
     [view scrollToBeginningOfDocument:nil];
 }
 - (void)refresh {
+    if (!_sheet) return;
     NSUInteger generation = ++_generation;
+    _revision = 0;
     _ready = _stale = NO;
     _refresh.hidden = YES;
-    _ignore.enabled = _update.enabled = NO;
-    _update.alphaValue = .45;
+    _ignore.enabled = _update.enabled = _overwrite.enabled = NO;
+    _update.alphaValue = _overwrite.alphaValue = .45;
     _banner.stringValue = @"";
     NSString *text = _original;
     NSURL *url = _url;
@@ -310,34 +384,57 @@ static void rightText(void *ctx, const uint8_t *bytes, size_t len) {
         dispatch_async(dispatch_get_main_queue(), ^{
             JMDComparison *owner = weak;
             if (!owner || owner->_generation != generation) return;
-            [owner present:pair revision:revision];
+            // A change might have arrived during diff generation. Validate
+            // this exact revision before allowing either destructive action.
+            [owner->_watch recheckThen:^{
+                JMDComparison *sheet = weak;
+                if (sheet && sheet->_generation == generation) [sheet present:pair revision:revision];
+            }];
         });
     });
 }
 - (void)present:(JMDPreviewPair *)pair revision:(uint64_t)revision {
     _revision = revision;
     _ready = YES;
-    [self fill:_left text:pair.left ?: @"当前窗口仍保留已打开的内容。" ink:_style.accent];
+    [self fill:_left text:pair.left ?: @"当前窗口仍保留原有内容。" ink:_style.accent];
     [self fill:_right text:pair.right ?: @"" ink:NSColor.systemGreenColor];
     [self revisionChanged];
-    [_watch check];
 }
 - (void)revisionChanged {
     if (!_ready) return;
     _stale = _revision != _watch.revision;
-    _refresh.hidden = !_stale || !_watch.changed;
-    _ignore.enabled = !_stale && _watch.changed;
-    _update.enabled = _ignore.enabled && _revision != 0;
+    // Ignoring a notice only hides the pill. A manual save still requires
+    // the same version check, even if the user ignored this precise revision.
+    BOOL restored = _watch.atBaseline;
+    BOOL valid = !_stale && _revision != 0;
+    _refresh.hidden = valid;
+    _ignore.enabled = !_stale && !restored;
+    _update.enabled = valid && !restored;
     _update.alphaValue = _update.enabled ? 1 : .45;
-    _banner.stringValue = !_watch.changed ? @"源文件已恢复" : _stale ? @"源文件再次变化" : @"";
+    _overwrite.enabled = valid;
+    _overwrite.alphaValue = valid ? 1 : .45;
+    _overwrite.title = restored && valid ? @"保存当前" : @"覆盖更新";
+    _overwrite.toolTip = restored && valid ? @"将当前修改保存到源文件" : @"使用当前修改覆盖右侧源文件版本";
+    if (_stale) _banner.stringValue = @"源文件再次变化";
+    else if (!_revision) _banner.stringValue = _conflict ? @"无法读取源文件，可另存为副本" : @"无法读取源文件";
+    else if (restored) _banner.stringValue = @"源文件已恢复";
+    else if (_conflict) _banner.stringValue = @"如需保留两个版本，请选择「另存为」。";
+    else _banner.stringValue = _dirty ? @"更新将丢弃当前未保存的修改。" : @"";
 }
 - (void)refreshSheet:(id)sender { [self refresh]; }
-- (void)ignore:(id)sender { if (_ignore.enabled && _onIgnore) _onIgnore(); }
-- (void)update:(id)sender { if (_update.enabled && _onUpdate) _onUpdate(); }
-- (void)closeSheet:(id)sender { [self close]; }
+- (void)ignore:(id)sender { if (_ready && _ignore.enabled && _onIgnore) _onIgnore(); }
+- (void)update:(id)sender { if (_ready && _update.enabled && _onUpdate) _onUpdate(); }
+- (void)overwrite:(id)sender { if (_ready && _overwrite.enabled && _onOverwrite) _onOverwrite(); }
+- (void)saveCopy:(id)sender { if (_sheet && _saveCopy.enabled && _onCopy) _onCopy(); }
+- (void)closeSheet:(id)sender {
+    if (!_sheet) return;
+    [self close];
+    if (_onClose) _onClose();
+}
 - (void)close {
     _generation++;
     _ready = _stale = NO;
+    _revision = 0;
     [_sheet.sheetParent endSheet:_sheet];
     _sheet = nil;
     _original = nil;

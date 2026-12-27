@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod dock;
 #[cfg(any(windows, test))]
+mod editing;
+#[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod external;
 #[cfg(windows)]

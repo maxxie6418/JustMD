@@ -87,6 +87,7 @@
     JMDButton *_leave;
     JMDStyle *_style;
     NSArray<NSURL *> *_tabs;
+    NSIndexSet *_dirtyTabs;
     NSUInteger _currentTab;
     NSButton *_switcher;
     NSMutableArray<NSView *> *_chips;
@@ -127,14 +128,14 @@
         }
         [self add:@"viewfinder" title:nil hint:@"专注模式" parent:self];
         [self add:@"eye" title:nil hint:@"预览" parent:_mode];
-        [self add:@"chevron.left.forwardslash.chevron.right" title:nil hint:@"只读源码" parent:_mode];
+        [self add:@"chevron.left.forwardslash.chevron.right" title:nil hint:@"编辑 Markdown 源码  ⌘E" parent:_mode];
         [self add:@"ellipsis" title:nil hint:@"更多阅读选项" parent:self];
         [self add:@"magnifyingglass" title:nil hint:@"查找  ⌘F" parent:self];
         [self add:@"chevron.down" title:nil hint:@"专注选项" parent:_exitPill].frame = NSMakeRect(27,1,25,26);
         _leave = [self add:@"arrow.down.right.and.arrow.up.left" title:nil hint:@"退出专注  Esc" parent:_exitPill];
         _leave.tag = JMDFocus;
         _leave.frame = NSMakeRect(2,1,26,26);
-        _status = [NSTextField labelWithString:@"●  只读"];
+        _status = [NSTextField labelWithString:@"●  已保存"];
         _status.font = [NSFont systemFontOfSize:12];
         _filename = [NSTextField labelWithString:@""];
         _filename.font = [NSFont systemFontOfSize:13];
@@ -164,6 +165,19 @@
     _home = home;
     self.needsLayout = YES;
 }
+- (void)setDirtyTabs:(NSIndexSet *)indexes saving:(BOOL)saving dirty:(BOOL)dirty {
+    _status.stringValue = saving ? @"●  保存中…" : dirty ? @"●  未保存" : @"●  已保存";
+    _status.textColor = dirty && !saving ? NSColor.systemOrangeColor : _style.secondary;
+    _status.toolTip = dirty ? @"当前文档有未保存的更改，按 ⌘S 保存" : @"当前文档没有未保存的更改";
+    if (_tabs.count) _switcher.title = [NSString stringWithFormat:@"%@%lu ▾",dirty ? @"● " : @"",_tabs.count];
+    if ([_dirtyTabs isEqual:indexes]) return;
+    _dirtyTabs = indexes.copy;
+    for (NSUInteger i=0; i<_chips.count; i++) {
+        NSButton *tab = _chips[i].subviews.firstObject;
+        tab.title = [_dirtyTabs containsIndex:i] ? [@"● " stringByAppendingString:_tabs[i].lastPathComponent] :
+            _tabs[i].lastPathComponent;
+    }
+}
 - (void)setTabs:(NSArray<NSURL *> *)urls current:(NSUInteger)index {
     _currentTab = index;
     if (index < urls.count) {
@@ -174,6 +188,7 @@
     self.needsLayout = YES;
     if ([_tabs isEqualToArray:urls]) return;
     _tabs = urls.copy;
+    _dirtyTabs = nil;
     for (NSView *chip in _chips) [chip removeFromSuperview];
     [_chips removeAllObjects];
     for (NSUInteger i=0;i<_tabs.count;i++) {
@@ -218,6 +233,7 @@
     for (NSUInteger i=0;i<_tabs.count;i++) {
         NSString *name = _tabs[i].lastPathComponent;
         if ([names countForObject:name] > 1) name = _tabs[i].path.stringByAbbreviatingWithTildeInPath;
+        if ([_dirtyTabs containsIndex:i]) name = [@"● " stringByAppendingString:name];
         NSMenuItem *entry = [menu addItemWithTitle:name action:@selector(selectTab:) keyEquivalent:@""];
         entry.tag = i;
         entry.state = i == _currentTab;
@@ -301,8 +317,8 @@
     _buttons[JMDFocus].frame = NSMakeRect(w-180,y,32,28);
     _mode.hidden = _buttons[JMDFind].hidden = _buttons[JMDFocus].hidden = _buttons[JMDMore].hidden = _home;
     _status.hidden = _home || w < 744;
-    _status.frame = NSMakeRect(w-235,y+5,54,19);
-    CGFloat room = MAX(0,w-(_status.hidden ? 194 : 249)-x);
+    _status.frame = NSMakeRect(w-252,y+5,70,19);
+    CGFloat room = MAX(0,w-(_status.hidden ? 194 : 266)-x);
     _filename.frame = NSMakeRect(x+9,y+5,room,19);
     [self layoutTabs:NSMakeRect(x+4,y+1,room+4,25)];
 }

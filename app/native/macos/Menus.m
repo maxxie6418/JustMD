@@ -94,7 +94,12 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
         } else item(recent,@"暂无最近文档",nil,nil,nil);
         item(menu,@"打开文件夹…",self,@selector(chooseFolder:),nil);
         [menu addItem:NSMenuItem.separatorItem];
-        if (!self.home) item(menu,@"拷贝 Markdown 源码",self,@selector(copySource:),@"C");
+        if (!self.home) {
+            item(menu,@"保存",self,@selector(saveDocument:),@"s");
+            item(menu,@"另存为副本…",self,@selector(saveDocumentAs:),@"S");
+            item(menu,@"拷贝 Markdown 源码",self,@selector(copySource:),@"C");
+            [menu addItem:NSMenuItem.separatorItem];
+        }
         BOOL tab = !self.home && self.multiple;
         if (tab) item(menu,@"关闭当前标签",NSApp.delegate,@selector(closeCurrent:),@"w");
         item(menu,@"关闭窗口",self.window,@selector(performClose:),tab ? @"W" : @"w");
@@ -121,6 +126,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
             if (self.tabURLs.count) item(menu,@"返回文档",self,@selector(resumeDocument:),nil);
             return menu;
         }
+        item(menu,self.showingSource ? @"切换到预览" : @"编辑 Markdown 源码",self,@selector(toggleSource:),@"e");
         item(menu,@"返回首页",self,@selector(showHome:),@"H");
         [menu addItem:NSMenuItem.separatorItem];
         [self options:submenu(menu,@"正文宽度") key:@"width"

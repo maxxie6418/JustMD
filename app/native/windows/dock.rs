@@ -33,7 +33,7 @@ pub const CASE: u16 = 77;
 pub const WORD: u16 = 78;
 pub const RESCAN: u16 = 79;
 pub const CHECK: u16 = 80;
-// Child controls occupy the contiguous STATUS..=RIGHT range.
+// Child controls occupy the contiguous STATUS..=LAST range.
 pub const STATUS: u16 = 81;
 pub const UPDATE: u16 = 82;
 pub const IGNORE: u16 = 83;
@@ -50,6 +50,9 @@ const CHANGED: u16 = 93;
 pub const REFRESH: u16 = 94;
 const LEFT: u16 = 95;
 pub const RIGHT: u16 = 96;
+pub const OVERWRITE: u16 = 97;
+pub const SAVE_AS: u16 = 98;
+pub const LAST: u16 = SAVE_AS;
 const TIMER: usize = 0x5271;
 
 thread_local! {
@@ -104,6 +107,12 @@ fn paint(item: &DRAWITEMSTRUCT, p: Palette) {
         }
         let color = if !label && item.itemState.0 & ODS_DISABLED.0 != 0 {
             p.secondary
+        } else if id == OVERWRITE || id == NOTICE && buf.starts_with(&['!' as u16]) {
+            if p.background < p.foreground {
+                0xff9690
+            } else {
+                0xbd3330
+            }
         } else if matches!(id, UPDATE | NOTICE | CHANGED | REFRESH) {
             p.accent
         } else if id == COUNT {
@@ -142,13 +151,13 @@ pub unsafe fn message(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
                 let notification = (w.0 >> 16) as u32;
                 if id == INPUT && notification == EN_CHANGE {
                     post(INPUT, LPARAM(0));
-                } else if (STATUS..=RIGHT).contains(&id) && notification == BN_CLICKED {
+                } else if (STATUS..=LAST).contains(&id) && notification == BN_CLICKED {
                     post(id, LPARAM(GetWindowLongPtrW(HWND(l.0 as _), GWLP_USERDATA)));
                 } else {
                     return None;
                 }
             }
-            WM_DRAWITEM if l.0 != 0 && (STATUS..=RIGHT).contains(&(w.0 as u16)) => {
+            WM_DRAWITEM if l.0 != 0 && (STATUS..=LAST).contains(&(w.0 as u16)) => {
                 paint(&*(l.0 as *const DRAWITEMSTRUCT), COLORS.get()?);
                 return Some(LRESULT(1));
             }
@@ -182,7 +191,7 @@ struct Controls {
 impl Controls {
     fn install(&mut self, window: HWND, dpi: i32) -> Result<()> {
         unsafe {
-            for id in STATUS + self.handles.len() as u16..=RIGHT {
+            for id in STATUS + self.handles.len() as u16..=LAST {
                 let (class, style) = match id {
                     INFO | LEFT | RIGHT => (
                         w!("EDIT"),
@@ -197,7 +206,8 @@ impl Controls {
                     PREVIOUS => "↑",
                     NEXT => "↓",
                     CLOSE => "×",
-                    UPDATE => "更新",
+                    OVERWRITE => "覆盖更新",
+                    SAVE_AS => "另存为…",
                     IGNORE => "忽略",
                     REFRESH => "刷新对比",
                     CHANGED => "源文件再次变化",
@@ -311,6 +321,7 @@ pub struct Dock {
     show_header: bool,
     show_status: bool,
     pub comparing: bool,
+    pub conflict: bool,
     pub stale: bool,
     pub busy: bool,
     pub tag: isize,
@@ -326,6 +337,7 @@ impl Dock {
             show_header: registry::read(registry::KEY, w!("PropertiesAtTop")) == Some(1),
             show_status: registry::read(registry::KEY, w!("HideStatus")) != Some(1),
             comparing: false,
+            conflict: false,
             stale: false,
             busy: false,
             tag: 1,
@@ -363,8 +375,9 @@ impl Dock {
 
     pub fn close_comparison(&mut self) {
         self.comparing = false;
+        self.conflict = false;
         self.changed();
-        if self.controls.handles.len() == (RIGHT - STATUS + 1) as usize {
+        if self.controls.handles.len() == (LAST - STATUS + 1) as usize {
             for id in [LEFT, RIGHT] {
                 self.controls.label(id, "");
             }
@@ -417,9 +430,15 @@ impl Dock {
             } else {
                 format!("{} px", prefs.width)
             };
-            let mode = if view.source() { "源码" } else { "阅读" };
-            lines.push(format!("文档状态\r\n\r\n预计阅读　约 {} 分钟\r\n当前模式　{}（只读）\r\n文档宽度　{}\r\n编码格式　{}",
-                doc.reading_minutes(),mode,width,doc.format_label()));
+            let mode = if view.editable {
+                "源码编辑"
+            } else if view.source() {
+                "只读源码"
+            } else {
+                "阅读"
+            };
+            lines.push(format!("文档状态\r\n\r\n预计阅读　约 {} 分钟\r\n当前模式　{}\r\n文档宽度　{}\r\n编码格式　{}",
+                view.characters.div_ceil(350).max(1),mode,width,doc.format_label()));
         }
         if self.info == Info::Header || !self.show_header {
             lines.push("YAML 属性".into());
@@ -461,7 +480,7 @@ impl Dock {
         let px = |x: i32| x * dpi / 96;
         let w = rect.right * 96 / dpi - 18;
         let h = rect.bottom * 96 / dpi;
-        let mut visible = [false; (RIGHT - STATUS + 1) as usize];
+        let mut visible = [false; (LAST - STATUS + 1) as usize];
         let mut place = |id: u16, x: i32, y: i32, width: i32, height: i32| unsafe {
             visible[(id - STATUS) as usize] = true;
             let hwnd = c.get(id);
@@ -498,11 +517,12 @@ impl Dock {
             );
             place(HEADER, 12, 9, 144, 27);
         }
-        let pending = notice.is_some() || self.stale;
+        let pending = notice.is_some() || self.stale || self.conflict;
         let small = pending && w < 440;
         let is_file = matches!(notice, Some(Revision::File(_)));
         for (id, enabled) in [
-            (UPDATE, !self.stale && !self.busy),
+            (UPDATE, !self.stale && !self.busy && is_file),
+            (OVERWRITE, !self.stale && !self.busy && is_file),
             (IGNORE, !self.stale && !self.busy),
             (
                 REFRESH,
@@ -514,7 +534,8 @@ impl Dock {
             }
         }
         if self.show_status && !small {
-            c.label(STATUS, &format!("{} 字", doc.characters()));
+            let marker = if view.dirty { "● " } else { "" };
+            c.label(STATUS, &format!("{marker}{} 字", view.characters));
             place(STATUS, 12, bottom, 108, 27);
         }
         if pending {
@@ -532,6 +553,7 @@ impl Dock {
                     "正在读取…"
                 } else {
                     match notice {
+                        Some(Revision::File(_)) if view.dirty => "! 源文件已更新",
                         Some(Revision::File(_)) => "● 源文件已更新",
                         Some(Revision::Missing) => "源文件已移除",
                         Some(Revision::Unreadable) => "文件暂不可读",
@@ -540,7 +562,13 @@ impl Dock {
                 },
             );
             place(NOTICE, x, bottom, 108, 27);
-            if !self.busy {
+            if !self.busy && self.conflict {
+                c.label(UPDATE, "抛弃当前");
+                c.label(DETAILS, "取消");
+                place(UPDATE, x + 110, bottom, 82, 27);
+                place(DETAILS, x + 200, bottom, 64, 27);
+            } else if !self.busy {
+                c.label(UPDATE, "更新");
                 place(
                     IGNORE,
                     x + if is_file || self.comparing { 157 } else { 110 },
@@ -568,7 +596,13 @@ impl Dock {
             } else {
                 10
             };
+            if self.conflict {
+                place(OVERWRITE, 10, y, 89, 27);
+                place(SAVE_AS, 107, y, 84, 27);
+                y += 34;
+            }
             if self.stale {
+                c.label(CHANGED, "源文件再次变化");
                 place(CHANGED, 10, y, 126, 27);
                 place(REFRESH, 140, y, 80, 27);
                 y += 34;
@@ -611,7 +645,7 @@ impl Dock {
     }
 
     pub fn pointer(&mut self, msg: &MSG) -> bool {
-        if self.controls.handles.len() != (RIGHT - STATUS + 1) as usize || self.comparing {
+        if self.controls.handles.len() != (LAST - STATUS + 1) as usize || self.comparing {
             return false;
         }
         let hit = |id| self.controls.get(id) == msg.hwnd;
@@ -646,8 +680,19 @@ impl Dock {
         true
     }
 
+    pub fn invalidate_search(&mut self) -> bool {
+        // Do not restore the selection captured before a real text edit.
+        if self.find.visible {
+            let flags = self.find.flags;
+            self.find = Find::default();
+            self.find.flags = flags;
+            return true;
+        }
+        false
+    }
+
     pub fn keyboard(&self, msg: &MSG) -> bool {
-        if msg.message != WM_KEYDOWN || self.controls.handles.len() != (RIGHT - STATUS + 1) as usize
+        if msg.message != WM_KEYDOWN || self.controls.handles.len() != (LAST - STATUS + 1) as usize
         {
             return false;
         }
@@ -691,7 +736,7 @@ impl Dock {
                 let mut buttons = vec![];
                 for id in [
                     INPUT, PREVIOUS, NEXT, CLOSE, HEADER, INFO, LEFT, RIGHT, STATUS, UPDATE,
-                    IGNORE, DETAILS, REFRESH,
+                    IGNORE, DETAILS, REFRESH, OVERWRITE, SAVE_AS,
                 ] {
                     let handle = self.controls.get(id);
                     if IsWindowVisible(handle).as_bool() && IsWindowEnabled(handle).as_bool() {
@@ -711,6 +756,7 @@ impl Dock {
                 && !ctrl
                 && [
                     PREVIOUS, NEXT, CLOSE, HEADER, STATUS, UPDATE, IGNORE, DETAILS, REFRESH,
+                    OVERWRITE, SAVE_AS,
                 ]
                 .iter()
                 .any(|id| self.controls.get(*id) == focused)
@@ -746,7 +792,7 @@ impl Dock {
     }
 
     pub fn run(&mut self, cmd: u16, view: &View) {
-        if self.controls.handles.len() != (RIGHT - STATUS + 1) as usize {
+        if self.controls.handles.len() != (LAST - STATUS + 1) as usize {
             return;
         }
         match cmd {
@@ -901,6 +947,13 @@ pub fn check_hidden(window: HWND, view: &View, doc: &ReadingDocument) -> Result<
     assert!(dock.comparing && !dock.stale);
     assert!(enabled(&dock, UPDATE) && enabled(&dock, IGNORE));
     assert!(contents(&dock, RIGHT).contains("再次修改"));
+    dock.conflict = true;
+    dock.layout(view, doc, prefs, Some(Revision::File(3)))?;
+    assert!(enabled(&dock, OVERWRITE));
+    dock.changed();
+    dock.layout(view, doc, prefs, Some(Revision::File(4)))?;
+    assert!(!enabled(&dock, OVERWRITE) && !enabled(&dock, UPDATE));
+    assert!(enabled(&dock, SAVE_AS));
     dock.reset();
     assert!(!dock.comparing && !dock.find.visible);
     assert_eq!(insets(window), (26, 26));

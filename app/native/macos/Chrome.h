@@ -21,6 +21,7 @@ typedef NS_ENUM(NSInteger, JMDCommand) {
 @property(nonatomic) BOOL home;
 @property(nonatomic, copy) void (^onSelectTab)(NSUInteger index);
 @property(nonatomic, copy) void (^onCloseTab)(NSUInteger index);
+- (void)setDirtyTabs:(NSIndexSet *)indexes saving:(BOOL)saving dirty:(BOOL)dirty;
 - (void)setTabs:(NSArray<NSURL *> *)urls current:(NSUInteger)index;
 @property(nonatomic, copy) void (^onCommand)(NSButton *);
 - (NSButton *)button:(JMDCommand)command;

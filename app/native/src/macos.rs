@@ -51,7 +51,18 @@ unsafe extern "C" fn jmd_load(
     error: Text,
 ) -> *mut ReadingDocument {
     let path = unsafe { file_path(path) };
-    let doc = match ReadingDocument::open_with_attachments(&path, true) {
+    let result = ReadingDocument::open_with_attachments(&path, true);
+    emit_load(result, context, append, heading, error)
+}
+
+fn emit_load(
+    result: Result<ReadingDocument, String>,
+    context: *mut c_void,
+    append: Append,
+    heading: Heading,
+    error: Text,
+) -> *mut ReadingDocument {
+    let doc = match result {
         Ok(doc) => doc,
         Err(message) => {
             error(context, message.as_ptr(), message.len());
@@ -73,6 +84,57 @@ unsafe extern "C" fn jmd_load(
         );
     }
     Box::into_raw(Box::new(doc))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn jmd_bom(doc: Option<&ReadingDocument>) -> bool {
+    doc.is_some_and(ReadingDocument::bom)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn jmd_edited(
+    path: *const c_char,
+    edited: Bytes,
+    bom: bool,
+    revision: u64,
+    context: *mut c_void,
+    append: Append,
+    heading: Heading,
+    error: Text,
+) -> *mut ReadingDocument {
+    let path = unsafe { file_path(path) };
+    // AppKit retains mixed endings. Never shift its UTF-16 offsets.
+    let result = unsafe { edited.text() }.and_then(|text| {
+        ReadingDocument::project_edited(&path, text.to_owned(), bom, revision, true)
+    });
+    emit_load(result, context, append, heading, error)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn jmd_save_source(
+    path: *const c_char,
+    edited: Bytes,
+    bom: bool,
+    expected: u64,
+    copy: *const c_char,
+    context: *mut c_void,
+    error: Text,
+) -> u64 {
+    let path = unsafe { file_path(path) };
+    let copy = (!copy.is_null()).then(|| unsafe { file_path(copy) });
+    let result = unsafe { edited.text() }
+        .map_err(crate::SaveError::Failed)
+        .and_then(|text| {
+            crate::editing::save_verbatim(&path, text, bom, expected, copy.as_deref())
+        });
+    match result {
+        Ok(revision) => revision,
+        Err(crate::SaveError::Conflict) => 0,
+        Err(crate::SaveError::Failed(message)) => {
+            error(context, message.as_ptr(), message.len());
+            0
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -183,6 +245,20 @@ use std::ops::Range;
 struct Bytes {
     data: *const u8,
     length: usize,
+}
+
+impl Bytes {
+    // Caller provides a readable buffer for the duration of the FFI call.
+    unsafe fn text(&self) -> Result<&str, String> {
+        if self.length == 0 {
+            return Ok("");
+        }
+        if self.data.is_null() || self.length as u64 > crate::FILE_LIMIT {
+            return Err("无法读取当前文档，请检查文本及 16 MiB 大小限制。".into());
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(self.data, self.length) };
+        std::str::from_utf8(bytes).map_err(|_| "当前文档不是有效的 UTF-8 文本。".into())
+    }
 }
 
 impl From<&str> for Bytes {
@@ -445,19 +521,7 @@ unsafe extern "C" fn jmd_compare_file(
     error: Text,
 ) -> u64 {
     let path = unsafe { file_path(path) };
-    let bytes = if current.length == 0 {
-        &[]
-    } else if current.data.is_null() || current.length as u64 > crate::FILE_LIMIT {
-        let message = "无法读取当前文档。";
-        error(ctx, message.as_ptr(), message.len());
-        return 0;
-    } else {
-        unsafe { std::slice::from_raw_parts(current.data, current.length) }
-    };
-    match std::str::from_utf8(bytes)
-        .map_err(|_| "当前文档不是有效的 UTF-8 文本。".to_string())
-        .and_then(|text| crate::compare_file(&path, text, source))
-    {
+    match unsafe { current.text() }.and_then(|text| crate::compare_file(&path, text, source)) {
         Ok((revision, a, b)) => {
             left(ctx, a.as_ptr(), a.len());
             right(ctx, b.as_ptr(), b.len());

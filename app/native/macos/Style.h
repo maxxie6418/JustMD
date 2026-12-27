@@ -3,6 +3,7 @@
 @class JMDMarkup, JMDFindBar;
 @interface JMDTextView : NSTextView <NSLayoutManagerDelegate>
 @property(nonatomic, weak) JMDMarkup *markup;
+@property(nonatomic, copy) NSString *sourceLineBreak;
 @property(nonatomic, weak) JMDFindBar *documentFind;
 @property(nonatomic, copy) void (^onFind)(NSMenuItem *sender);
 @end

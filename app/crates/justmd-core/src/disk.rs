@@ -16,7 +16,23 @@ pub struct DiskStamp {
     contents: Option<blake3::Hash>,
 }
 
+fn short_revision(hash: blake3::Hash) -> u64 {
+    let mut bytes = [0; 8];
+    bytes.copy_from_slice(&hash.as_bytes()[..8]);
+    u64::from_le_bytes(bytes).max(1)
+}
+
+/// The native shells pass revisions across their UI and C boundaries as u64.
+/// Include any UTF-8 BOM and the original line endings in this identifier.
+pub fn content_revision(bytes: &[u8]) -> u64 {
+    short_revision(blake3::hash(bytes))
+}
+
 impl DiskStamp {
+    pub fn revision(self) -> u64 {
+        self.contents.map_or(0, short_revision)
+    }
+
     pub fn matches_contents(self, other: Self) -> bool {
         self.contents == other.contents
     }
@@ -36,8 +52,12 @@ pub struct DiskSnapshot {
 
 impl DiskSnapshot {
     pub fn read(path: &Path) -> io::Result<Self> {
+        Self::read_limited(path, u64::MAX)
+    }
+
+    fn read_limited(path: &Path, limit: u64) -> io::Result<Self> {
         for _ in 0..3 {
-            let mut file = match File::open(path) {
+            let file = match File::open(path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     return Ok(Self {
@@ -55,7 +75,13 @@ impl DiskSnapshot {
                 ));
             }
             let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)?;
+            file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "源文件超过大小限制",
+                ));
+            }
             let after = fs::metadata(path);
             match after {
                 Ok(after)
@@ -97,6 +123,15 @@ pub struct SaveBuffer {
 }
 
 impl SaveBuffer {
+    /// Build a write-only snapshot without re-parsing the entire Markdown document.
+    pub fn from_markdown(text: &str, bom: bool) -> Self {
+        Self {
+            text: Rope::from_str(text),
+            bom,
+            obsidian: false,
+        }
+    }
+
     pub fn render_html(&self, mut image: impl FnMut(&str) -> Option<String>) -> String {
         let index =
             crate::markdown::MarkdownIndex::with_obsidian(&self.text.to_string(), self.obsidian);
@@ -114,10 +149,34 @@ pub fn write_checked(
     expected: DiskStamp,
     buffer: &SaveBuffer,
 ) -> io::Result<CheckedWrite> {
+    write_checked_if(path, buffer, u64::MAX, |stamp| {
+        stamp.matches_contents(expected)
+    })
+}
+
+/// The native reader can replace only an existing revision it has observed.
+/// A missing file has revision zero and cannot be silently recreated.
+pub fn write_checked_revision(
+    path: &Path,
+    expected: u64,
+    buffer: &SaveBuffer,
+    limit: u64,
+) -> io::Result<CheckedWrite> {
+    write_checked_if(path, buffer, limit, |stamp| {
+        expected != 0 && stamp.revision() == expected
+    })
+}
+
+fn write_checked_if(
+    path: &Path,
+    buffer: &SaveBuffer,
+    limit: u64,
+    accept: impl FnOnce(DiskStamp) -> bool,
+) -> io::Result<CheckedWrite> {
     let (temp, hash) = stage(path, buffer)?;
     // Hash the latest source after staging so a slow write cannot use an old comparison.
-    let latest = DiskSnapshot::read(path)?;
-    if !latest.stamp.matches_contents(expected) {
+    let latest = DiskSnapshot::read_limited(path, limit)?;
+    if !accept(latest.stamp) {
         return Ok(CheckedWrite::Changed(latest));
     }
     if latest.exists() {

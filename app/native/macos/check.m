@@ -67,7 +67,7 @@ static void checkNavigation(JMDReader *reader, NSString *source) {
                                    toView:frame.superview];
     check([frame hitTest:center] == button, "titlebar controls accept clicks");
     [button sendAction:button.action to:button.target];
-    check(reader.showingSource && !text.editable && [text.string isEqual:source], "verbatim CRLF source");
+    check(reader.showingSource && text.editable && [text.string isEqual:source], "verbatim CRLF source");
     check(NSEqualRanges(text.selectedRange, [source rangeOfString:@"Bold"]), "selection excludes markup");
     [reader jumpToHeading:2];
     check(text.selectedRange.location == [source rangeOfString:@"## 重复标题" options:NSBackwardsSearch].location,
@@ -118,6 +118,32 @@ static void checkAppearance(JMDReader *reader) {
     [reader setPreference:@"palette" value:0];
 }
 
+static void until(BOOL (^ready)(void), dispatch_block_t next);
+
+static void checkQuit(JMDReader *reader, NSURL *file, dispatch_block_t closing) {
+    [reader openURL:file];
+    [reader.loads addOperationWithBlock:^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [reader toggleSource:nil];
+            [reader.text insertText:@"退出前" replacementRange:NSMakeRange(reader.text.string.length,0)];
+            check(reader.dirty, "quit fixture is dirty");
+            // Termination can itself be triggered by a main-queue callback.
+            // A nested wait here would starve both the sheet and the save.
+            [NSApp terminate:nil];
+            until(^BOOL{ return reader.window.attachedSheet != nil; }, ^{
+                [reader.window endSheet:reader.window.attachedSheet returnCode:NSAlertSecondButtonReturn];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    check(reader.dirty && [reader.sourceText hasSuffix:@"退出前"], "cancel quit retains input");
+                    [reader.window performClose:nil];
+                    check(reader.window.attachedSheet != nil, "last window reviews changes");
+                    closing();
+                    [reader.window endSheet:reader.window.attachedSheet returnCode:NSAlertFirstButtonReturn];
+                });
+            });
+        });
+    }];
+}
+
 static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
     NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
     JMDApplication *app = [[JMDApplication alloc] initWithDefaults:defaults];
@@ -126,6 +152,8 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification
         object:NSApp queue:nil usingBlock:^(NSNotification *note) {
             check(closingLast && !app.readers.count, "terminate after last window");
+            check([[NSString stringWithContentsOfURL:second encoding:NSUTF8StringEncoding error:NULL]
+                hasSuffix:@"退出前"], "save completes before termination");
             finish(NULL);
         }];
     [app applicationDidFinishLaunching:[NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification
@@ -205,8 +233,7 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
                 [b setPreference:@"multiTab" value:1];
                 [app closeCurrent:nil];
                 check(b.home && !b.tabURLs.count && !b.sourceText.length, "closing final tab returns home");
-                closingLast = YES;
-                [b.window close];
+                checkQuit(b,second,^{ closingLast = YES; });
             });
         }];
     });
@@ -240,6 +267,144 @@ static void until(BOOL (^ready)(void), dispatch_block_t next) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,25*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         until(ready,next);
     });
+}
+
+// All writes in these window tests are confined to the temporary fixture
+// directory. Observe both the editor and the exact bytes on disk.
+static BOOL diskEquals(NSURL *url,NSString *expected) {
+    return [[NSData dataWithContentsOfURL:url] isEqualToData:[expected dataUsingEncoding:NSUTF8StringEncoding]];
+}
+static NSString *diskText(NSURL *url) {
+    return [[NSString alloc] initWithData:[NSData dataWithContentsOfURL:url] encoding:NSUTF8StringEncoding];
+}
+static void typeEnd(NSTextView *text, NSString *value) {
+    [text insertText:value replacementRange:NSMakeRange(text.string.length,0)];
+    [text breakUndoCoalescing];
+}
+
+- (void)checkEditing:(dispatch_block_t)next {
+    NSString *start = @"# 标题\r\n\r\n第一段 🧭";
+    NSString *bom = @"\uFEFF";
+    NSURL *url = fixture(@"编辑.md",[bom stringByAppendingString:start]);
+    [self openURL:url];
+    [self afterLoads:^{
+        [self toggleSource:nil];
+        JMDTextView *text = self.text;
+        check(text.editable && text.allowsUndo && !text.richText && [self.sourceText isEqual:start], "plain source");
+        text.selectedRange = NSMakeRange(start.length,0);
+        [text insertNewline:nil];
+        typeEnd(text,@"\n## 新标题\n\n**内容**");
+        NSString *edited = [start stringByAppendingString:@"\r\n\r\n## 新标题\r\n\r\n**内容**"];
+        check(self.dirty && self.window.documentEdited && [self.sourceText isEqual:edited], "dirty CRLF insertion");
+        check(diskEquals(url,[bom stringByAppendingString:start]), "no autosave");
+        [self toggleSource:nil];
+        [self afterLoads:^{
+            check(!text.editable && !self.showingSource && [text.string containsString:@"新标题"] &&
+                  ![text.string containsString:@"**"] && self.outline.headingCount == 2, "in-memory preview");
+            [self toggleSource:nil];
+            check([text.string isEqual:edited] && text.undoManager.canUndo, "editor survives preview");
+            [text.undoManager undo];
+            check(!self.dirty && [text.string isEqual:start] && text.undoManager.canRedo, "undo entire input group");
+            [text.undoManager redo];
+            check(self.dirty && [self.sourceText isEqual:edited], "redo exact source");
+            [self saveDocument:nil];
+            check(self.saving, "asynchronous save");
+            typeEnd(text,@"续写");
+            until(^BOOL{ return !self.saving; }, ^{
+                check(self.dirty && diskEquals(url,[bom stringByAppendingString:edited]) &&
+                      [self.sourceText hasSuffix:@"续写"], "typing during write remains dirty");
+                [text.undoManager undo];
+                check(!self.dirty && [text.string isEqual:edited], "undo to saved snapshot");
+                [text.undoManager redo];
+                [self toggleSource:nil];
+                [self afterLoads:^{
+                    check(!self.showingSource && self.dirty, "save from preview");
+                    [self saveDocument:nil];
+                    until(^BOOL{ return !self.saving; }, ^{
+                        check(!self.dirty && !self.window.documentEdited && self.notice.hidden &&
+                              diskEquals(url,[bom stringByAppendingString:self.sourceText]), "BOM and saved state");
+                        [self checkConflict:url next:next];
+                    });
+                }];
+            });
+        }];
+    }];
+}
+
+- (void)checkConflict:(NSURL *)url next:(dispatch_block_t)next {
+    [self toggleSource:nil];
+    typeEnd(self.text,@"本地");
+    NSString *local = self.sourceText;
+    fixture(url.lastPathComponent,@"# 外部第 1 次");
+    until(^BOOL{ return !self.notice.hidden; }, ^{
+        check(self.notice.dirty, "red notice for dirty source");
+        self.notice.onIgnore();
+        [self saveDocument:nil];
+        until(^BOOL{ return self.comparison.ready; }, ^{
+            check(self.comparison.conflict && !self.comparison.stale &&
+                [diskText(url) hasSuffix:@"第 1 次"] && [self.sourceText isEqual:local], "ignore never authorizes overwrite");
+            fixture(url.lastPathComponent,@"# 外部第 2 次");
+            until(^BOOL{ return self.comparison.stale; }, ^{
+                self.comparison.onOverwrite();
+                check(self.comparison.sheet != nil && !self.saving, "stale overwrite blocked");
+                [self.comparison refresh];
+                until(^BOOL{ return self.comparison.ready; }, ^{
+                    check(!self.comparison.stale,"fresh conflict version");
+                    self.comparison.onOverwrite();
+                    NSWindow *confirm = self.window.attachedSheet;
+                    check(confirm != nil,"confirm overwrite");
+                    fixture(url.lastPathComponent,@"# 外部第 3 次");
+                    [self.window endSheet:confirm returnCode:NSAlertSecondButtonReturn];
+                    until(^BOOL{ return self.comparison.ready; }, ^{
+                        check(self.dirty && [self.sourceText isEqual:local] && [diskText(url) hasSuffix:@"第 3 次"],
+                            "second check after confirmation");
+                        self.comparison.onOverwrite();
+                        [self.window endSheet:self.window.attachedSheet returnCode:NSAlertSecondButtonReturn];
+                        until(^BOOL{ return !self.saving && !self.dirty; }, ^{
+                            check(diskEquals(url,[@"\uFEFF" stringByAppendingString:local]) &&
+                                  self.notice.hidden, "explicit overwrite only confirmed version");
+                            [self checkEditTabs:next];
+                        });
+                    });
+                });
+            });
+        });
+    });
+}
+
+// Keep a dirty editor in each tab and exercise actual sheet cancellation.
+// Changing a preference must not bypass the close guard.
+- (void)checkEditTabs:(dispatch_block_t)next {
+    [self setPreference:@"multiTab" value:1];
+    NSString *left = self.sourceText;
+    typeEnd(self.text,@"甲");
+    NSURL *right = fixture(@"编辑-副本.md",@"\uFEFF\uFEFF# 文本\r\n");
+    [self openURL:right];
+    [self afterLoads:^{
+        [self toggleSource:nil];
+        check([self.text.string hasPrefix:@"\uFEFF#"], "literal U+FEFF after file BOM");
+        typeEnd(self.text,@"乙");
+        [self selectTab:0];
+        check(self.dirty && [self.text.string isEqual:[left stringByAppendingString:@"甲"]], "restore first draft");
+        [self.text.undoManager undo];
+        check(!self.dirty && [self.text.string isEqual:left] && self.hasChanges, "undo isolated from second draft");
+        [self setPreference:@"multiTab" value:0];
+        check(self.window.attachedSheet && self.currentIndex == 1, "review hidden tab");
+        [self.window endSheet:self.window.attachedSheet returnCode:NSAlertSecondButtonReturn];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            check(self.multiple && self.tabURLs.count == 2 && self.dirty && [self.text.string hasSuffix:@"乙"],
+                  "cancel retains all drafts");
+            [self closeTab:1];
+            check(self.window.attachedSheet != nil, "close guard");
+            [self.window endSheet:self.window.attachedSheet returnCode:NSAlertFirstButtonReturn];
+            until(^BOOL{ return self.tabURLs.count == 1; }, ^{
+                check(diskEquals(right,@"\uFEFF\uFEFF# 文本\r\n乙") && !self.hasChanges && [self.sourceText isEqual:left],
+                      "save before closing only that tab");
+                [self setPreference:@"multiTab" value:0];
+                next();
+            });
+        });
+    }];
 }
 
 - (void)checkReadingTools:(dispatch_block_t)next {
@@ -588,7 +753,9 @@ static void until(BOOL (^ready)(void), dispatch_block_t next) {
                       "narrow counter clears text");
                 [self.window setContentSize:NSMakeSize(1160, 760)];
                 [self checkPrototypeTable:^{
-                    [self checkReadingTools:^{ [self checkMarkdown:first second:second html:html]; }];
+                    [self checkReadingTools:^{
+                        [self checkEditing:^{ [self checkMarkdown:first second:second html:html]; }];
+                    }];
                 }];
             }];
         }];
@@ -645,7 +812,7 @@ int main(void) {
         NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
         __attribute__((objc_precise_lifetime)) CheckReader *reader = [[CheckReader alloc] initWithDefaults:defaults];
         NSApp.delegate = reader;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 35 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             finish("timeout");
         });
         [NSApp run];

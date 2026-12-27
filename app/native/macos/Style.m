@@ -10,6 +10,35 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
     NSRect _hoveredRow;
 }
 
+// Keep the existing line endings in the document. Convert only inserted
+// text, never the surrounding text, marked text or an undo replacement.
+- (void)insertText:(id)value replacementRange:(NSRange)replacement {
+    if (self.editable && self.sourceLineBreak && !self.hasMarkedText) {
+        NSString *s = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
+        if ([s isKindOfClass:NSString.class] && ([s containsString:@"\n"] || [s containsString:@"\r"])) {
+            s = [s stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+            s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+            value = [s stringByReplacingOccurrencesOfString:@"\n" withString:self.sourceLineBreak];
+        }
+    }
+    [super insertText:value replacementRange:replacement];
+}
+- (void)insertNewline:(id)sender {
+    if (self.editable && self.sourceLineBreak && !self.hasMarkedText)
+        [self insertText:self.sourceLineBreak replacementRange:NSMakeRange(NSNotFound,0)];
+    else [super insertNewline:sender];
+}
+- (void)paste:(id)sender {
+    if (self.editable && self.sourceLineBreak) {
+        NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        if (s) {
+            [self breakUndoCoalescing];
+            [self insertText:s replacementRange:NSMakeRange(NSNotFound,0)];
+            [self breakUndoCoalescing];
+        } else NSBeep();
+    } else [super paste:sender];
+}
+
 // AppKit can also send these actions through the text view's contextual menu.
 - (void)performTextFinderAction:(id)sender {
     if (!_onFind) { [super performTextFinderAction:sender]; return; }

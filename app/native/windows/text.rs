@@ -1,4 +1,4 @@
-//! A single rich edit child. Rust offsets and RichEdit character positions
+//! One visible RichEdit child. Hidden source controls retain native undo. Rust offsets and RichEdit character positions
 //! count UTF-16 units, including exactly one unit per paragraph separator.
 use crate::{
     markdown::{Grid, tags},
@@ -22,12 +22,14 @@ use windows::{
         UI::{
             Controls::{
                 Dialogs::{FINDREPLACE_FLAGS, FR_DOWN},
-                EM_GETFIRSTVISIBLELINE, EM_GETRECT, EM_LINEINDEX, EM_LINESCROLL, EM_REPLACESEL,
-                EM_SCROLLCARET, EM_SETREADONLY, EM_SETRECT, EM_SETSEL,
+                EM_EMPTYUNDOBUFFER, EM_GETFIRSTVISIBLELINE, EM_GETRECT, EM_LINEINDEX,
+                EM_LINESCROLL, EM_REPLACESEL, EM_SCROLLCARET, EM_SETREADONLY, EM_SETRECT,
+                EM_SETSEL, EM_UNDO,
                 RichEdit::*,
             },
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::SetFocus,
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
         },
     },
@@ -40,7 +42,42 @@ fn send(edit: HWND, message: u32, w: usize, l: isize) -> isize {
 }
 
 pub fn reader(parent: HWND) -> Result<HWND> {
-    unsafe { FindWindowExW(Some(parent), None, MSFTEDIT_CLASS, None) }
+    let mut after = None;
+    loop {
+        let hwnd = unsafe { FindWindowExW(Some(parent), after, MSFTEDIT_CLASS, None)? };
+        if unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } & WS_VISIBLE.0 as isize != 0 {
+            return Ok(hwnd);
+        }
+        after = Some(hwnd);
+    }
+}
+
+// The host must not commit a partial IME composition, or hand its
+// candidate-window keys to another control when focus changes.
+unsafe extern "system" fn source_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION => {
+                SetWindowLongPtrW(
+                    hwnd,
+                    GWLP_USERDATA,
+                    isize::from(msg == WM_IME_STARTCOMPOSITION),
+                );
+            }
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(hwnd, Some(source_proc), id);
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, msg, w, l)
+    }
 }
 
 pub fn resize(parent: HWND, edit: HWND) {
@@ -317,6 +354,16 @@ fn populate(
 ) -> Result<(Offsets, Vec<Grid>)> {
     // Insert plain text, even if a code fence contains a literal RTF header.
     let (offsets, text) = Offsets::encode(doc, source);
+    if source
+        && send(
+            edit,
+            EM_SETTEXTMODE,
+            (TM_PLAINTEXT.0 | TM_MULTILEVELUNDO.0 | TM_MULTICODEPAGE.0) as usize,
+            0,
+        ) != 0
+    {
+        return Err(Error::new(E_FAIL, "无法启用纯文本编辑。"));
+    }
     send(edit, EM_AUTOURLDETECT, 0, 0);
     send(
         edit,
@@ -335,10 +382,10 @@ fn populate(
     if count != (text.len() - 1) as isize {
         return Err(Error::new(E_FAIL, "文档未能完整显示。"));
     }
-    if count > 0 {
+    if count > 0 || source {
         let mut base = style(if source { CODE } else { 0 }, palette);
         base.Base.dwMask &= !CFM_BACKCOLOR;
-        format(edit, SCF_ALL, &base)?;
+        format(edit, if source { SCF_DEFAULT } else { SCF_ALL }, &base)?;
     }
     let grids = if source || count == 0 {
         Vec::new()
@@ -349,9 +396,9 @@ fn populate(
     Ok((offsets, grids))
 }
 
-// Non-active tabs retain the document, not a hidden RichEdit window.
+// Preview controls are rebuilt on demand. Source controls survive tab switches.
 pub struct Bookmark {
-    source: bool,
+    pub source: bool,
     top: usize,
     selection: Range<usize>,
 }
@@ -361,6 +408,10 @@ pub struct View {
     offsets: Offsets,
     rules: Rc<dividers::Rules>,
     pub dark: bool,
+    pub editable: bool,
+    pub dirty: bool,
+    pub characters: usize,
+    colors: (u32, u32),
 }
 
 impl Drop for View {
@@ -429,7 +480,7 @@ impl View {
         match populate(edit, doc, source, prefs.theme.palette(system_dark)) {
             Ok((offsets, grids)) => {
                 send(edit, EM_SETZOOM, prefs.size as usize, 16);
-                let view = Self {
+                let mut view = Self {
                     edit,
                     offsets,
                     rules: dividers::Rules::attach(
@@ -438,9 +489,28 @@ impl View {
                         bgr(prefs.theme.palette(system_dark).separator),
                     ),
                     dark,
+                    editable: false,
+                    dirty: false,
+                    characters: doc.characters(),
+                    colors: (
+                        prefs.theme.palette(system_dark).foreground,
+                        prefs.theme.palette(system_dark).background,
+                    ),
                 };
                 view.reflow(prefs.size);
-                if send(edit, EM_SETREADONLY, 1, 0) == 0 {
+                if source {
+                    // Unknown rich objects or replaced NULs must not reach disk.
+                    view.editable = crate::editing::same_text(&doc.source(), &view.content()?);
+                }
+                if view.editable {
+                    if !unsafe { SetWindowSubclass(edit, Some(source_proc), 2, 0) }.as_bool() {
+                        return Err(Error::new(E_FAIL, "无法启用输入法保护。"));
+                    }
+                    send(edit, EM_SETUNDOLIMIT, 256, 0);
+                    send(edit, EM_EMPTYUNDOBUFFER, 0, 0);
+                    let mask = send(edit, EM_GETEVENTMASK, 0, 0);
+                    send(edit, EM_SETEVENTMASK, 0, mask | ENM_CHANGE as isize);
+                } else if send(edit, EM_SETREADONLY, 1, 0) == 0 {
                     return Err(Error::new(E_FAIL, "无法启用只读模式。"));
                 }
                 Ok(view)
@@ -454,18 +524,32 @@ impl View {
         }
     }
 
-    pub fn show(&self, parent: HWND, doc: &ReadingDocument) {
+    pub fn title(&self, parent: HWND, doc: &ReadingDocument) {
         let mut name = doc.path().file_name().unwrap_or_default().to_owned();
-        let mode = if self.offsets.source() {
-            "源码"
+        let mode = if self.editable {
+            "源码编辑"
+        } else if self.source() {
+            "源码（只读，含不兼容字符）"
         } else {
             "预览"
         };
+        let status = if self.dirty {
+            "● 未保存"
+        } else {
+            "已保存"
+        };
         name.push(format!(
-            "  —  {mode}（只读） · {} 字 · 约 {} 分钟",
-            doc.characters(),
-            doc.reading_minutes()
+            "  —  {mode} · {status} · {} 字 · 约 {} 分钟",
+            self.characters,
+            self.characters.div_ceil(350).max(1)
         ));
+        unsafe {
+            let _ = SetWindowTextW(parent, &HSTRING::from(name.as_os_str()));
+        }
+    }
+
+    pub fn show(&self, parent: HWND, doc: &ReadingDocument) {
+        self.title(parent, doc);
         unsafe {
             let dark = self.dark as i32;
             let _ = DwmSetWindowAttribute(
@@ -474,13 +558,114 @@ impl View {
                 (&raw const dark).cast(),
                 size_of_val(&dark) as u32,
             );
-            let _ = SetWindowTextW(parent, &HSTRING::from(name.as_os_str()));
             let _ = ShowWindow(self.edit, SW_SHOW);
-            if !IsWindowVisible(parent).as_bool() {
+            if !cfg!(test) && !IsWindowVisible(parent).as_bool() {
                 let _ = ShowWindow(parent, SW_SHOW);
             }
             let _ = SetFocus(Some(self.edit));
         }
+    }
+
+    pub fn composing(&self) -> bool {
+        self.editable && unsafe { GetWindowLongPtrW(self.edit, GWLP_USERDATA) } != 0
+    }
+
+    pub fn boundary(&self) {
+        if self.editable {
+            send(self.edit, EM_STOPGROUPTYPING, 0, 0);
+        }
+    }
+
+    pub fn hide_source(&self) {
+        self.boundary();
+        unsafe {
+            let _ = ShowWindow(self.edit, SW_HIDE);
+        }
+    }
+
+    pub fn content(&self) -> Result<String> {
+        let query = GETTEXTLENGTHEX {
+            flags: GTL_PRECISE | GTL_NUMCHARS,
+            codepage: 1200,
+        };
+        let count = send(
+            self.edit,
+            EM_GETTEXTLENGTHEX,
+            (&raw const query) as usize,
+            0,
+        );
+        if !(0..=16 * 1024 * 1024).contains(&count) {
+            return Err(Error::new(
+                E_FAIL,
+                "无法读取完整源码或文件超过 16 MiB。修改仍保留在窗口中。",
+            ));
+        }
+        let mut text = vec![0u16; count as usize + 1];
+        let get = GETTEXTEX {
+            cb: (text.len() * 2) as u32,
+            flags: GT_RAWTEXT,
+            codepage: 1200,
+            ..Default::default()
+        };
+        let n = send(
+            self.edit,
+            EM_GETTEXTEX,
+            (&raw const get) as usize,
+            text.as_mut_ptr() as isize,
+        );
+        if n != count {
+            return Err(Error::new(E_FAIL, "未能读取完整的编辑内容。"));
+        }
+        text.pop();
+        String::from_utf16(&text).map_err(|_| Error::new(E_FAIL, "当前输入包含不完整的字符。"))
+    }
+
+    pub fn insert_tab(&self) {
+        if self.editable && !self.composing() {
+            send(
+                self.edit,
+                EM_REPLACESEL,
+                1,
+                windows::core::w!("\t").as_ptr() as isize,
+            );
+            send(self.edit, EM_SCROLLCARET, 0, 0);
+        }
+    }
+
+    pub fn undo(&self, redo: bool) {
+        if self.editable && !self.composing() {
+            self.boundary();
+            send(self.edit, if redo { EM_REDO } else { EM_UNDO }, 0, 0);
+            send(self.edit, EM_SCROLLCARET, 0, 0);
+        }
+    }
+
+    pub fn remap(&mut self, doc: &ReadingDocument) {
+        self.offsets = Offsets::encode(doc, true).0;
+        self.characters = doc.characters();
+    }
+
+    pub fn restyle_source(&mut self, parent: HWND, prefs: Preferences) -> Result<()> {
+        let system_dark = prefs.system_dark();
+        let palette = prefs.theme.palette(system_dark);
+        let colors = (palette.foreground, palette.background);
+        if self.colors == colors {
+            self.layout(parent, prefs);
+            return Ok(());
+        }
+        let mut base = style(CODE, palette);
+        base.Base.dwMask &= !CFM_BACKCOLOR;
+        send(
+            self.edit,
+            EM_SETBKGNDCOLOR,
+            0,
+            bgr(palette.background).0 as isize,
+        );
+        format(self.edit, SCF_DEFAULT, &base)?;
+        self.dark = prefs.theme.is_dark(system_dark);
+        self.colors = colors;
+        self.layout(parent, prefs);
+        Ok(())
     }
 
     fn first_char(&self) -> usize {
@@ -494,6 +679,11 @@ impl View {
 
     pub fn display_position(&self, doc: &ReadingDocument) -> usize {
         self.offsets.display(doc, self.selection().start)
+    }
+
+    #[cfg(test)]
+    pub fn handle(&self) -> HWND {
+        self.edit
     }
 
     pub fn owns(&self, control: usize) -> bool {
@@ -569,7 +759,8 @@ impl View {
         doc: &ReadingDocument,
         prefs: Preferences,
     ) -> Result<Self> {
-        let view = Self::prepare(parent, doc, self.offsets.source(), prefs)?;
+        let mut view = Self::prepare(parent, doc, self.offsets.source(), prefs)?;
+        view.dirty = self.dirty;
         view.restore(self.first_char(), self.selection());
         view.show(parent, doc);
         Ok(view)
@@ -585,7 +776,10 @@ impl View {
         flags: FINDREPLACE_FLAGS,
         from: usize,
     ) -> Option<Range<usize>> {
-        if text.first() == Some(&0) || text.last() != Some(&0) || from >= self.offsets.len() {
+        if text.first() == Some(&0)
+            || text.last() != Some(&0)
+            || !self.source() && from >= self.offsets.len()
+        {
             return None;
         }
         let mut query = FINDTEXTEXW {
@@ -609,7 +803,10 @@ impl View {
 
     pub fn selected_query(&self) -> Option<String> {
         let selection = self.selection();
-        if selection.is_empty() || selection.len() > 512 || selection.end > self.offsets.len() {
+        if selection.is_empty()
+            || selection.len() > 512
+            || !self.source() && selection.end > self.offsets.len()
+        {
             return None;
         }
         // A RichEdit paragraph mark occupies a single position. Allow room
@@ -665,13 +862,10 @@ impl View {
         send(self.edit, EM_LINESCROLL, 0, line - first);
     }
 
-    pub fn toggle(&self, parent: HWND, doc: &ReadingDocument, prefs: Preferences) -> Result<Self> {
-        let view = Self::prepare(parent, doc, !self.offsets.source(), prefs)?;
-        let top = view.offsets.viewport(doc, self.top(doc));
-        let selection = view.offsets.selection(doc, &self.offsets, self.selection());
-        view.restore(top, selection);
-        view.show(parent, doc);
-        Ok(view)
+    pub fn inherit(&self, old: &View, doc: &ReadingDocument) {
+        let top = self.offsets.viewport(doc, old.top(doc));
+        let selection = self.offsets.selection(doc, &old.offsets, old.selection());
+        self.restore(top, selection);
     }
 
     pub fn jump(&self, doc: &ReadingDocument, offset: usize) {
@@ -719,7 +913,7 @@ pub fn copy_source(owner: HWND, source: &str) -> Result<()> {
 }
 
 #[test]
-fn rich_edit_renders_and_selects_read_only_unicode_without_showing_a_window() {
+fn rich_edit_preview_and_source_roundtrip_without_showing_a_window() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("文档.md");
     std::fs::write(&path, "# 🧭\r\n\r\n**正文**\r\n").unwrap();
@@ -793,10 +987,30 @@ fn rich_edit_renders_and_selects_read_only_unicode_without_showing_a_window() {
                 .selection(&doc, &read.offsets, read.selection()),
         );
         assert_eq!(source.selection(), 8..10);
-        assert_ne!(
-            send(source.edit, EM_GETOPTIONS, 0, 0) as u32 & ECO_READONLY,
-            0
-        );
+        assert_eq!(send(source.edit,EM_GETOPTIONS,0,0) as u32 & ECO_READONLY,0);
+        assert!(source.editable);
+        assert_eq!(source.content()?,"# 🧭\r\r**正文**\r");
+        assert_ne!(send(source.edit,EM_GETEVENTMASK,0,0) as u32 & ENM_CHANGE,0);
+        let insert = windows::core::w!("替换😀");
+        send(source.edit,EM_REPLACESEL,1,insert.as_ptr() as isize);
+        assert_eq!(source.content()?,"# 🧭\r\r**替换😀**\r");
+        source.hide_source();
+        source.undo(false);
+        assert_eq!(source.content()?,"# 🧭\r\r**正文**\r");
+        source.undo(true);
+        assert_eq!(source.content()?,"# 🧭\r\r**替换😀**\r");
+        source.insert_tab();
+        assert!(source.content()?.contains('\t'));
+        source.undo(false);
+        assert_eq!(source.content()?,"# 🧭\r\r**替换😀**\r");
+
+        std::fs::write(&path,"A\0B").unwrap();
+        let nul = ReadingDocument::open(&path).unwrap();
+        let locked=View::prepare(parent,&nul,true,Preferences::default())?;
+        assert!(!locked.editable);
+        assert_ne!(send(locked.edit,EM_GETOPTIONS,0,0) as u32 & ECO_READONLY,0);
+        crate::host::check_editor(parent,&path)?;
+
         // Verify actual RichEdit formatting without touching the clipboard,
         // launching a browser, or invoking an associated image viewer.
         let sample = "---\nlitemark_tables:\n  0:\n    columns:\n      右: { type: single_select, width: 144 }\n---\n\n| 左 | 中 | 右 |\n| --- | :---: | ---: |\n| [文档](a.md) | ~~删除~~ | 1<br>2 |\n\n![测试](图.png)\n\n~~~rust\nlet x = 2;\n~~~\n\n$$\n\\frac{1}{3}\n$$\n\n~~~mermaid\nflowchart LR\nA --> B\n~~~";

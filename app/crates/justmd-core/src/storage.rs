@@ -54,7 +54,12 @@ pub fn decode_markdown(bytes: Vec<u8>) -> Result<LoadedMarkdown, String> {
     if bom {
         text.drain(..'\u{feff}'.len_utf8());
     }
+    Ok(markdown_from_text(text, bom))
+}
 
+/// Editors provide a separate BOM flag. A leading character typed into the
+/// document is part of the text and must not shift the editor's offsets.
+pub fn markdown_from_text(text: String, bom: bool) -> LoadedMarkdown {
     let mut preferred = LineEnding::None;
     let mut line_ending = LineEnding::None;
     let mut bytes = text.bytes().peekable();
@@ -75,14 +80,14 @@ pub fn decode_markdown(bytes: Vec<u8>) -> Result<LoadedMarkdown, String> {
         line_ending = ending;
     }
 
-    Ok(LoadedMarkdown {
+    LoadedMarkdown {
         text,
         format: DocumentFormat {
             bom,
             line_ending,
             preferred,
         },
-    })
+    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,9 @@
 pub mod appearance;
 mod changes;
+mod editing;
 mod metadata;
 pub use changes::{compare_file, file_revision};
+pub use editing::{SaveError, save_source};
 pub use metadata::Property;
 mod elements;
 mod formula;
@@ -21,7 +23,7 @@ use std::{fs::File, io::Read, path::Path};
 pub use elements::*;
 use justmd_core::{
     document::DocumentSession,
-    storage::{LineEnding, decode_markdown, supports_markdown_path},
+    storage::{LineEnding, LoadedMarkdown, decode_markdown, supports_markdown_path},
 };
 pub use projection::{
     BLOCK_CODE, CODE, EMPHASIS, LINK, LIST_DEPTH_SHIFT, QUOTE, STRIKE, STRONG, Span,
@@ -57,7 +59,6 @@ pub struct ReadingDocument {
 }
 
 fn read_snapshot(path: &Path) -> Result<(std::path::PathBuf, Vec<u8>, u64), String> {
-    use std::hash::{DefaultHasher, Hasher};
     let invalid = "请选择 .md 或 .markdown 文件。";
     let too_large = "原生预览暂时支持最多 16 MiB 的文档。";
     let io = |error| format!("无法读取文件（{error}）。");
@@ -86,12 +87,15 @@ fn read_snapshot(path: &Path) -> Result<(std::path::PathBuf, Vec<u8>, u64), Stri
         return Err(too_large.into());
     }
 
-    let mut fingerprint = DefaultHasher::new();
-    fingerprint.write(&bytes);
-    Ok((target, bytes, fingerprint.finish().max(1)))
+    let rev = justmd_core::disk::content_revision(&bytes);
+    Ok((target, bytes, rev))
 }
 
 impl ReadingDocument {
+    pub fn bom(&self) -> bool {
+        self.session.format.bom
+    }
+
     pub fn format_label(&self) -> String {
         let format = &self.session.format;
         let encoding = if format.bom { "UTF-8 BOM" } else { "UTF-8" };
@@ -112,6 +116,16 @@ impl ReadingDocument {
     fn open_with_attachments(path: &Path, attachments: bool) -> Result<Self, String> {
         let (target, bytes, revision) = read_snapshot(path)?;
         let source = decode_markdown(bytes)?;
+        Self::project(path, &target, source, revision, attachments)
+    }
+
+    fn project(
+        path: &Path,
+        target: &Path,
+        source: LoadedMarkdown,
+        revision: u64,
+        attachments: bool,
+    ) -> Result<Self, String> {
         let source_len = source.text.len();
         let base = projection::frontmatter_end(&source.text);
         let properties = metadata::read(&source.text[..base]);

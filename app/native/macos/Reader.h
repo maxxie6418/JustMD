@@ -19,6 +19,8 @@
 @property(nonatomic, readonly) NSOperationQueue *loads;
 @property(nonatomic, readonly) NSURL *pendingURL;
 @property(nonatomic, readonly) BOOL showingSource, focused;
+@property(nonatomic, readonly) BOOL dirty, hasChanges, saving;
++ (void)reviewReaders:(NSArray<JMDReader *> *)readers keepingCurrent:(BOOL)keep completion:(void (^)(BOOL))done;
 @property(nonatomic, readonly) BOOL home, multiple, appearanceOpen;
 @property(nonatomic, readonly) NSArray<NSURL *> *tabURLs;
 @property(nonatomic, readonly) NSUInteger currentIndex;
@@ -36,6 +38,8 @@
 - (void)toggleAppearance:(id)sender;
 - (void)showError:(NSString *)message;
 - (NSString *)sourceText;
+- (void)saveDocument:(id)sender;
+- (void)saveDocumentAs:(id)sender;
 - (void)copySource:(id)sender;
 - (void)copyCode:(id)sender;
 - (void)toggleSource:(id)sender;
@@ -66,6 +70,8 @@
 - (void)cycleTabs:(id)sender;
 - (void)find:(id)sender;
 - (void)toggleAppearance:(id)sender;
+- (void)saveDocument:(id)sender;
+- (void)saveDocumentAs:(id)sender;
 - (void)copySource:(id)sender;
 - (void)toggleSource:(id)sender;
 - (void)toggleOutline:(id)sender;

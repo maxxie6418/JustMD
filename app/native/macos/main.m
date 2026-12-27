@@ -15,15 +15,22 @@ int main(void) {
         NSMenu *bar = [NSMenu new];
         NSMenu *app = section(bar, @"JustMD Native");
         [app addItemWithTitle:@"主题风格…" action:@selector(toggleAppearance:) keyEquivalent:@","].target = reader;
-        [app addItemWithTitle:@"退出原生预览" action:@selector(terminate:) keyEquivalent:@"q"];
+        [app addItemWithTitle:@"退出 JustMD Native" action:@selector(terminate:) keyEquivalent:@"q"];
         NSMenu *file = section(bar, @"文件");
         [file addItemWithTitle:@"首页" action:@selector(showHome:) keyEquivalent:@"H"].target = reader;
         [file addItemWithTitle:@"打开…" action:@selector(choose:) keyEquivalent:@"o"].target = reader;
         [file addItemWithTitle:@"在新窗口打开…" action:@selector(openInNewWindow:) keyEquivalent:@"O"].target = reader;
         [file addItemWithTitle:@"打开文件夹…" action:@selector(chooseFolder:) keyEquivalent:@""].target = reader;
+        [file addItem:NSMenuItem.separatorItem];
+        [file addItemWithTitle:@"保存" action:@selector(saveDocument:) keyEquivalent:@"s"].target = reader;
+        [file addItemWithTitle:@"另存为副本…" action:@selector(saveDocumentAs:) keyEquivalent:@"S"].target = reader;
+        [file addItem:NSMenuItem.separatorItem];
         [file addItemWithTitle:@"关闭文档" action:@selector(closeCurrent:) keyEquivalent:@"w"].target = reader;
         [file addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"W"];
         NSMenu *edit = section(bar, @"编辑");
+        [edit addItemWithTitle:@"撤销" action:@selector(undo:) keyEquivalent:@"z"];
+        [edit addItemWithTitle:@"重做" action:@selector(redo:) keyEquivalent:@"Z"];
+        [edit addItem:NSMenuItem.separatorItem];
         [edit addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
         [edit addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];
         [edit addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
@@ -41,7 +48,7 @@ int main(void) {
         }
         NSMenu *view = section(bar, @"视图");
         [view addItemWithTitle:@"切换刻度尺与常驻大纲" action:@selector(toggleOutline:) keyEquivalent:@"\\"].target = reader;
-        [view addItemWithTitle:@"切换阅读与源码" action:@selector(toggleSource:) keyEquivalent:@"e"].target = reader;
+        [view addItemWithTitle:@"切换预览与源码编辑" action:@selector(toggleSource:) keyEquivalent:@"e"].target = reader;
         [view addItemWithTitle:@"文档树" action:@selector(toggleTree:) keyEquivalent:@"b"].target = reader;
         [view addItemWithTitle:@"专注模式" action:@selector(toggleFocus:) keyEquivalent:@"F"].target = reader;
         [view addItem:NSMenuItem.separatorItem];

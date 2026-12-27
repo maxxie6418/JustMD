@@ -32,6 +32,17 @@ void jmd_restyle(const JMDState *, void *, void (*)(void *, size_t, size_t, uint
 
 // Strings are borrowed until the callback returns. Locations count UTF-16 units.
 typedef struct { const uint8_t *data; size_t length; } JMDBytes;
+// AppKit keeps its source text verbatim (no leading BOM in these strings).
+// The preview carries the caller's baseline revision. Consume it with jmd_accept.
+bool jmd_bom(const JMDLoad *);
+JMDLoad *jmd_edited(const char *path, JMDBytes edited, bool bom,
+    uint64_t revision, void *context,
+    void (*)(void *, const uint8_t *, size_t, uint32_t),
+    void (*)(void *, const uint8_t *, size_t, uint8_t, size_t, size_t), TextCallback error);
+// Returns the written revision. Zero without an error callback means a conflict.
+// A non-null copy destination is create-only and leaves the source untouched.
+uint64_t jmd_save_source(const char *path, JMDBytes edited, bool bom,
+    uint64_t expected, const char *copy_or_null, void *context, TextCallback error);
 // Read before jmd_accept consumes the snapshot. Tags (kind 1) are newline-separated.
 uint64_t jmd_metadata(const JMDLoad *, void *, void (*)(void *, JMDBytes, JMDBytes, uint8_t));
 // Worker-safe. A zero revision signals an error. Pass the original Markdown to compare.

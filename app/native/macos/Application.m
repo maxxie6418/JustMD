@@ -4,7 +4,7 @@
 @implementation JMDApplication {
     NSMutableArray<JMDReader *> *_windows;
     NSUserDefaults *_defaults;
-    BOOL _receivedFiles;
+    BOOL _receivedFiles, _reviewingQuit, _approvedQuit;
 }
 
 - (instancetype)init {
@@ -95,6 +95,8 @@
     if (n && reader.multiple) [reader selectTab:(reader.currentIndex+n+sender.tag)%n];
 }
 - (void)openInNewWindow:(id)sender { [self pickReplacing:nil]; }
+- (void)saveDocument:(id)sender { [self.current saveDocument:sender]; }
+- (void)saveDocumentAs:(id)sender { [self.current saveDocumentAs:sender]; }
 - (void)copySource:(id)sender { [self.current copySource:sender]; }
 - (void)copyCode:(id)sender { [self.current copyCode:sender]; }
 - (void)find:(id)sender { [self.current find:sender]; }
@@ -105,6 +107,32 @@
 - (void)toggleTree:(id)sender { [self.current toggleTree:sender]; }
 - (void)toggleFocus:(id)sender { [self.current toggleFocus:sender]; }
 - (void)adjustSize:(id)sender { [self.current adjustSize:sender]; }
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    if (_approvedQuit) return NSTerminateNow;
+    if (_reviewingQuit) return NSTerminateCancel;
+    BOOL needsReview = NO;
+    for (JMDReader *reader in _windows) {
+        if (reader.saving || reader.text.hasMarkedText || reader.window.attachedSheet) return NSTerminateCancel;
+        if (reader.hasChanges) needsReview = YES;
+    }
+    if (!needsReview) return NSTerminateNow;
+    // AppKit can enter a nested run loop for NSTerminateLater. If a close
+    // originated on the main queue, that blocks our write completions. Let
+    // this event unwind, then retry exactly once with the reviewed windows.
+    _reviewingQuit = YES;
+    NSArray *windows = self.readers;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [JMDReader reviewReaders:windows keepingCurrent:NO completion:^(BOOL ok) {
+            self->_reviewingQuit = NO;
+            if (!ok || ![windows isEqual:self.readers]) return;
+            self->_approvedQuit = YES;
+            [app terminate:nil];
+            self->_approvedQuit = NO;
+        }];
+    });
+    return NSTerminateCancel;
+}
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     if (_receivedFiles) return;

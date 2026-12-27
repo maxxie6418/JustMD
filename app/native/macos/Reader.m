@@ -1,6 +1,8 @@
 #import "Reader.h"
 #import "Core.h"
 #import "Markup.h"
+#import "Welcome.h"
+#import "AppearancePanel.h"
 
 @interface JMDHeading : NSObject
 @property(nonatomic, copy) NSString *title;
@@ -16,6 +18,7 @@
 @property(nonatomic, strong) NSMutableAttributedString *body;
 @property(nonatomic, strong) JMDMarkup *markup;
 @property(nonatomic, strong) NSString *error;
+@property(nonatomic) BOOL prepared;
 @end
 
 @implementation JMDDocument
@@ -61,15 +64,44 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     [((__bridge JMDDocument *)ctx).headings addObject:item];
 }
 
+// A tab retains its own Rust session. Switching never reopens the file,
+// so the visible version, selection and source mapping stay together.
+@interface JMDTab : NSObject
+@property(nonatomic, readonly) JMDState *state;
+@property(nonatomic) JMDDocument *document;
+@property(nonatomic) NSURL *url, *pending;
+@property(nonatomic) NSURL *key, *pendingKey;
+@property(nonatomic) uint64_t ticket;
+@property(nonatomic) NSUInteger anchor;
+@property(nonatomic) NSRange selection;
+@property(nonatomic) BOOL source;
+@end
+@implementation JMDTab
+- (instancetype)init {
+    if ((self = [super init])) _state = jmd_create();
+    return self;
+}
+- (void)dealloc { jmd_destroy(_state); }
+@end
+
+static NSURL *fileKey(NSURL *url) {
+    return url.URLByStandardizingPath.URLByResolvingSymlinksInPath;
+}
+
 @implementation JMDReader {
-    JMDState *_state;
+    JMDTab *_tab;
+    NSMutableArray<JMDTab *> *_tabs, *_pending;
+    JMDWelcome *_welcome;
+    JMDAppearancePanel *_panel;
+    NSScrollView *_sample;
+    JMDDropOverlay *_overlay;
     JMDDocument *_active;
     NSScrollView *_scroll;
     JMDCanvas *_canvas;
     NSView *_paper;
     NSArray<JMDWidthGrip *> *_grips;
     NSTextField *_widthHint;
-    BOOL _treeVisible, _revealed, _updatingRail;
+    BOOL _treeVisible, _revealed, _updatingRail, _activatePending;
     CGFloat _pageLeft, _pageWidth, _treeLimit, _dragWidth, _dragCenter;
     NSUInteger _characters, _minutes, _dragAnchor;
     NSString *_format;
@@ -81,7 +113,8 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
 
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults {
     if ((self = [super init])) {
-        _state = jmd_create();
+        _tabs = [NSMutableArray array];
+        _pending = [NSMutableArray array];
         _defaults = defaults;
         _loads = [NSOperationQueue new];
         _loads.maxConcurrentOperationCount = 1;
@@ -90,20 +123,54 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     return self;
 }
 
-- (void)dealloc { jmd_destroy(_state); }
+- (BOOL)multiple { return [_defaults boolForKey:@"multiTab"]; }
+- (NSArray *)tabURLs { return [_tabs valueForKey:@"url"]; }
+- (NSUInteger)currentIndex { return [_tabs indexOfObjectIdenticalTo:_tab]; }
+- (NSURL *)pendingURL { return _pending.lastObject.pending; }
+- (BOOL)appearanceOpen { return _panel && !_panel.hidden; }
 
-- (void)openURL:(NSURL *)url {
-    if (!_window) _style = [[JMDStyle alloc] initWithDefaults:_defaults];
-    uint64_t ticket = jmd_begin(_state);
+- (void)cancelLoads {
     [_loads cancelAllOperations];
-    _pendingURL = url;
+    for (JMDTab *task in _pending) {
+        jmd_fail(task.state,task.ticket);
+        task.pending = nil;
+        task.pendingKey = nil;
+    }
+    [_pending removeAllObjects];
+}
+- (BOOL)activateURL:(NSURL *)url {
+    if (!_pending.count && !_tabs.count) return NO;
+    NSURL *key = fileKey(url);
+    for (JMDTab *task in _pending) {
+        if (!task.pendingKey) task.pendingKey = fileKey(task.pending);
+        if ([task.pendingKey isEqual:key]) return YES;
+    }
+    for (JMDTab *tab in _tabs) {
+        if (!tab.key) tab.key = fileKey(tab.url);
+        if (![tab.key isEqual:key]) continue;
+        if (!self.multiple) [self cancelLoads];
+        [self selectTab:[_tabs indexOfObjectIdenticalTo:tab]];
+        return YES;
+    }
+    return NO;
+}
+- (void)openURL:(NSURL *)url {
     if (!url.isFileURL || !url.fileSystemRepresentation) {
-        jmd_fail(_state, ticket);
-        _pendingURL = nil;
         [self showError:@"请选择本地 Markdown 文件。"];
         return;
     }
+    if (!_style) _style = [[JMDStyle alloc] initWithDefaults:_defaults];
+    if (self.multiple && [self activateURL:url]) return;
+    if (!self.multiple) [self cancelLoads];
+    JMDTab *task = self.multiple || !_tab ? [JMDTab new] : _tab;
+    uint64_t ticket = jmd_begin(task.state);
+    task.ticket = ticket;
+    task.pending = url;
+    task.pendingKey = nil;
+    [_pending addObject:task];
+    _activatePending = YES;
     __weak JMDReader *weakSelf = self;
+    __weak JMDTab *weakTab = task;
     JMDStyle *style = _style;
     [_loads addOperationWithBlock:^{
         @autoreleasepool {
@@ -120,17 +187,34 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
             doc.styles = nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 JMDReader *reader = weakSelf;
+                JMDTab *tab = weakTab;
+                BOOL current = reader && tab && tab.ticket == ticket && tab.pending;
+                // The Rust side consumes the result even after cancellation.
+                if (loaded && !jmd_accept(current ? tab.state : NULL, ticket, loaded,
+                        current && tab == reader->_tab ? reader.displayAnchor : 0)) return;
+                if (!current) return;
+                [reader->_pending removeObjectIdenticalTo:tab];
+                tab.pending = nil;
                 if (!loaded) {
-                    if (reader && jmd_fail(reader->_state, ticket)) {
-                        reader->_pendingURL = nil;
-                        [reader showError:doc.error];
-                    }
+                    if (jmd_fail(tab.state,ticket)) [reader showError:doc.error];
                     return;
                 }
-                // Consume even a stale result. A failed switch leaves the old view intact.
-                if (!jmd_accept(reader ? reader->_state : NULL, ticket, loaded, reader.displayAnchor)) return;
-                reader->_pendingURL = nil;
-                [reader display:doc url:url];
+                tab.url = url;
+                tab.key = tab.pendingKey;
+                tab.document = doc;
+                tab.source = NO;
+                tab.anchor = jmd_resume(tab.state);
+                tab.selection = NSMakeRange(tab.anchor,0);
+                if (![reader->_tabs containsObject:tab]) [reader->_tabs addObject:tab];
+                // Show the first usable window promptly. For a batch, avoid
+                // laying out intermediate tabs, or stealing focus after the
+                // user has selected a different document.
+                if (!reader->_active || (reader->_activatePending && !reader->_pending.count)) {
+                    [reader displayTab:tab];
+                } else {
+                    [reader rememberRecent:url];
+                    [reader refreshTabs];
+                }
             });
         }
     }];
@@ -187,6 +271,8 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
 
     __weak JMDReader *weak = self;
     _header = [JMDHeader new];
+    _header.onSelectTab = ^(NSUInteger i) { [weak selectTab:i]; };
+    _header.onCloseTab = ^(NSUInteger i) { [weak closeTab:i]; };
     _header.onCommand = ^(NSButton *button) { [weak performCommand:button]; };
     _outline = [JMDOutlineRail new];
     _outline.nextKeyView = _text;
@@ -219,8 +305,11 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
         dispatch_async(dispatch_get_main_queue(), ^{ [weak systemAppearanceChanged]; });
     };
     _window.onEscape = ^BOOL { return [weak escape]; };
+    _window.onDragFeedback = ^(BOOL active) { [weak showDrop:active]; };
     _window.onFiles = ^(NSArray *files) {
-        [NSApp.delegate application:NSApp openURLs:files];
+        if ([NSApp.delegate isKindOfClass:JMDApplication.class])
+            [(JMDApplication *)NSApp.delegate openFiles:files from:weak];
+        else [weak openRelated:files.firstObject];
     };
     [_window registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     [_text unregisterDraggedTypes];
@@ -229,18 +318,158 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     [events addObserver:self selector:@selector(updateInset:) name:NSViewFrameDidChangeNotification object:_scroll.contentView];
     _scroll.contentView.postsFrameChangedNotifications = YES;
     _scroll.contentView.postsBoundsChangedNotifications = YES;
+    [events addObserver:self selector:@selector(updateWelcome:) name:@"JMDRecentChanged" object:_defaults];
     [events addObserver:self selector:@selector(settingsChanged:) name:JMDPreferencesChanged object:_defaults];
     [self applyColors];
     [self layout];
 }
 
-- (void)display:(JMDDocument *)doc url:(NSURL *)url {
-    if (!_window) [self createWindow];
-    _active = doc;
+- (void)showHome:(id)sender {
+    [self cancelLoads];
+    if (!_window) {
+        _style = [[JMDStyle alloc] initWithDefaults:_defaults];
+        [self createWindow];
+    }
+    if (!_welcome) {
+        _welcome = [JMDWelcome new];
+        __weak JMDReader *weak = self;
+        _welcome.onFile = ^{ [NSApp sendAction:@selector(choose:) to:NSApp.delegate from:weak]; };
+        _welcome.onFolder = ^{ [weak chooseFolder:nil]; };
+        _welcome.onRecent = ^(NSURL *url) { [weak openRelated:url]; };
+        [_canvas addSubview:_welcome positioned:NSWindowBelow relativeTo:_workspace];
+    }
+    [self rememberTab];
+    _home = YES;
+    _panel.hidden = YES;
+    _scroll.findBarVisible = NO;
+    _focused = _revealed = _treeVisible = _canvas.focused = NO;
+    [_canvas updateTrackingAreas];
+    _window.title = @"JustMD";
+    _window.representedURL = nil;
+    _workspace.currentURL = nil;
+    [self updateWelcome:nil];
+    [self layout];
+    [_window makeFirstResponder:_welcome];
+    [_window makeKeyAndOrderFront:nil];
+}
+- (void)updateWelcome:(NSNotification *)note {
+    if (_home) [_welcome updateStyle:_style paths:[_defaults stringArrayForKey:@"recent"] ?: @[]
+                         showRecent:![_defaults boolForKey:@"hideRecent"]];
+}
+- (void)resumeDocument:(id)sender {
+    if (_tab && _home) [self selectTab:self.currentIndex];
+}
+
+- (void)updateSample {
+    if (!_home || !self.appearanceOpen) return;
+    if (!_sample) {
+        _sample = [JMDTextView scrollableTextView];
+        _sample.drawsBackground = NO;
+        _sample.hasVerticalScroller = YES;
+        JMDTextView *view = _sample.documentView;
+        view.drawsBackground = NO;
+        view.editable = view.selectable = NO;
+        view.textContainerInset = NSMakeSize(26,38);
+        [view unregisterDraggedTypes];
+        [_canvas addSubview:_sample positioned:NSWindowBelow relativeTo:_panel];
+    }
+    // A local type specimen doesn't open a session or touch recent files.
+    NSMutableAttributedString *content = [NSMutableAttributedString new];
+    void (^line)(NSString *, uint32_t) = ^(NSString *s, uint32_t flags) {
+        [content appendAttributedString:[[NSAttributedString alloc] initWithString:s
+            attributes:[self.style attributes:flags]]];
+    };
+    line(@"沿着海岸线散步\n",1);
+    line(@"清晨六点，潮水刚退。我们沿着海岸往北走，沙滩上留下两行脚印。\n",0);
+    line(@"从灯塔到旧码头\n",2);
+    line(@"穿过松林，",0);
+    line(@"白色灯塔",8);
+    line(@"从树梢后面露出来。渔船停在避风的一侧，船舷上印着 ",0);
+    line(@"North Bay",16);
+    line(@"。\n",0);
+    line(@"海风吹过栈桥，能听见缆绳轻轻敲着桅杆。\n",64);
+    line(@"潮汐笔记\n",3);
+    line(@"下一次低潮在 ",0);
+    line(@"18:40",32);
+    line(@"。回程前，记得给沿途的礁石拍一张照片。",0);
+    [[_sample.documentView textStorage] setAttributedString:content];
+}
+- (void)toggleAppearance:(id)sender {
+    BOOL close = self.appearanceOpen;
+    NSUInteger anchor = _home ? 0 : self.topOffset;
+    if (!_panel) {
+        _panel = [JMDAppearancePanel new];
+        __weak JMDReader *weak = self;
+        _panel.onChange = ^(NSString *key, NSInteger value) { [weak setPreference:key value:value]; };
+        _panel.onClose = ^{ [weak toggleAppearance:nil]; };
+        [_canvas addSubview:_panel positioned:NSWindowBelow relativeTo:_header];
+    }
+    _panel.hidden = close;
+    if (!close) {
+        [_panel updateStyle:_style defaults:_defaults];
+        [self updateSample];
+    }
+    [self layout];
+    if (!_home) [self scrollTo:anchor];
+    if (close) [_window makeFirstResponder:_home ? (NSView *)_welcome : _text];
+    else [_panel focusCloseButton];
+}
+- (void)showDrop:(BOOL)visible {
+    if (visible && !_overlay) {
+        _overlay = [JMDDropOverlay new];
+        [_canvas addSubview:_overlay];
+    }
+    _overlay.ink = _style.accent;
+    _overlay.frame = NSMakeRect(0,0,NSWidth(_canvas.bounds),NSHeight(_canvas.bounds)-(_focused ? 0 : 38));
+    _overlay.hidden = !visible;
+}
+
+- (void)refreshTabs {
+    [_header setTabs:self.multiple ? self.tabURLs : @[] current:self.currentIndex];
+}
+- (void)selectTab:(NSUInteger)index {
+    if (index >= _tabs.count) return;
+    _activatePending = NO;
+    if (_window.miniaturized) [_window deminiaturize:nil];
+    if (_tabs[index] != _tab || _home) [self displayTab:_tabs[index]];
+    else [_window makeKeyAndOrderFront:nil];
+}
+- (void)closeTab:(NSUInteger)index {
+    if (index >= _tabs.count) return;
+    BOOL active = _tab == _tabs[index];
+    [_tabs removeObjectAtIndex:index];
+    if (!active) { [self refreshTabs]; return; }
+    if (_tabs.count) { [self selectTab:MIN(index,_tabs.count-1)]; return; }
+    _active = nil;
+    _tab = nil;
     _showingSource = NO;
     _text.markup = nil;
+    _text.string = @"";
+    [_outline setTitles:@[] levels:@[]];
+    [self showHome:nil];
+}
+- (void)rememberTab {
+    if (!_tab || _home) return;
+    _tab.anchor = self.topOffset;
+    _tab.selection = _text.selectedRange;
+    _tab.source = _showingSource;
+}
+- (void)displayTab:(JMDTab *)tab {
+    if (!_window) [self createWindow];
+    if (_tab != tab) [self rememberTab];
+    _scroll.findBarVisible = NO;
+    if (_home) _panel.hidden = YES;
+    _home = NO;
+    _tab = tab;
+    JMDDocument *doc = tab.document;
+    NSURL *url = tab.url;
+    _active = doc;
+    _showingSource = tab.source;
+    _text.markup = nil;
     if (doc.style != _style) [self restyle];
-    else [doc.markup styleBody:doc.body style:_style width:_pageWidth];
+    else if (!doc.prepared) [doc.markup styleBody:doc.body style:_style width:_pageWidth];
+    else [doc.markup resizeImages:doc.body width:_pageWidth view:nil];
+    doc.prepared = YES;
     __weak JMDReader *weak = self;
     __weak JMDDocument *owner = doc;
     doc.markup.imageReady = ^(NSRange range) { [weak pictureLoaded:range document:owner]; };
@@ -249,24 +478,30 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     _header.filename.stringValue = url.lastPathComponent;
     _header.filename.toolTip = url.path;
     _workspace.currentURL = url;
-    if (_treeVisible && NSWidth(_canvas.bounds) < 768) [self showTree:NO];
+    if (NSWidth(_canvas.bounds)<768) _treeVisible = NO;
     [_outline setTitles:[doc.headings valueForKey:@"title"] levels:[doc.headings valueForKey:@"level"]];
-    [_text.textStorage setAttributedString:doc.body];
-    _text.markup = doc.markup;
+    NSAttributedString *body = tab.source ? [[NSAttributedString alloc] initWithString:self.sourceText
+        attributes:_style.sourceAttributes] : doc.body;
+    [_text.textStorage setAttributedString:body];
+    if (!tab.source) _text.markup = doc.markup;
     NSMutableString *format = [NSMutableString new];
-    jmd_status(_state, &_characters, &_minutes, (__bridge void *)format, copyText);
+    jmd_status(tab.state, &_characters, &_minutes, (__bridge void *)format, copyText);
     _format = format.copy;
-    [self updateControls];
+    [self refreshTabs];
+    [self layout];
     [_window makeFirstResponder:_text];
     [_window makeKeyAndOrderFront:nil];
-    NSUInteger pos = jmd_resume(_state);
-    _text.selectedRange = NSMakeRange(pos, 0);
-    [self scrollTo:pos];
+    _text.selectedRange = tab.selection;
+    [self scrollTo:tab.anchor];
     [self scrolled:nil];
+    [self rememberRecent:url];
+}
+- (void)rememberRecent:(NSURL *)url {
     NSMutableArray *recent = [[_defaults stringArrayForKey:@"recent"] mutableCopy] ?: [NSMutableArray array];
     [recent removeObject:url.path];
     [recent insertObject:url.path atIndex:0];
     [_defaults setObject:[recent subarrayWithRange:NSMakeRange(0, MIN(5, recent.count))] forKey:@"recent"];
+    [NSNotificationCenter.defaultCenter postNotificationName:@"JMDRecentChanged" object:_defaults];
 }
 
 - (void)applyColors {
@@ -288,7 +523,7 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     _active.style = _style;
     _active.styles = [NSMutableDictionary dictionary];
     [_active.body beginEditing];
-    jmd_restyle(_state, (__bridge void *)_active, apply);
+    jmd_restyle(_tab.state, (__bridge void *)_active, apply);
     [_active.body endEditing];
     _active.styles = nil;
     [_active.markup styleBody:_active.body style:_style width:_pageWidth];
@@ -308,13 +543,21 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
 
 - (void)settingsChanged:(NSNotification *)note {
     NSString *key = note.userInfo[@"key"];
+    if ([key isEqual:@"multiTab"]) {
+        [self cancelLoads];
+        if (!self.multiple) {
+            [_tabs removeAllObjects];
+            if (_tab) [_tabs addObject:_tab];
+        }
+        [self refreshTabs];
+    }
     BOOL style = !key || [@[@"palette", @"fontSize", @"family", @"lineHeight", @"paragraph"] containsObject:key];
     BOOL reflow = style || [key isEqual:@"width"] || [key isEqual:@"customWidth"];
     NSUInteger top = reflow ? self.topOffset : 0;
     NSRange selection = _text.selectedRange;
     if (style) {
         _style = [[JMDStyle alloc] initWithDefaults:_defaults];
-        if (_active) {
+        if (_active && !_home) {
             [self restyle];
             if (_showingSource) [_text.textStorage setAttributes:_style.sourceAttributes range:NSMakeRange(0,_text.string.length)];
             else [_text.textStorage setAttributedString:_active.body];
@@ -322,11 +565,15 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
         }
     }
     if (style || [key isEqual:@"paper"]) [self applyColors];
+    if (self.appearanceOpen) [_panel updateStyle:_style defaults:_defaults];
+    if (style || [key isEqual:@"hideRecent"]) [self updateWelcome:nil];
+    if (style) [self updateSample];
     [self layout];
-    if (reflow) [self scrollTo:top];
+    if (reflow && !_home) [self scrollTo:top];
 }
 
 - (void)updateControls {
+    _header.home = _home;
     [_header updateStyle:_style source:_showingSource focused:_focused tree:!_workspace.hidden];
     [_status setCount:_characters style:_style];
     _status.detail = [NSString stringWithFormat:@"约 %lu 分钟\n%@\n正文宽度  %ld px\n%@",_minutes,
@@ -355,7 +602,15 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     // The left gutter is reserved even with the tree closed. Narrow windows
     // overlay the tree. Neither the tree nor the rail can reflow the page.
     BOOL narrow = width < 768;
-    CGFloat left = narrow ? 46 : 196, right = narrow ? 46 : 64;
+    BOOL panel = self.appearanceOpen;
+    // In a narrow window keep the sample above the scrollable controls.
+    CGFloat base = 0;
+    if (panel) {
+        CGFloat h = narrow ? floor(MIN(300,available*.45)) : MIN(490,available-16);
+        _panel.frame = NSMakeRect(8,narrow ? 8 : available-h-8,narrow ? width-16 : 360,h);
+        if (narrow) base = NSMaxY(_panel.frame)+8;
+    }
+    CGFloat left = narrow ? 46 : (panel ? NSMaxX(_panel.frame)+24 : 196), right = narrow ? 46 : 64;
     CGFloat maxWidth = MIN(2200, width-left-right);
     CGFloat preferred = [_defaults integerForKey:@"customWidth"] ?: [_defaults integerForKey:@"width"] ?: 760;
     CGFloat previous = _pageWidth;
@@ -364,27 +619,27 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     CGFloat scrollLeft = MAX(0, 2*_pageLeft+_pageWidth-width);
     // In a narrow window the counter cannot sit in a side gutter. Keep the
     // last visible line above it, including half-way through a long document.
-    _status.hidden = _focused ? ![_defaults boolForKey:@"focusStatus"] : [_defaults boolForKey:@"hideStatus"];
-    CGFloat bottom = narrow && !_status.hidden ? 44 : 0;
+    _status.hidden = _home || panel || (_focused ? ![_defaults boolForKey:@"focusStatus"] : [_defaults boolForKey:@"hideStatus"]);
+    CGFloat bottom = base+(narrow && !_status.hidden ? 44 : 0);
     NSRect frame = NSMakeRect(scrollLeft,bottom,width-scrollLeft,available-bottom);
     if (!NSEqualRects(frame,_scroll.frame)) {
         _scroll.frame = frame;
         [_scroll tile];
     }
     [self updateInset:nil];
-    if (_active && previous != _pageWidth) {
+    if (_active && !_home && previous != _pageWidth) {
         [_active.markup resizeImages:_active.body width:_pageWidth
             view:_text.markup == _active.markup ? _text.textStorage : nil];
     }
-    _paper.hidden = ![_defaults boolForKey:@"paper"];
+    _paper.hidden = _home || ![_defaults boolForKey:@"paper"];
     _paper.frame = NSMakeRect(_pageLeft-20,-2,_pageWidth+40,available+3);
     _treeLimit = narrow ? MIN(460,width-44) : MIN(460,_pageLeft-16);
     CGFloat treeWidth = MIN(_treeLimit, MAX(180, [_defaults integerForKey:@"treeWidth"] ?: 240));
-    _workspace.hidden = !_treeVisible || _focused;
+    _workspace.hidden = !_treeVisible || _focused || panel;
     _workspace.frame = NSMakeRect(0,0,treeWidth,available);
     if (narrow && !_workspace.hidden) _status.hidden = YES;
     [_status setFrameOrigin:NSMakePoint(14+(_workspace.hidden ? 0 : treeWidth),14)];
-    _outline.frame = NSMakeRect(width-262,16,240,available-32);
+    _outline.frame = NSMakeRect(width-262,base+16,240,available-32-base);
     NSInteger mode = [_defaults integerForKey:@"outline"];
     if (_focused) mode = [_defaults boolForKey:@"focusOutline"] ? (mode == 2 ? 0 : mode) : 2;
     if (_outline.mode != mode) {
@@ -393,6 +648,23 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     }
     _grips[0].frame = NSMakeRect(_pageLeft-12,0,8,available);
     _grips[1].frame = NSMakeRect(_pageLeft+_pageWidth+3,0,8,available);
+    _scroll.hidden = _home;
+    _outline.hidden = _home;
+    for (NSView *grip in _grips) grip.hidden = _home || panel;
+    BOOL sample = _home && panel;
+    _welcome.hidden = !_home || sample;
+    CGFloat start = narrow || _workspace.hidden ? 0 : treeWidth;
+    _welcome.frame = NSMakeRect(start,0,width-start,available);
+    _window.backgroundColor = (!_home || sample) && [_defaults boolForKey:@"paper"] ? _style.desk : _style.background;
+    _sample.hidden = !sample;
+    if (sample) {
+        CGFloat margin = narrow ? 12 : NSMaxX(_panel.frame)+20;
+        CGFloat space = width-margin-16;
+        CGFloat page = MIN(_pageWidth+52,space);
+        _sample.frame = NSMakeRect(floor(margin+(space-page)/2),12+base,page,available-24-base);
+        _sample.wantsLayer = YES;
+        _sample.layer.backgroundColor = _style.background.CGColor;
+    }
     _widthHint.frame = NSMakeRect(floor(_pageLeft+_pageWidth/2)-45,available-32,90,24);
     [self updateControls];
 }
@@ -426,13 +698,15 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     [self layout];
 }
 - (void)showTree:(BOOL)visible {
+    if (visible && self.appearanceOpen) [self toggleAppearance:nil];
     if (visible && _focused) [self toggleFocus:nil];
     _treeVisible = visible;
     [self layout];
-    if (!visible) [_window makeFirstResponder:_text];
+    if (!visible) [_window makeFirstResponder:_home ? (NSView *)_welcome : _text];
 }
 - (void)chooseFolder:(id)sender { [_workspace chooseFolder:_window]; }
 - (void)toggleTree:(id)sender {
+    if (self.appearanceOpen) [self toggleAppearance:nil];
     if (!_workspace.rootURL) [self chooseFolder:nil];
     else [self showTree:!_treeVisible];
 }
@@ -441,13 +715,17 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     else [self openURL:url];
 }
 - (BOOL)escape {
-    if (_scroll.findBarVisible) { _scroll.findBarVisible = NO; [_window makeFirstResponder:_text]; }
+    if (self.appearanceOpen) [self toggleAppearance:nil];
+    else if (_home && [_welcome escape]) return YES;
+    else if (_scroll.findBarVisible) { _scroll.findBarVisible = NO; [_window makeFirstResponder:_text]; }
     else if (_focused) [self toggleFocus:nil];
     else if (_treeVisible && NSWidth(_canvas.bounds) < 768) [self showTree:NO];
     else return NO;
     return YES;
 }
 - (void)toggleFocus:(id)sender {
+    if (_home) return;
+    if (self.appearanceOpen) [self toggleAppearance:nil];
     _focused = !_focused;
     _revealed = NO;
     _canvas.focused = _focused;
@@ -468,7 +746,7 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     }
 }
 - (void)scrolled:(NSNotification *)note {
-    if (!_active || _updatingRail || !_text.string.length) return;
+    if (_home || !_active || _updatingRail || !_text.string.length) return;
     _updatingRail = YES;
     NSUInteger pos = self.topOffset;
     if (!_showingSource && _text.markup) [_active.markup loadImagesNear:pos];
@@ -485,9 +763,13 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
 - (void)windowWillClose:(NSNotification *)note {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     if (!_window.zoomed && !(_window.styleMask & NSWindowStyleMaskFullScreen)) [_window saveFrameUsingName:@"NativeReader"];
-    [_loads cancelAllOperations];
-    jmd_close(_state);
-    _pendingURL = nil;
+    [self cancelLoads];
+    [_tabs removeAllObjects];
+    _tab = nil;
+    _panel = nil;
+    _welcome = nil;
+    _overlay = nil;
+    _sample = nil;
     _active = nil;
     _text = nil;
     _scroll = nil;
@@ -509,7 +791,7 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     return MIN([_text characterIndexForInsertionAtPoint:point], _text.string.length);
 }
 - (NSUInteger)displayAnchor {
-    return _showingSource ? jmd_map(_state, self.topOffset, false, false) : self.topOffset;
+    return _showingSource ? jmd_map(_tab.state, self.topOffset, false, false) : self.topOffset;
 }
 - (void)scrollTo:(NSUInteger)offset {
     if (!offset || !_text.string.length) {
@@ -528,9 +810,9 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
 }
 
 - (void)pictureLoaded:(NSRange)range document:(JMDDocument *)owner {
-    if (!owner || owner != _active) return;
+    if (!owner) return;
     [owner.markup refreshPicture:range body:owner.body width:_pageWidth];
-    if (_showingSource) return;
+    if (owner != _active || _showingSource) return;
     NSUInteger top = self.topOffset;
     NSRange selection = _text.selectedRange;
     [_text.textStorage replaceCharactersInRange:range withAttributedString:
@@ -556,7 +838,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 - (BOOL)textView:(NSTextView *)view clickedOnLink:(id)link atIndex:(NSUInteger)charIndex {
     if (_showingSource || view != _text || ![link isKindOfClass:NSNumber.class]) return YES;
     JMDResolved result = {0};
-    jmd_resolve_link(_state, [link unsignedIntegerValue], &result, resolved);
+    jmd_resolve_link(_tab.state, [link unsignedIntegerValue], &result, resolved);
     switch (result.kind) {
         case 1: [self jumpToHeading:result.heading]; break;
         case 2: [self openRelated:[NSURL fileURLWithPath:result.value]]; break;
@@ -576,28 +858,30 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 }
 
 - (void)copyCode:(id)sender {
+    if (_home) return;
     if (![_text copyCodeAt:_text.selectedRange.location to:NSPasteboard.generalPasteboard]) NSBeep();
 }
 
 - (NSString *)sourceText {
+    if (!_tab) return @"";
     NSMutableString *source = [NSMutableString new];
-    jmd_source(_state, (__bridge void *)source, copyText);
+    jmd_source(_tab.state, (__bridge void *)source, copyText);
     return source;
 }
 - (void)copySource:(id)sender {
-    if (!_active) return;
+    if (!_active || _home) return;
     [NSPasteboard.generalPasteboard clearContents];
     [NSPasteboard.generalPasteboard setString:self.sourceText forType:NSPasteboardTypeString];
 }
 
 - (void)toggleSource:(id)sender {
-    if (!_active) return;
+    if (!_active || _home) return;
     BOOL source = !_showingSource;
     NSRange selection = _text.selectedRange;
     NSUInteger top = self.topOffset;
-    NSUInteger anchor = top ? jmd_map(_state, top, source, false) : 0;
-    NSUInteger start = jmd_map(_state, selection.location, source, false);
-    NSUInteger end = selection.length ? jmd_map(_state, NSMaxRange(selection), source, true) : start;
+    NSUInteger anchor = top ? jmd_map(_tab.state, top, source, false) : 0;
+    NSUInteger start = jmd_map(_tab.state, selection.location, source, false);
+    NSUInteger end = selection.length ? jmd_map(_tab.state, NSMaxRange(selection), source, true) : start;
     NSAttributedString *body = _active.body;
     if (source) {
         body = [[NSAttributedString alloc] initWithString:self.sourceText attributes:_style.sourceAttributes];
@@ -616,6 +900,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 }
 
 - (void)toggleOutline:(id)sender {
+    if (_home) return;
     if (_focused) [self setPreference:@"focusOutline" value:![_defaults boolForKey:@"focusOutline"]];
     else [self setPreference:@"outline" value:_outline.mode == 1 ? 0 : 1];
 }
@@ -630,6 +915,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 }
 
 - (void)find:(id)sender {
+    if (_home) return;
     NSMenuItem *item = [NSMenuItem new];
     item.tag = NSTextFinderActionShowFindInterface;
     [_text performTextFinderAction:item];
@@ -640,7 +926,9 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     alert.messageText = @"无法打开文档";
     alert.informativeText = message;
     if (_window) [alert beginSheetModalForWindow:_window completionHandler:nil];
-    else {
+    else if (_pending.count) {
+        [alert runModal];
+    } else {
         [alert runModal];
         if (self.didClose) self.didClose(self);
     }

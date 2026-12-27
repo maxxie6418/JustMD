@@ -38,6 +38,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
 - (void)recentFile:(NSMenuItem *)item {
     [self openRelated:[NSURL fileURLWithPath:item.representedObject]];
 }
+- (void)clearRecent:(id)sender {
+    [self.defaults removeObjectForKey:@"recent"];
+    [NSNotificationCenter.defaultCenter postNotificationName:@"JMDRecentChanged" object:self.defaults];
+}
 - (void)toggle:(NSMenu *)menu title:(NSString *)title key:(NSString *)key inverted:(BOOL)inverted {
     NSMenuItem *entry = item(menu,title,self,@selector(selectOption:),nil);
     BOOL value = [self.defaults boolForKey:key];
@@ -74,6 +78,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
 - (NSMenu *)menuForCommand:(JMDCommand)command {
     NSMenu *menu = [NSMenu new];
     if (command == JMDFiles) {
+        if (!self.home) item(menu,@"首页",self,@selector(showHome:),@"H");
+        else if (self.tabURLs.count) item(menu,@"返回文档",self,@selector(resumeDocument:),nil);
         item(menu,@"打开文件…",NSApp.delegate,@selector(choose:),@"o");
         item(menu,@"在新窗口打开…",NSApp.delegate,@selector(openInNewWindow:),@"O");
         NSMenu *recent = submenu(menu,@"打开最近");
@@ -82,16 +88,39 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
             entry.representedObject = path;
             entry.toolTip = path;
         }
+        if (recent.numberOfItems) {
+            [recent addItem:NSMenuItem.separatorItem];
+            item(recent,@"清除最近记录",self,@selector(clearRecent:),nil);
+        } else item(recent,@"暂无最近文档",nil,nil,nil);
         item(menu,@"打开文件夹…",self,@selector(chooseFolder:),nil);
         [menu addItem:NSMenuItem.separatorItem];
-        item(menu,@"拷贝 Markdown 源码",self,@selector(copySource:),@"C");
-        item(menu,@"关闭窗口",self.window,@selector(performClose:),@"w");
+        if (!self.home) item(menu,@"拷贝 Markdown 源码",self,@selector(copySource:),@"C");
+        BOOL tab = !self.home && self.multiple;
+        if (tab) item(menu,@"关闭当前标签",NSApp.delegate,@selector(closeCurrent:),@"w");
+        item(menu,@"关闭窗口",self.window,@selector(performClose:),tab ? @"W" : @"w");
     } else if (command == JMDFocusOptions) {
         [self toggle:menu title:@"字数胶囊" key:@"focusStatus" inverted:NO];
         [self toggle:menu title:@"大纲视图" key:@"focusOutline" inverted:NO];
     } else if (command == JMDPreferences) {
+        [self options:submenu(menu,@"文档打开方式") key:@"multiTab" labels:@[@"单文档",@"多标签"]
+                values:nil current:self.multiple];
+        [self toggle:menu title:@"首页显示最近文档" key:@"hideRecent" inverted:YES];
+        [menu addItem:NSMenuItem.separatorItem];
+        item(menu,@"主题风格…",self,@selector(toggleAppearance:),@",").state = self.appearanceOpen;
         [self themeOptions:menu];
     } else {
+        item(menu,@"主题风格…",self,@selector(toggleAppearance:),@",").state = self.appearanceOpen;
+        if (command == JMDMore) {
+            [self options:submenu(menu,@"文档打开方式") key:@"multiTab" labels:@[@"单文档",@"多标签"]
+                    values:nil current:self.multiple];
+        }
+        if (self.home) {
+            item(menu,@"文档树",self,@selector(toggleTree:),@"b").state = !self.workspace.hidden;
+            if (self.tabURLs.count) item(menu,@"返回文档",self,@selector(resumeDocument:),nil);
+            return menu;
+        }
+        item(menu,@"返回首页",self,@selector(showHome:),@"H");
+        [menu addItem:NSMenuItem.separatorItem];
         [self options:submenu(menu,@"正文宽度") key:@"width"
             labels:@[@"窄    600 px",@"标准    760 px",@"宽    960 px",@"全宽"]
             values:@[@600,@760,@960,@2200] current:[self.defaults integerForKey:@"customWidth"] ? -1 :

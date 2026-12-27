@@ -2,7 +2,7 @@
 #import "OutlineRail.h"
 #import "Workspace.h"
 
-// Each window owns an independent Rust reader and serial loading queue.
+// One serial loading queue per window, one Rust reader per open tab.
 @interface JMDReader : NSObject <NSWindowDelegate,NSTextViewDelegate>
 @property(nonatomic, readonly) JMDWindow *window;
 @property(nonatomic, readonly) JMDTextView *text;
@@ -13,12 +13,21 @@
 @property(nonatomic, readonly) NSOperationQueue *loads;
 @property(nonatomic, readonly) NSURL *pendingURL;
 @property(nonatomic, readonly) BOOL showingSource, focused;
+@property(nonatomic, readonly) BOOL home, multiple, appearanceOpen;
+@property(nonatomic, readonly) NSArray<NSURL *> *tabURLs;
+@property(nonatomic, readonly) NSUInteger currentIndex;
 @property(nonatomic, readonly) JMDStyle *style;
 @property(nonatomic, readonly) NSUserDefaults *defaults;
 @property(nonatomic, copy) void (^didClose)(JMDReader *);
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults;
 - (void)openURL:(NSURL *)url;
 - (void)openRelated:(NSURL *)url;
+- (BOOL)activateURL:(NSURL *)url;
+- (void)selectTab:(NSUInteger)index;
+- (void)closeTab:(NSUInteger)index;
+- (void)showHome:(id)sender;
+- (void)resumeDocument:(id)sender;
+- (void)toggleAppearance:(id)sender;
 - (void)showError:(NSString *)message;
 - (NSString *)sourceText;
 - (void)copySource:(id)sender;
@@ -41,9 +50,15 @@
 
 @interface JMDApplication : NSObject <NSApplicationDelegate>
 @property(nonatomic, readonly) NSArray<JMDReader *> *readers;
+- (instancetype)initWithDefaults:(NSUserDefaults *)defaults;
 - (void)open:(NSURL *)url replacing:(JMDReader *)target;
 - (void)choose:(id)sender;
 - (void)openInNewWindow:(id)sender;
+- (void)openFiles:(NSArray<NSURL *> *)files from:(JMDReader *)target;
+- (void)showHome:(id)sender;
+- (void)closeCurrent:(id)sender;
+- (void)cycleTabs:(id)sender;
+- (void)toggleAppearance:(id)sender;
 - (void)copySource:(id)sender;
 - (void)toggleSource:(id)sender;
 - (void)toggleOutline:(id)sender;

@@ -344,6 +344,13 @@ fn populate(
     Ok((offsets, grids))
 }
 
+// Non-active tabs retain the document, not a hidden RichEdit window.
+pub struct Bookmark {
+    source: bool,
+    top: usize,
+    selection: Range<usize>,
+}
+
 pub struct View {
     edit: HWND,
     offsets: Offsets,
@@ -362,6 +369,25 @@ impl Drop for View {
 }
 
 impl View {
+    pub fn bookmark(&self) -> Bookmark {
+        Bookmark {
+            source: self.offsets.source(),
+            top: self.first_char(),
+            selection: self.selection(),
+        }
+    }
+
+    pub fn reopen(
+        parent: HWND,
+        doc: &ReadingDocument,
+        prefs: Preferences,
+        mark: &Bookmark,
+    ) -> Result<Self> {
+        let view = Self::prepare(parent, doc, mark.source, prefs)?;
+        view.restore(mark.top, mark.selection.clone());
+        Ok(view)
+    }
+
     pub fn prepare(
         parent: HWND,
         doc: &ReadingDocument,
@@ -662,10 +688,15 @@ fn rich_edit_renders_and_selects_read_only_unicode_without_showing_a_window() {
     std::fs::write(&path, "# 🧭\r\n\r\n**正文**\r\n").unwrap();
     let doc = ReadingDocument::open(&path).unwrap();
     crate::host::with_window(|parent, _| {
+        crate::home::check_hidden(parent)?;
         let read = View::prepare(parent, &doc, false, Preferences::default())?;
         let term = "正文".encode_utf16().chain([0]).collect::<Vec<_>>();
         assert!(read.find(&term, FR_DOWN));
         assert_eq!(read.selection(), 3..5);
+        let saved=read.bookmark();
+        let restored=View::reopen(parent,&doc,Preferences::default(),&saved)?;
+        assert_eq!(restored.selection(),3..5);
+        drop(restored);
         assert!(read.find(&term, FINDREPLACE_FLAGS(0)));
         read.layout(
             parent,

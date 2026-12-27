@@ -1,5 +1,7 @@
 #import "Reader.h"
 #import "Markup.h"
+#import "Welcome.h"
+#import "AppearancePanel.h"
 
 static NSURL *directory;
 static NSString *suite;
@@ -117,7 +119,8 @@ static void checkAppearance(JMDReader *reader) {
 }
 
 static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
-    JMDApplication *app = [JMDApplication new];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    JMDApplication *app = [[JMDApplication alloc] initWithDefaults:defaults];
     NSApp.delegate = app;
     __block BOOL closingLast = NO;
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification
@@ -125,7 +128,27 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
             check(closingLast && !app.readers.count, "terminate after last window");
             finish(NULL);
         }];
-    [app application:NSApp openURLs:@[html, first, first, second]];
+    [app applicationDidFinishLaunching:[NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification
+                                                                    object:NSApp]];
+    JMDReader *home = app.readers.firstObject;
+    check(home.home && !home.pendingURL && !home.window.representedURL && home.status.hidden,
+          "no-argument launch presents home without a file panel");
+    [home.window.contentView layoutSubtreeIfNeeded];
+    check([home.window.firstResponder isKindOfClass:JMDWelcome.class] &&
+          [home.header button:JMDFind].hidden, "home focus and header");
+    [home toggleAppearance:nil];
+    check(home.appearanceOpen && !home.tabURLs.count, "appearance example is not an open file");
+    [home.window setContentSize:NSMakeSize(410,520)];
+    NSView *panel = nil, *sample = nil;
+    for (NSView *view in home.window.contentView.subviews) {
+        if ([view isKindOfClass:JMDAppearancePanel.class]) panel = view;
+        if ([view isKindOfClass:NSScrollView.class] && !view.hidden) sample = view;
+    }
+    check(panel && sample && !NSIntersectsRect(panel.frame,sample.frame), "compact home example clears panel");
+    check(home.window.onEscape() && !home.appearanceOpen, "escape from theme panel");
+    [home.window setContentSize:NSMakeSize(1160,760)];
+    home.window.onFiles(@[html,first,first,second]);
+    check(app.readers.firstObject == home, "drop reuses home window");
     check(app.readers.count == 2, "coalesce pending Finder requests and skip HTML");
     dispatch_group_t done = dispatch_group_create();
     for (JMDReader *reader in app.readers) {
@@ -145,8 +168,47 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
         [a.window close];
         check(app.readers.count == 1 && app.readers.firstObject == b
               && [b.text.string hasPrefix:@"新文档"], "close one window");
-        closingLast = YES;
-        [b.window close];
+        [b setPreference:@"multiTab" value:1];
+        [b toggleSource:nil];
+        NSRange selection = [b.text.string rangeOfString:@"最终正文"];
+        b.text.selectedRange = selection;
+        NSURL *snapshot = fixture(@"多标签.md", @"# 原有版本\n\n测试");
+        b.window.onFiles(@[first,snapshot,first]);
+        [b.loads addOperationWithBlock:^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                check(app.readers.count == 1 && b.tabURLs.count == 3 && b.currentIndex == 2,
+                      "multi-file drop deduplicates tabs");
+                fixture(@"多标签.md", @"# 另一个版本");
+                [app application:NSApp openURLs:@[second]];
+                check(b.currentIndex == 0 && b.showingSource && NSEqualRanges(b.text.selectedRange,selection),
+                      "Finder switches back to source tab and its selection");
+                [b selectTab:1];
+                [b jumpToHeading:2];
+                CGFloat y = NSMinY(b.text.visibleRect);
+                check(y > 0, "scroll in tab");
+                [b selectTab:2];
+                check([b.text.string hasPrefix:@"原有版本"], "switching tabs preserves in-memory version");
+                [b showHome:nil];
+                [b setPreference:@"palette" value:8];
+                [b resumeDocument:nil];
+                check(!b.home && b.style.dark && b.tabURLs.count == 3, "home round trip");
+                [b selectTab:1];
+                check(fabs(NSMinY(b.text.visibleRect)-y) < 50 && !b.showingSource, "restore tab position");
+                [b toggleAppearance:nil];
+                check(b.appearanceOpen && b.text.textContainer.containerSize.width <= 710, "panel leaves article readable");
+                [b toggleAppearance:nil];
+                [b closeTab:1];
+                check(b.currentIndex == 1 && [b.sourceText containsString:@"原有版本"], "close selects next tab");
+                [b setPreference:@"multiTab" value:0];
+                check(b.tabURLs.count == 1 && b.currentIndex == 0 && [b.tabURLs.firstObject isEqual:snapshot],
+                      "single-document mode retains current tab");
+                [b setPreference:@"multiTab" value:1];
+                [app closeCurrent:nil];
+                check(b.home && !b.tabURLs.count && !b.sourceText.length, "closing final tab returns home");
+                closingLast = YES;
+                [b.window close];
+            });
+        }];
     });
 }
 
@@ -401,6 +463,7 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
     NSURL *second = fixture(@"另一篇.markdown", last);
     NSURL *html = fixture(@"跳过.html", @"<p>unsupported</p>");
     [self openURL:first];
+    check(!self.home && !self.window, "direct open skips home");
     [self afterLoads:^{
         check(self.errors == 0 && [self.window.title isEqual:first.lastPathComponent], "first title");
         check([self.sourceText isEqual:source], "original source");

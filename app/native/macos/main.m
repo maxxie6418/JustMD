@@ -14,12 +14,15 @@ int main(void) {
         NSApp.delegate = reader;
         NSMenu *bar = [NSMenu new];
         NSMenu *app = section(bar, @"JustMD Native");
+        [app addItemWithTitle:@"主题风格…" action:@selector(toggleAppearance:) keyEquivalent:@","].target = reader;
         [app addItemWithTitle:@"退出原生预览" action:@selector(terminate:) keyEquivalent:@"q"];
         NSMenu *file = section(bar, @"文件");
+        [file addItemWithTitle:@"首页" action:@selector(showHome:) keyEquivalent:@"H"].target = reader;
         [file addItemWithTitle:@"打开…" action:@selector(choose:) keyEquivalent:@"o"].target = reader;
         [file addItemWithTitle:@"在新窗口打开…" action:@selector(openInNewWindow:) keyEquivalent:@"O"].target = reader;
         [file addItemWithTitle:@"打开文件夹…" action:@selector(chooseFolder:) keyEquivalent:@""].target = reader;
-        [file addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"w"];
+        [file addItemWithTitle:@"关闭文档" action:@selector(closeCurrent:) keyEquivalent:@"w"].target = reader;
+        [file addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"W"];
         NSMenu *edit = section(bar, @"编辑");
         [edit addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
         [edit addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];
@@ -46,6 +49,13 @@ int main(void) {
             item.tag = i == 0 ? 1 : i == 1 ? -1 : 0;
         }
         NSMenu *windows = section(bar, @"窗口");
+        for (NSInteger direction = -1; direction <= 1; direction += 2) {
+            NSMenuItem *tab = [windows addItemWithTitle:direction < 0 ? @"上一个标签" : @"下一个标签"
+                action:@selector(cycleTabs:) keyEquivalent:@"\t"];
+            tab.target = reader;
+            tab.tag = direction;
+            tab.keyEquivalentModifierMask = NSEventModifierFlagControl | (direction < 0 ? NSEventModifierFlagShift : 0);
+        }
         [windows addItemWithTitle:@"最小化" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
         [windows addItemWithTitle:@"缩放" action:@selector(performZoom:) keyEquivalent:@""];
         NSApp.windowsMenu = windows;

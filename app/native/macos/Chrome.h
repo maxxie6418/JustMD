@@ -8,11 +8,20 @@ typedef NS_ENUM(NSInteger, JMDCommand) {
 @interface JMDWindow : NSWindow
 @property(nonatomic, copy) BOOL (^onEscape)(void);
 @property(nonatomic, copy) void (^onFiles)(NSArray<NSURL *> *files);
+@property(nonatomic, copy) void (^onDragFeedback)(BOOL visible);
+@end
+
+@interface JMDDropOverlay : NSView
+@property(nonatomic) NSColor *ink;
 @end
 
 @interface JMDHeader : NSView
 @property(nonatomic, readonly) NSView *exitPill;
 @property(nonatomic, readonly) NSTextField *filename;
+@property(nonatomic) BOOL home;
+@property(nonatomic, copy) void (^onSelectTab)(NSUInteger index);
+@property(nonatomic, copy) void (^onCloseTab)(NSUInteger index);
+- (void)setTabs:(NSArray<NSURL *> *)urls current:(NSUInteger)index;
 @property(nonatomic, copy) void (^onCommand)(NSButton *);
 - (NSButton *)button:(JMDCommand)command;
 - (void)updateStyle:(JMDStyle *)style source:(BOOL)source focused:(BOOL)focus tree:(BOOL)tree;

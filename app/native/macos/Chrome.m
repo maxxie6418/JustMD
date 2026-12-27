@@ -15,13 +15,37 @@
     return files;
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    return [self files:sender].count ? NSDragOperationCopy : NSDragOperationNone;
+    BOOL canOpen = [self files:sender].count > 0;
+    if (self.onDragFeedback) self.onDragFeedback(canOpen);
+    return canOpen ? NSDragOperationCopy : NSDragOperationNone;
 }
+- (void)draggingExited:(id<NSDraggingInfo>)sender { if (self.onDragFeedback) self.onDragFeedback(NO); }
+- (void)draggingEnded:(id<NSDraggingInfo>)sender { [self draggingExited:sender]; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    [self draggingExited:sender];
     NSArray *files = [self files:sender];
     if (!files.count || !self.onFiles) return NO;
     self.onFiles(files);
     return YES;
+}
+@end
+
+@implementation JMDDropOverlay
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)drawRect:(NSRect)rect {
+    NSRect box = NSInsetRect(self.bounds,NSWidth(self.bounds)*.18,NSHeight(self.bounds)*.18);
+    NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:box xRadius:16 yRadius:16];
+    [clip addClip];
+    [[_ink colorWithAlphaComponent:.045] setFill];
+    NSRectFillUsingOperation(box,NSCompositingOperationSourceOver);
+    NSBezierPath *stripes = NSBezierPath.bezierPath;
+    for (CGFloat x=NSMinX(box)-NSHeight(box);x<NSMaxX(box);x+=18) {
+        [stripes moveToPoint:NSMakePoint(x,NSMinY(box))];
+        [stripes relativeLineToPoint:NSMakePoint(NSHeight(box),NSHeight(box))];
+    }
+    stripes.lineWidth = 6;
+    [[_ink colorWithAlphaComponent:.10] setStroke];
+    [stripes stroke];
 }
 @end
 
@@ -60,6 +84,10 @@
     NSView *_mode;
     JMDButton *_leave;
     JMDStyle *_style;
+    NSArray<NSURL *> *_tabs;
+    NSUInteger _currentTab;
+    NSButton *_switcher;
+    NSMutableArray<NSView *> *_chips;
 }
 - (JMDButton *)add:(NSString *)symbol title:(NSString *)title hint:(NSString *)hint parent:(NSView *)parent {
     JMDButton *b = [[JMDButton alloc] initWithFrame:NSZeroRect];
@@ -111,6 +139,12 @@
         _filename.lineBreakMode = NSLineBreakByTruncatingMiddle;
         [self addSubview:_filename];
         [self addSubview:_status];
+        _switcher = [NSButton buttonWithTitle:@"" target:self action:@selector(switcher:)];
+        _switcher.bordered = NO;
+        _switcher.hidden = YES;
+        _switcher.font = [NSFont systemFontOfSize:12];
+        [self addSubview:_switcher];
+        _chips = [NSMutableArray array];
     }
     return self;
 }
@@ -123,8 +157,111 @@
     if (self.onCommand) self.onCommand(sender);
 }
 - (NSButton *)button:(JMDCommand)command { return _buttons[command]; }
+- (void)setHome:(BOOL)home {
+    if (_home == home) return;
+    _home = home;
+    self.needsLayout = YES;
+}
+- (void)setTabs:(NSArray<NSURL *> *)urls current:(NSUInteger)index {
+    _currentTab = index;
+    if (index < urls.count) {
+        _switcher.title = [NSString stringWithFormat:@"%lu ▾",urls.count];
+        _switcher.toolTip = [NSString stringWithFormat:@"打开的文档 · %@", urls[index].lastPathComponent];
+        [_switcher setAccessibilityLabel:_switcher.toolTip];
+    }
+    self.needsLayout = YES;
+    if ([_tabs isEqualToArray:urls]) return;
+    _tabs = urls.copy;
+    for (NSView *chip in _chips) [chip removeFromSuperview];
+    [_chips removeAllObjects];
+    for (NSUInteger i=0;i<_tabs.count;i++) {
+        NSView *chip = [NSView new];
+        chip.wantsLayer = YES;
+        chip.layer.cornerRadius = 5;
+        chip.layer.borderWidth = 1;
+        NSURL *url = _tabs[i];
+        JMDButton *tab = [JMDButton new];
+        tab.title = url.lastPathComponent;
+        tab.target = self;
+        tab.action = @selector(selectTab:);
+        tab.bezelStyle = NSBezelStyleRegularSquare;
+        tab.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        tab.font = [NSFont systemFontOfSize:12];
+        tab.toolTip = url.path;
+        tab.alignment = NSTextAlignmentLeft;
+        tab.bordered = NO;
+        tab.tag = i;
+        NSString *label = [@"关闭 " stringByAppendingString:url.lastPathComponent];
+        JMDButton *close = [JMDButton new];
+        close.image = [NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:label];
+        close.imagePosition = NSImageOnly;
+        close.bezelStyle = NSBezelStyleRegularSquare;
+        close.target = self;
+        close.action = @selector(closeTab:);
+        close.bordered = NO;
+        close.imageScaling = NSImageScaleProportionallyDown;
+        close.toolTip = label;
+        close.tag = i;
+        [chip addSubview:tab];
+        [chip addSubview:close];
+        [self addSubview:chip];
+        [_chips addObject:chip];
+    }
+}
+- (void)selectTab:(id)sender { if (_onSelectTab) _onSelectTab([sender tag]); }
+- (void)closeTab:(id)sender { if (_onCloseTab) _onCloseTab([sender tag]); }
+- (void)switcher:(NSButton *)sender {
+    NSMenu *menu = [NSMenu new];
+    NSCountedSet *names = [[NSCountedSet alloc] initWithArray:[_tabs valueForKey:@"lastPathComponent"]];
+    for (NSUInteger i=0;i<_tabs.count;i++) {
+        NSString *name = _tabs[i].lastPathComponent;
+        if ([names countForObject:name] > 1) name = _tabs[i].path.stringByAbbreviatingWithTildeInPath;
+        NSMenuItem *entry = [menu addItemWithTitle:name action:@selector(selectTab:) keyEquivalent:@""];
+        entry.tag = i;
+        entry.state = i == _currentTab;
+        entry.target = self;
+        entry.toolTip = _tabs[i].path;
+    }
+    [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *close = [menu addItemWithTitle:@"关闭当前标签" action:@selector(closeTab:) keyEquivalent:@"w"];
+    close.tag = _currentTab;
+    close.target = self;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,-4) inView:sender];
+}
+- (void)layoutTabs:(NSRect)bounds {
+    BOOL tabs = _tabs.count && !_home;
+    _switcher.hidden = !tabs;
+    _filename.hidden = _home || tabs;
+    if (tabs) {
+        _switcher.frame = NSMakeRect(NSMaxX(bounds)-38,NSMinY(bounds),38,26);
+        _switcher.contentTintColor = _style.secondary;
+    }
+    // Always keep the active tab in the visible run. In compact windows
+    // the switcher also serves as the full document list.
+    CGFloat room = NSWidth(bounds)-42;
+    NSUInteger count = tabs ? MIN(_tabs.count,(NSUInteger)MAX(0,floor(room/100))) : 0;
+    NSUInteger start = _currentTab < count ? 0 : _currentTab+1-count;
+    CGFloat width = count ? MIN(148,floor((room+5)/count)-5) : 0;
+    for (NSUInteger i=0;i<_chips.count;i++) {
+        NSView *chip = _chips[i];
+        chip.hidden = !count || i < start || i >= start+count;
+        if (chip.hidden) continue;
+        chip.frame = NSMakeRect(NSMinX(bounds)+(i-start)*(width+5),NSMinY(bounds),width,25);
+        BOOL active = i == _currentTab;
+        chip.layer.borderColor = (active ? [_style.accent colorWithAlphaComponent:.36] : _style.separator).CGColor;
+        chip.layer.backgroundColor = (active ? _style.background : _style.chrome).CGColor;
+        JMDButton *tab = (JMDButton *)chip.subviews.firstObject, *close = (JMDButton *)chip.subviews.lastObject;
+        tab.style = close.style = _style;
+        tab.contentTintColor = active ? _style.foreground : _style.secondary;
+        close.contentTintColor = _style.secondary;
+        tab.frame = NSMakeRect(7,0,width-30,25);
+        close.frame = NSMakeRect(width-21,3,18,18);
+        [tab setAccessibilityValue:@(active)];
+    }
+}
 - (void)updateStyle:(JMDStyle *)style source:(BOOL)source focused:(BOOL)focus tree:(BOOL)tree {
     _style = style;
+    self.needsLayout = YES;
     self.layer.backgroundColor = style.background.CGColor;
     _mode.layer.backgroundColor = style.separator.CGColor;
     _filename.textColor = style.secondary;
@@ -148,8 +285,8 @@
     CGFloat x = 80;
     for (NSInteger index = JMDTree; index <= JMDAbout; ++index) {
         JMDButton *button = _buttons[index];
-        button.hidden = (w < 695 && index == JMDAbout) || (w < 624 && index == JMDPreferences)
-            || (w < 540 && index == JMDView);
+        button.hidden = !_home && ((w < 695 && index == JMDAbout) || (w < 624 && index == JMDPreferences)
+            || (w < 540 && index == JMDView));
         if (button.hidden) continue;
         button.frame = NSMakeRect(x, y, index == JMDTree ? 32 : 44, 28);
         x = NSMaxX(button.frame) + 1;
@@ -160,9 +297,12 @@
     _buttons[JMDRead].frame = NSMakeRect(1,1,33,26);
     _buttons[JMDSource].frame = NSMakeRect(34,1,33,26);
     _buttons[JMDFocus].frame = NSMakeRect(w-180,y,32,28);
-    _status.hidden = w < 744;
+    _mode.hidden = _buttons[JMDFind].hidden = _buttons[JMDFocus].hidden = _buttons[JMDMore].hidden = _home;
+    _status.hidden = _home || w < 744;
     _status.frame = NSMakeRect(w-235,y+5,54,19);
-    _filename.frame = NSMakeRect(x+9,y+5,MAX(0,w-(_status.hidden ? 194 : 249)-x),19);
+    CGFloat room = MAX(0,w-(_status.hidden ? 194 : 249)-x);
+    _filename.frame = NSMakeRect(x+9,y+5,room,19);
+    [self layoutTabs:NSMakeRect(x+4,y+1,room+4,25)];
 }
 @end
 

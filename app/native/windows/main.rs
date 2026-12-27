@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod find;
 #[cfg(windows)]
+mod home;
+#[cfg(windows)]
 mod host;
 #[cfg(any(windows, test))]
 mod markdown;
@@ -10,6 +12,8 @@ mod markdown;
 mod offsets;
 #[cfg(any(windows, test))]
 mod preferences;
+#[cfg(any(windows, test))]
+mod recent;
 #[cfg(windows)]
 mod text;
 #[cfg(windows)]

@@ -3,11 +3,18 @@
 
 @implementation JMDApplication {
     NSMutableArray<JMDReader *> *_windows;
+    NSUserDefaults *_defaults;
     BOOL _receivedFiles;
 }
 
 - (instancetype)init {
-    if ((self = [super init])) _windows = [NSMutableArray array];
+    return [self initWithDefaults:NSUserDefaults.standardUserDefaults];
+}
+- (instancetype)initWithDefaults:(NSUserDefaults *)defaults {
+    if ((self = [super init])) {
+        _defaults = defaults;
+        _windows = [NSMutableArray array];
+    }
     return self;
 }
 - (NSArray *)readers { return _windows.copy; }
@@ -20,7 +27,7 @@
 }
 
 - (JMDReader *)newReader {
-    JMDReader *reader = [JMDReader new];
+    JMDReader *reader = [[JMDReader alloc] initWithDefaults:_defaults];
     [_windows addObject:reader];
     __weak JMDApplication *owner = self;
     reader.didClose = ^(JMDReader *closed) {
@@ -32,46 +39,61 @@
     return reader;
 }
 
-// External requests open distinct windows. A repeated Finder request focuses
-// its existing owner, including when that document is still being loaded.
+// A repeated Finder request focuses its owner, including background tabs.
 - (void)open:(NSURL *)url replacing:(JMDReader *)target {
-    NSURL *key = url.URLByStandardizingPath.URLByResolvingSymlinksInPath;
     for (JMDReader *other in _windows) {
-        NSURL *current = other.pendingURL ?: other.window.representedURL;
-        if ([current.URLByStandardizingPath.URLByResolvingSymlinksInPath isEqual:key]) {
-            if (other.window.miniaturized) [other.window deminiaturize:nil];
-            [other.window makeKeyAndOrderFront:nil];
-            return;
-        }
+        if ([other activateURL:url]) return;
     }
     [(target ?: self.newReader) openURL:url];
 }
 
-- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
-    if (!urls.count) return;
-    _receivedFiles = YES;
+- (void)openFiles:(NSArray<NSURL *> *)urls from:(JMDReader *)target {
+    // Keep the current document on a single-mode drop. Multiple files in
+    // tab mode share a window even before the first load completes.
+    if (target && !target.home && !target.multiple) target = nil;
     BOOL accepted = NO;
     for (NSURL *url in urls) {
         NSString *ext = url.pathExtension.lowercaseString;
         if (url.isFileURL && ([ext isEqual:@"md"] || [ext isEqual:@"markdown"])) {
-            [self open:url replacing:nil];
+            [self open:url replacing:target];
+            if (!target && self.current.multiple) target = self.current;
+            if (!target.multiple) target = nil;
             accepted = YES;
         }
     }
     if (!accepted) [(self.current ?: self.newReader) showError:@"请选择本地 Markdown 文件。"];
 }
 
+- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
+    if (!urls.count) return;
+    _receivedFiles = YES;
+    [self openFiles:urls from:self.current];
+}
+
 - (void)pickReplacing:(JMDReader *)target {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:@"md"],
                                   [UTType typeWithFilenameExtension:@"markdown"]];
-    panel.allowsMultipleSelection = !target;
+    panel.allowsMultipleSelection = !target || target.multiple;
     if ([panel runModal] == NSModalResponseOK) {
         for (NSURL *url in panel.URLs) [self open:url replacing:target];
     } else if (!_windows.count) [NSApp terminate:nil];
 }
 
 - (void)choose:(id)sender { [self pickReplacing:self.current]; }
+- (void)showHome:(id)sender { [self.current showHome:nil]; }
+- (void)toggleAppearance:(id)sender { [self.current toggleAppearance:nil]; }
+- (void)closeCurrent:(id)sender {
+    JMDReader *reader = self.current;
+    if (!reader.home && reader.multiple) [reader closeTab:reader.currentIndex];
+    else [reader.window performClose:nil];
+}
+- (void)cycleTabs:(NSMenuItem *)sender {
+    JMDReader *reader = self.current;
+    if (reader.home) { [reader resumeDocument:nil]; return; }
+    NSUInteger n = reader.tabURLs.count;
+    if (n && reader.multiple) [reader selectTab:(reader.currentIndex+n+sender.tag)%n];
+}
 - (void)openInNewWindow:(id)sender { [self pickReplacing:nil]; }
 - (void)copySource:(id)sender { [self.current copySource:sender]; }
 - (void)copyCode:(id)sender { [self.current copyCode:sender]; }
@@ -91,6 +113,6 @@
         if (![args[i] hasPrefix:@"-"]) [urls addObject:[NSURL fileURLWithPath:args[i]]];
     }
     if (urls.count) [self application:NSApp openURLs:urls];
-    else [self openInNewWindow:nil];
+    else [self.newReader showHome:nil];
 }
 @end

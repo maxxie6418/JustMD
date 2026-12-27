@@ -52,16 +52,16 @@ pub fn inset(client: i32, width: u32, dpi: i32) -> i32 {
 }
 
 #[cfg(windows)]
-mod registry {
+pub mod registry {
     use super::*;
     use windows::{
         Win32::System::Registry::*,
         core::{PCWSTR, w},
     };
 
-    const KEY: PCWSTR = w!("Software\\JustMD\\NativePreview");
+    pub(crate) const KEY: PCWSTR = w!("Software\\JustMD\\NativePreview");
 
-    fn read(key: PCWSTR, value: PCWSTR) -> Option<u32> {
+    pub(crate) fn read(key: PCWSTR, value: PCWSTR) -> Option<u32> {
         let mut data = 0u32;
         let mut size = size_of_val(&data) as u32;
         unsafe {
@@ -80,7 +80,7 @@ mod registry {
         Some(data)
     }
 
-    fn write(value: PCWSTR, data: u32) {
+    pub(crate) fn write(value: PCWSTR, data: u32) {
         unsafe {
             // A policy may prohibit saving. The current view is still usable.
             let _ = RegSetKeyValueW(

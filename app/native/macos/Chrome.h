@@ -2,8 +2,10 @@
 
 typedef NS_ENUM(NSInteger, JMDCommand) {
     JMDTree, JMDFiles, JMDView, JMDPreferences, JMDAbout, JMDFocus,
-    JMDRead, JMDSource, JMDMore, JMDFind, JMDFocusOptions,
+    JMDRead, JMDInstant, JMDSource, JMDMore, JMDFind, JMDFocusOptions,
 };
+
+void JMDAddModeItems(NSMenu *menu, id target);
 
 @interface JMDWindow : NSWindow
 @property(nonatomic, copy) BOOL (^onEscape)(void);
@@ -19,6 +21,7 @@ typedef NS_ENUM(NSInteger, JMDCommand) {
 @property(nonatomic, readonly) NSView *exitPill;
 @property(nonatomic, readonly) NSTextField *filename;
 @property(nonatomic) BOOL home;
+@property(nonatomic) BOOL instant;
 @property(nonatomic, copy) void (^onSelectTab)(NSUInteger index);
 @property(nonatomic, copy) void (^onCloseTab)(NSUInteger index);
 - (void)setDirtyTabs:(NSIndexSet *)indexes saving:(BOOL)saving dirty:(BOOL)dirty;

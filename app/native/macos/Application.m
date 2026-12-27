@@ -104,6 +104,10 @@
 - (void)copyCode:(id)sender { [self.current copyCode:sender]; }
 - (void)find:(id)sender { [self.current find:sender]; }
 - (void)toggleSource:(id)sender { [self.current toggleSource:sender]; }
+- (void)toggleEditor:(id)sender { [self.current toggleEditor:sender]; }
+- (void)editInstant:(id)sender { [self.current editInstant:sender]; }
+- (void)editSource:(id)sender { [self.current editSource:sender]; }
+- (void)previewDocument:(id)sender { [self.current previewDocument:sender]; }
 - (void)toggleOutline:(id)sender { [self.current toggleOutline:sender]; }
 
 - (void)chooseFolder:(id)sender { [self.current chooseFolder:sender]; }

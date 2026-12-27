@@ -32,6 +32,13 @@ void jmd_restyle(const JMDState *, void *, void (*)(void *, size_t, size_t, uint
 
 // Strings are borrowed until the callback returns. Locations count UTF-16 units.
 typedef struct { const uint8_t *data; size_t length; } JMDBytes;
+// Ordered, non-overlapping style runs in the original, editable source.
+// Hide only JMD_MARKER runs outside the active paragraph. No text is replaced.
+// Task [x]/[ ] and unordered list tokens are visible, independently
+// addressable runs. They never carry JMD_MARKER.
+enum { JMD_MARKER = 1024, JMD_TASK_MARKER = 1 << 16, JMD_BULLET_MARKER = 1 << 17 };
+void jmd_instant(JMDBytes source, void *context,
+    void (*span)(void *, size_t start, size_t length, uint32_t flags));
 // AppKit keeps its source text verbatim (no leading BOM in these strings).
 // The preview carries the caller's baseline revision. Consume it with jmd_accept.
 bool jmd_bom(const JMDLoad *);

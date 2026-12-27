@@ -1,4 +1,5 @@
 #import "Reader.h"
+#import "Instant.h"
 #import "Recovery.h"
 #import "Markup.h"
 #import "Welcome.h"
@@ -465,6 +466,160 @@ static NSUInteger recordCount(void) {
     });
 }
 
+static BOOL folded(JMDTextView *text, NSString *token) {
+    NSUInteger pos = [text.string rangeOfString:token].location;
+    if (pos == NSNotFound) return NO;
+    NSLayoutManager *layout = text.layoutManager;
+    NSUInteger glyph = [layout glyphIndexForCharacterAtIndex:pos];
+    return (layout.numberOfGlyphs > glyph) && ([layout propertyForGlyphAtIndex:glyph] & NSGlyphPropertyNull);
+}
+
+- (void)checkInstant:(dispatch_block_t)next {
+    NSString *base = @"# 标题 🧭\r\n\r\n**白色灯塔** 和 `code`\r\n\r\n[岸边](coast.md)\r\n\r\n"
+                     @"- [ ] 检查相机\r\n\r\n```md\r\n- [ ] 代码 **原样**\r\n```\r\n";
+    NSURL *url = fixture(@"即时.md", [@"\uFEFF" stringByAppendingString:base]);
+    [self openURL:url];
+    [self afterLoads:^{
+        JMDTextView *text = self.text;
+        text.selectedRange = [text.string rangeOfString:@"灯塔"];
+        NSButton *pencil = [self.header button:JMDInstant];
+        [pencil sendAction:pencil.action to:pencil.target];
+        check(self.instant && text.editable && !text.richText && !self.dirty &&
+              [self.status.detail containsString:@"即时编辑"] && [text.string isEqual:base] &&
+              NSEqualRanges(text.selectedRange,[base rangeOfString:@"灯塔"]), "enter instant with raw selection");
+        NSFont *head = [text.textStorage attribute:NSFontAttributeName atIndex:2 effectiveRange:NULL];
+        check(head.pointSize > self.style.fontSize && folded(text,@"#") && folded(text,@"coast.md") &&
+              !folded(text,@"**白色") && !folded(text,@"**原样"), "instant styles and active line");
+        text.selectedRange = [base rangeOfString:@"岸边"];
+        check(folded(text,@"**白色") && !folded(text,@"coast.md"), "reveal destination at caret");
+        [self setPreference:@"palette" value:8];
+        check(self.instant && folded(text,@"**白色") && !self.dirty && !text.undoManager.canUndo,
+              "restyle is not an edit");
+        [self setPreference:@"palette" value:0];
+        [self checkInstantTask:base];
+        text.selectedRange = NSMakeRange([base rangeOfString:@"coast.md"].location+3,0);
+        NSRange caret = text.selectedRange;
+        [self previewDocument:nil];
+        [self afterLoads:^{
+            check(!self.showingSource, "preview after editing and undo");
+            [self toggleSource:nil];
+            check(self.instant && NSEqualRanges(caret,text.selectedRange), "restore caret inside folded syntax");
+            [self toggleEditor:nil];
+            check(!self.instant && self.showingSource && NSEqualRanges(text.selectedRange,caret) &&
+                  !folded(text,@"**白色") && [text.string isEqual:base], "instant to full source exactly");
+            [self previewDocument:nil];
+            [self editSource:nil];
+            text.selectedRange = [base rangeOfString:@"coast.md"];
+            [self previewDocument:nil];
+            NSRange labelEnd = text.selectedRange;
+            text.selectedRange = NSMakeRange(0,0);
+            text.selectedRange = labelEnd;
+            [self editInstant:nil];
+            check(!text.selectedRange.length, "new preview caret cannot select a previous URL");
+            [self previewDocument:nil];
+            text.onInstant([text.string rangeOfString:@"白色"]);
+            check(self.instant && NSEqualRanges(text.selectedRange,[base rangeOfString:@"白色"]), "edit at preview location");
+            [text insertText:@"红色" replacementRange:text.selectedRange];
+            [text breakUndoCoalescing];
+            NSString *edited = [base stringByReplacingOccurrencesOfString:@"白色" withString:@"红色"];
+            check(self.dirty && [self.sourceText isEqual:edited], "instant edits only selected source");
+            [self editSource:nil];
+            [text.undoManager undo];
+            check(!self.dirty && [text.string isEqual:base], "undo instant edit in source");
+            typeEnd(text,@"\n~~旧时间~~");
+            [self editInstant:nil];
+            [text.undoManager undo];
+            check(!self.dirty && [text.string isEqual:base], "undo source typing in instant");
+            [text.undoManager redo];
+            text.selectedRange = NSMakeRange(0,0);
+            until(^BOOL{ return folded(text,@"~~旧时间"); }, ^{
+                NSString *latest = [base stringByAppendingString:@"\r\n~~旧时间~~"];
+                check([self.sourceText isEqual:latest], "live strike and CRLF");
+                [self previewDocument:nil];
+                [self afterLoads:^{
+                    check(!self.showingSource && [text.string containsString:@"旧时间"] &&
+                        ![text.string containsString:@"~~旧时间"], "preview uses instant snapshot");
+                    [self toggleSource:nil];
+                    check(self.instant && [self.sourceText isEqual:latest], "toggle remembers instant mode");
+                    [self saveDocument:nil];
+                    until(^BOOL{ return !self.saving; }, ^{
+                        check(!self.dirty && diskEquals(url,[@"\uFEFF" stringByAppendingString:latest]),
+                              "instant save preserves BOM and every hidden marker");
+                        [self checkInstantComposition:url next:next];
+                    });
+                }];
+            });
+        }];
+    }];
+}
+
+- (void)checkInstantTask:(NSString *)base {
+    JMDTextView *text = self.text;
+    [text.layoutManager ensureLayoutForTextContainer:text.textContainer];
+    NSRange box = [base rangeOfString:@"[ ]"];
+    NSRange glyphs = [text.layoutManager glyphRangeForCharacterRange:box actualCharacterRange:NULL];
+    NSRect bounds = [text.layoutManager boundingRectForGlyphRange:glyphs inTextContainer:text.textContainer];
+    NSPoint point = NSMakePoint(NSMidX(bounds)+text.textContainerOrigin.x,NSMidY(bounds)+text.textContainerOrigin.y);
+    check([text.instantLayout toggleTaskAtPoint:point] && [text.string containsString:@"[x] 检查相机"],
+          "click a folded task checkbox");
+    [text.undoManager undo];
+    check([text.string isEqual:base] && !self.dirty, "undo checkbox");
+    text.selectedRange = [base rangeOfString:@"检查相机"];
+    check([text.instantLayout toggleSelectedTask] && [text.string containsString:@"[x] 检查相机"], "toggle active task");
+    [text.undoManager undo];
+    text.selectedRange = [base rangeOfString:@"代码"];
+    check(![text.instantLayout toggleSelectedTask] && !self.dirty, "literal task syntax stays intact");
+    text.selectedRange = NSMakeRange(text.string.length,0);
+    typeEnd(text,@"\n- [ ] 新增任务");
+    check([text.instantLayout toggleSelectedTask] && [text.string hasSuffix:@"[x] 新增任务"],
+          "toggle before the next parse finishes");
+    [text.undoManager undo];
+    [text.undoManager undo];
+    check(!self.dirty && [text.string isEqual:base], "task and insertion undo separately");
+    NSRange strong = [base rangeOfString:@"**白色灯塔**"];
+    [text insertText:@"测试" replacementRange:strong];
+    [text breakUndoCoalescing];
+    [self setPreference:@"fontSize" value:24];
+    [text.undoManager undo];
+    NSFont *font = [text.textStorage attribute:NSFontAttributeName atIndex:strong.location+2 effectiveRange:NULL];
+    check(font.pointSize == 24, "undo reconciles the current theme");
+    [text insertText:@"测试" replacementRange:strong];
+    [text breakUndoCoalescing];
+    [self editSource:nil];
+    [text.undoManager undo];
+    font = [text.textStorage attribute:NSFontAttributeName atIndex:strong.location+2 effectiveRange:NULL];
+    NSFont *marker = [text.textStorage attribute:NSFontAttributeName atIndex:strong.location effectiveRange:NULL];
+    // The system can substitute a CJK face for glyphs missing in the monospace font.
+    check(!self.dirty && font.pointSize == 23 && [marker isEqual:self.style.sourceAttributes[NSFontAttributeName]],
+          "undo cannot restore instant styling in source");
+    [self setPreference:@"fontSize" value:16];
+    [self editInstant:nil];
+}
+
+- (void)checkInstantComposition:(NSURL *)url next:(dispatch_block_t)next {
+    JMDTextView *text = self.text;
+    [self setPreference:@"autoSaveMode" value:1];
+    NSData *before = [NSData dataWithContentsOfURL:url];
+    text.selectedRange = NSMakeRange(text.string.length,0);
+    [text setMarkedText:@"hai" selectedRange:NSMakeRange(3,0) replacementRange:NSMakeRange(NSNotFound,0)];
+    [self toggleEditor:nil];
+    [self setPreference:@"fontSize" value:25];
+    check(self.instant && text.hasMarkedText, "marked input blocks editor switch");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,450*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        check(text.hasMarkedText && [before isEqualToData:[NSData dataWithContentsOfURL:url]],
+              "no autosave or reformat during composition");
+        [text insertText:@"海" replacementRange:NSMakeRange(NSNotFound,0)];
+        until(^BOOL{ return !self.dirty && !self.saving && [diskText(url) hasSuffix:@"海"]; }, ^{
+            [self setPreference:@"autoSaveMode" value:0];
+            check(!text.hasMarkedText && [self.sourceText hasSuffix:@"海"], "autosave committed text");
+            NSFont *font = [text.textStorage attribute:NSFontAttributeName atIndex:2 effectiveRange:NULL];
+            check(font.pointSize > 40, "restyle after composition");
+            [self setPreference:@"fontSize" value:16];
+            next();
+        });
+    });
+}
+
 - (void)checkEditing:(dispatch_block_t)next {
     NSString *start = @"# 标题\r\n\r\n第一段 🧭";
     NSString *bom = @"\uFEFF";
@@ -561,19 +716,21 @@ static NSUInteger recordCount(void) {
 - (void)checkEditTabs:(dispatch_block_t)next {
     [self setPreference:@"multiTab" value:1];
     NSString *left = self.sourceText;
+    [self editInstant:nil];
     typeEnd(self.text,@"甲");
     NSURL *right = fixture(@"编辑-副本.md",@"\uFEFF\uFEFF# 文本\r\n");
     [self openURL:right];
     [self afterLoads:^{
         [self toggleSource:nil];
-        check([self.text.string hasPrefix:@"\uFEFF#"], "literal U+FEFF after file BOM");
+        check(!self.instant && [self.text.string hasPrefix:@"\uFEFF#"], "literal U+FEFF after file BOM");
         typeEnd(self.text,@"乙");
         [self selectTab:0];
-        check(self.dirty && [self.text.string isEqual:[left stringByAppendingString:@"甲"]], "restore first draft");
+        check(self.instant && self.dirty && [self.text.string isEqual:[left stringByAppendingString:@"甲"]],
+              "restore first draft and its instant editor");
         [self.text.undoManager undo];
         check(!self.dirty && [self.text.string isEqual:left] && self.hasChanges, "undo isolated from second draft");
         [self setPreference:@"multiTab" value:0];
-        check(self.window.attachedSheet && self.currentIndex == 1, "review hidden tab");
+        check(!self.instant && self.window.attachedSheet && self.currentIndex == 1, "review hidden source tab");
         [self.window endSheet:self.window.attachedSheet returnCode:NSAlertSecondButtonReturn];
         dispatch_async(dispatch_get_main_queue(), ^{
             check(self.multiple && self.tabURLs.count == 2 && self.dirty && [self.text.string hasSuffix:@"乙"],
@@ -939,7 +1096,9 @@ static NSUInteger recordCount(void) {
                 [self checkPrototypeTable:^{
                     [self checkReadingTools:^{
                         [self checkDrafts:^{
-                            [self checkEditing:^{ [self checkMarkdown:first second:second html:html]; }];
+                            [self checkInstant:^{
+                                [self checkEditing:^{ [self checkMarkdown:first second:second html:html]; }];
+                            }];
                         }];
                     }];
                 }];

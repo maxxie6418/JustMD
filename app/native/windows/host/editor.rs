@@ -57,6 +57,7 @@ impl Host {
                 .schedule
                 .changed(std::time::Instant::now());
             view.dirty = true;
+            view.overlay_stale = view.instant();
             let had_search = self.dock.invalidate_search();
             if previous && !had_search && !self.dock.comparing && !self.dock.busy {
                 return Ok(());
@@ -68,6 +69,15 @@ impl Host {
             let text = view.content()?;
             view.characters = text.chars().filter(|ch| !ch.is_whitespace()).count();
             view.dirty = self.tabs[self.current].draft.differs(doc, &text);
+            if view.instant() {
+                view.refresh_overlay(text)?;
+            }
+        } else {
+            // Composition may still own the selection when the pause
+            // timer fires. Catch up after commit or cancellation.
+            unsafe {
+                SetTimer(Some(self.window), EDIT_TIMER, 160, None);
+            }
         }
         if previous != view.dirty || control.is_none() {
             view.title(self.window, doc);
@@ -116,20 +126,60 @@ impl Host {
     }
 
     pub(super) fn toggle(&mut self) -> Result<()> {
+        self.select_mode(TOGGLE)
+    }
+
+    pub(super) fn select_mode(&mut self, cmd: u16) -> Result<()> {
+        let Some(current) = &self.view else {
+            return Ok(());
+        };
+        // While previewing, the parked editor holds the tab's preference.
+        let instant = if current.source() {
+            current.instant()
+        } else {
+            self.tabs[self.current]
+                .editor
+                .as_ref()
+                .is_some_and(|v| v.instant())
+        };
+        let to_preview = cmd == PREVIEW || cmd == TOGGLE && current.source();
+        let to_instant = match cmd {
+            INSTANT => true,
+            RAW => false,
+            OTHER_EDITOR => !instant,
+            _ => instant,
+        };
+        let currently_previewing = !current.source();
+        if currently_previewing == to_preview {
+            if current.source() && current.instant() != to_instant {
+                let view = self.view.as_mut().unwrap();
+                view.boundary();
+                view.set_instant(to_instant)?;
+                view.show(self.window, self.reader.current().unwrap());
+                self.menus();
+                self.layout()?;
+            }
+            return Ok(());
+        }
         self.sync()?;
         let (Some(old), Some(doc)) = (&self.view, self.reader.current()) else {
             return Ok(());
         };
         let tab = &mut self.tabs[self.current];
-        let mut view = if old.source() {
-            text::View::prepare(self.window, doc, false, self.prefs)?
-        } else if let Some(source) = &mut tab.editor {
-            source.restyle_source(self.window, self.prefs)?;
-            tab.editor.take().unwrap()
+        let mut view = if to_preview {
+            let mut preview = text::View::prepare(self.window, doc, false, self.prefs)?;
+            preview.inherit(old, doc);
+            preview
         } else {
-            text::View::prepare(self.window, doc, true, self.prefs)?
+            if tab.editor.is_none() {
+                tab.editor = Some(text::View::prepare(self.window, doc, true, self.prefs)?);
+            }
+            let editor = tab.editor.as_mut().unwrap();
+            editor.restyle_source(self.window, self.prefs)?;
+            editor.inherit(old, doc);
+            editor.set_instant(to_instant)?;
+            tab.editor.take().unwrap()
         };
-        view.inherit(old, doc);
         view.dirty = tab.draft.dirty();
         view.protection_status = tab.protection.status();
         if old.source() {
@@ -185,7 +235,9 @@ impl Host {
         match compare_file(
             &tab.path,
             &doc.source(),
-            self.view.as_ref().unwrap().source(),
+            self.view
+                .as_ref()
+                .is_some_and(|v| v.source() && !v.instant()),
         ) {
             Ok((revision, left, right)) => {
                 if tab
@@ -406,6 +458,24 @@ pub(crate) fn check_editor(window: HWND, path: &std::path::Path) -> Result<()> {
             );
         }
     };
+    // Switch through a folded heading without losing a marker selection.
+    let editor = host.view.as_ref().unwrap();
+    editor.set_selection(0..2);
+    let original_handle = editor.handle();
+    host.command(INSTANT, 0)?;
+    assert!(host.view.as_ref().unwrap().instant());
+    host.toggle()?;
+    assert!(!host.view.as_ref().unwrap().source());
+    host.toggle()?;
+    let editor = host.view.as_ref().unwrap();
+    assert!(editor.instant());
+    assert_eq!(editor.handle(), original_handle);
+    assert_eq!(editor.selection(), 0..2);
+    host.command(OTHER_EDITOR, 0)?;
+    assert!(!host.view.as_ref().unwrap().instant());
+    host.command(PREVIEW, 0)?;
+    host.command(OTHER_EDITOR, 0)?;
+    assert!(host.view.as_ref().unwrap().instant());
     replace(&host, "第二段");
     let source = host.view.as_ref().unwrap().handle();
     host.toggle()?;
@@ -421,10 +491,12 @@ pub(crate) fn check_editor(window: HWND, path: &std::path::Path) -> Result<()> {
         std::fs::read_to_string(path).unwrap(),
         initial.replace('一', "二")
     );
+    host.command(RAW, 0)?;
     host.command(UNDO, 0)?;
     host.sync()?;
     assert!(host.tabs[0].draft.dirty());
     assert_eq!(host.reader.current().unwrap().source(), &initial[3..]);
+    host.command(INSTANT, 0)?;
     host.command(REDO, 0)?;
     host.sync()?;
     assert!(!host.tabs[0].draft.dirty());

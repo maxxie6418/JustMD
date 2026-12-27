@@ -2,7 +2,7 @@
 //! count UTF-16 units, including exactly one unit per paragraph separator.
 use crate::{
     markdown::{Grid, tags},
-    offsets::Offsets,
+    offsets::{Offsets, PreviewSelection},
     preferences::{Preferences, inset},
 };
 use justmd_native::appearance::Palette;
@@ -11,6 +11,7 @@ use justmd_native::{
     STRONG,
 };
 mod dividers;
+mod instant;
 use std::ops::Range;
 use std::rc::Rc;
 use windows::{
@@ -28,7 +29,7 @@ use windows::{
                 RichEdit::*,
             },
             HiDpi::GetDpiForWindow,
-            Input::KeyboardAndMouse::SetFocus,
+            Input::KeyboardAndMouse::*,
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
         },
@@ -70,6 +71,31 @@ unsafe extern "system" fn source_proc(
                     GWLP_USERDATA,
                     isize::from(msg == WM_IME_STARTCOMPOSITION),
                 );
+            }
+            WM_PASTE | EM_PASTESPECIAL => {
+                // Never import RTF/HTML attributes, objects or hidden text.
+                return DefSubclassProc(
+                    hwnd,
+                    EM_PASTESPECIAL,
+                    WPARAM(CF_UNICODETEXT.0.into()),
+                    LPARAM(0),
+                );
+            }
+            WM_COPY | WM_CUT => {
+                if GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0
+                    && let Ok(text) = selected_text(hwnd)
+                    && !text.is_empty()
+                    && copy_source(hwnd, &text.replace('\r', "\r\n")).is_ok()
+                    && msg == WM_CUT
+                {
+                    send(
+                        hwnd,
+                        EM_REPLACESEL,
+                        1,
+                        windows::core::w!("").as_ptr() as isize,
+                    );
+                }
+                return LRESULT(0);
             }
             WM_NCDESTROY => {
                 let _ = RemoveWindowSubclass(hwnd, Some(source_proc), id);
@@ -354,15 +380,17 @@ fn populate(
 ) -> Result<(Offsets, Vec<Grid>)> {
     // Insert plain text, even if a code fence contains a literal RTF header.
     let (offsets, text) = Offsets::encode(doc, source);
+    // One text buffer for raw and instant editing. RichEdit needs rich
+    // mode for range display attributes. All input and I/O stay plain.
     if source
         && send(
             edit,
             EM_SETTEXTMODE,
-            (TM_PLAINTEXT.0 | TM_MULTILEVELUNDO.0 | TM_MULTICODEPAGE.0) as usize,
+            (TM_RICHTEXT.0 | TM_MULTILEVELUNDO.0 | TM_MULTICODEPAGE.0) as usize,
             0,
         ) != 0
     {
-        return Err(Error::new(E_FAIL, "无法启用纯文本编辑。"));
+        return Err(Error::new(E_FAIL, "无法启用原生编辑。"));
     }
     send(edit, EM_AUTOURLDETECT, 0, 0);
     send(
@@ -412,11 +440,15 @@ pub struct View {
     pub dirty: bool,
     pub characters: usize,
     pub protection_status: &'static str,
-    colors: (u32, u32),
+    palette: Palette,
+    overlay: Option<crate::instant::Overlay>,
+    pub overlay_stale: bool,
+    pub styled_once: bool,
 }
 
 impl Drop for View {
     fn drop(&mut self) {
+        PreviewSelection::forget(self.edit.0 as usize);
         unsafe {
             if IsWindow(Some(self.edit)).as_bool() {
                 let _ = DestroyWindow(self.edit);
@@ -464,7 +496,9 @@ impl View {
                 WS_CHILD
                     | WS_CLIPSIBLINGS
                     | WS_VSCROLL
-                    | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL) as u32),
+                    | WINDOW_STYLE(
+                        (ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL) as u32 | ES_NOOLEDRAGDROP,
+                    ),
                 0,
                 0,
                 0,
@@ -494,10 +528,10 @@ impl View {
                     dirty: false,
                     characters: doc.characters(),
                     protection_status: "",
-                    colors: (
-                        prefs.theme.palette(system_dark).foreground,
-                        prefs.theme.palette(system_dark).background,
-                    ),
+                    palette: prefs.theme.palette(system_dark),
+                    overlay: None,
+                    overlay_stale: false,
+                    styled_once: false,
                 };
                 view.reflow(prefs.size);
                 if source {
@@ -528,7 +562,9 @@ impl View {
 
     pub fn title(&self, parent: HWND, doc: &ReadingDocument) {
         let mut name = doc.path().file_name().unwrap_or_default().to_owned();
-        let mode = if self.editable {
+        let mode = if self.instant() {
+            "即时编辑"
+        } else if self.editable {
             "源码编辑"
         } else if self.source() {
             "源码（只读，含不兼容字符）"
@@ -625,6 +661,30 @@ impl View {
         String::from_utf16(&text).map_err(|_| Error::new(E_FAIL, "当前输入包含不完整的字符。"))
     }
 
+    // Intercept native shortcuts before TranslateMessage, which may
+    // otherwise insert rich clipboard data without sending WM_PASTE.
+    pub fn plain_key(&self, msg: &MSG) -> bool {
+        if msg.hwnd != self.edit || msg.message != WM_KEYDOWN || !self.editable || self.composing()
+        {
+            return false;
+        }
+        let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) < 0 };
+        if down(VK_MENU) {
+            return false;
+        } // Preserve AltGr characters.
+        let key = VIRTUAL_KEY(msg.wParam.0 as u16);
+        let action = match (down(VK_CONTROL), down(VK_SHIFT), key) {
+            (true, _, VK_V) | (false, true, VK_INSERT) => WM_PASTE,
+            (true, false, VK_X) | (false, true, VK_DELETE) => WM_CUT,
+            (true, false, VK_INSERT) => WM_COPY,
+            // RichEdit formatting would not be represented in Markdown.
+            (true, _, VK_B | VK_I | VK_U | VK_J | VK_L | VK_R) => return true,
+            _ => return false,
+        };
+        send(self.edit, action, 0, 0);
+        true
+    }
+
     pub fn insert_tab(&self) {
         if self.editable && !self.composing() {
             send(
@@ -653,8 +713,10 @@ impl View {
     pub fn restyle_source(&mut self, parent: HWND, prefs: Preferences) -> Result<()> {
         let system_dark = prefs.system_dark();
         let palette = prefs.theme.palette(system_dark);
-        let colors = (palette.foreground, palette.background);
-        if self.colors == colors {
+        if self.instant() && self.overlay_stale {
+            self.refresh_overlay(self.content()?)?;
+        }
+        if self.palette == palette {
             self.layout(parent, prefs);
             return Ok(());
         }
@@ -668,7 +730,7 @@ impl View {
         );
         format(self.edit, SCF_DEFAULT, &base)?;
         self.dark = prefs.theme.is_dark(system_dark);
-        self.colors = colors;
+        self.theme(palette)?;
         self.layout(parent, prefs);
         Ok(())
     }
@@ -714,6 +776,13 @@ impl View {
         if visible {
             send(self.edit, WM_SETREDRAW, 0, 0);
         }
+        let mask = send(self.edit, EM_GETEVENTMASK, 0, 0);
+        send(
+            self.edit,
+            EM_SETEVENTMASK,
+            0,
+            mask & !(ENM_SELCHANGE as isize),
+        );
         for grid in &self.rules.grids {
             let inset = grid.inset(twips) as i32;
             let mut para = PARAFORMAT2 {
@@ -738,6 +807,7 @@ impl View {
             send(self.edit, EM_SETPARAFORMAT, 0, (&raw const para) as isize);
         }
         self.restore(top, selection);
+        send(self.edit, EM_SETEVENTMASK, 0, mask);
         if visible {
             send(self.edit, WM_SETREDRAW, 1, 0);
             unsafe {
@@ -767,7 +837,11 @@ impl View {
         let mut view = Self::prepare(parent, doc, self.offsets.source(), prefs)?;
         view.dirty = self.dirty;
         view.protection_status = self.protection_status;
-        view.restore(self.first_char(), self.selection());
+        let shown = self.selection();
+        view.restore(self.first_char(), shown.clone());
+        if let Some(exact) = PreviewSelection::observe(self.edit.0 as usize, &shown) {
+            view.remember_selection(shown, exact);
+        }
         view.show(parent, doc);
         Ok(view)
     }
@@ -834,6 +908,7 @@ impl View {
     }
 
     pub fn set_selection(&self, range: Range<usize>) {
+        PreviewSelection::observe(self.edit.0 as usize, &range);
         send(self.edit, EM_SETSEL, range.start, range.end as isize);
     }
 
@@ -849,6 +924,7 @@ impl View {
     }
 
     pub fn select_all(&self) {
+        PreviewSelection::forget(self.edit.0 as usize);
         send(self.edit, EM_SETSEL, 0, -1);
     }
 
@@ -857,21 +933,27 @@ impl View {
     }
 
     fn restore(&self, top: usize, selection: Range<usize>) {
-        send(
-            self.edit,
-            EM_SETSEL,
-            selection.start,
-            selection.end as isize,
-        );
+        self.set_selection(selection);
         let line = send(self.edit, EM_EXLINEFROMCHAR, 0, top as isize);
         let first = send(self.edit, EM_GETFIRSTVISIBLELINE, 0, 0);
         send(self.edit, EM_LINESCROLL, 0, line - first);
     }
 
-    pub fn inherit(&self, old: &View, doc: &ReadingDocument) {
+    fn remember_selection(&self, shown: Range<usize>, exact: Range<usize>) {
+        PreviewSelection::remember(self.edit.0 as usize, shown, exact);
+        let mask = send(self.edit, EM_GETEVENTMASK, 0, 0);
+        send(self.edit, EM_SETEVENTMASK, 0, mask | ENM_SELCHANGE as isize);
+    }
+
+    pub fn inherit(&mut self, old: &View, doc: &ReadingDocument) {
         let top = self.offsets.viewport(doc, old.top(doc));
-        let selection = self.offsets.selection(doc, &old.offsets, old.selection());
-        self.restore(top, selection);
+        let before = old.selection();
+        let selection = PreviewSelection::observe(old.edit.0 as usize, &before)
+            .unwrap_or_else(|| self.offsets.selection(doc, &old.offsets, before.clone()));
+        self.restore(top, selection.clone());
+        if !self.source() && old.source() {
+            self.remember_selection(selection, before);
+        }
     }
 
     pub fn jump(&self, doc: &ReadingDocument, offset: usize) {
@@ -887,6 +969,34 @@ impl View {
             self.restore(pos, pos..pos);
         }
     }
+}
+
+// The clipboard receives literal Markdown, including all folded spans.
+// Refuse to cut if RichEdit cannot supply the complete selection.
+fn selected_text(edit: HWND) -> Result<String> {
+    let mut range = CHARRANGE::default();
+    send(edit, EM_EXGETSEL, 0, (&raw mut range) as isize);
+    let count = range.cpMax.saturating_sub(range.cpMin);
+    if !(0..=16 * 1024 * 1024).contains(&count) {
+        return Err(Error::new(E_FAIL, "选区过大。"));
+    }
+    let mut units = vec![0u16; count as usize + 1];
+    let query = GETTEXTEX {
+        cb: (units.len() * 2) as u32,
+        flags: GETTEXTEX_FLAGS(GT_SELECTION.0 | GT_RAWTEXT.0),
+        codepage: 1200,
+        ..Default::default()
+    };
+    let n = send(
+        edit,
+        EM_GETTEXTEX,
+        (&raw const query) as usize,
+        units.as_mut_ptr() as isize,
+    );
+    if n != count as isize {
+        return Err(Error::new(E_FAIL, "无法读取完整选区。"));
+    }
+    String::from_utf16(&units[..n as usize]).map_err(|_| Error::new(E_FAIL, "无法读取完整选区。"))
 }
 
 pub fn copy_source(owner: HWND, source: &str) -> Result<()> {
@@ -926,6 +1036,7 @@ fn rich_edit_preview_and_source_roundtrip_without_showing_a_window() {
     let doc = ReadingDocument::open(&path).unwrap();
     crate::host::with_window(|parent, _| {
         crate::home::check_hidden(parent)?;
+        instant::check(parent,&doc,&path)?;
         {
             let boundary=dir.path().join("selection.md");
             let prefix="🧭".repeat(256);

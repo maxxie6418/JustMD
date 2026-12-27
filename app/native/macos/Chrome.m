@@ -71,7 +71,7 @@
 - (void)drawRect:(NSRect)rect {
     BOOL active = self.selected || self.hovered || self.highlighted;
     if (active) {
-        NSColor *fill = self.selected && (self.tag == JMDRead || self.tag == JMDSource)
+        NSColor *fill = self.selected && self.tag >= JMDRead && self.tag <= JMDSource
             ? self.style.background : [self.style.accent colorWithAlphaComponent:self.highlighted ? .2 : .10];
         [fill setFill];
         [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1) xRadius:6 yRadius:6] fill];
@@ -130,7 +130,8 @@
         }
         [self add:@"viewfinder" title:nil hint:@"专注模式" parent:self];
         [self add:@"eye" title:nil hint:@"预览" parent:_mode];
-        [self add:@"chevron.left.forwardslash.chevron.right" title:nil hint:@"编辑 Markdown 源码  ⌘E" parent:_mode];
+        [self add:@"pencil" title:nil hint:@"即时编辑  ⇧⌘E" parent:_mode];
+        [self add:@"chevron.left.forwardslash.chevron.right" title:nil hint:@"源码编辑" parent:_mode];
         [self add:@"ellipsis" title:nil hint:@"更多阅读选项" parent:self];
         [self add:@"magnifyingglass" title:nil hint:@"查找  ⌘F" parent:self];
         [self add:@"chevron.down" title:nil hint:@"专注选项" parent:_exitPill].frame = NSMakeRect(27,1,25,26);
@@ -327,10 +328,11 @@
     [self styleSaveLabel];
     _exitPill.layer.backgroundColor = [style.chrome colorWithAlphaComponent:.92].CGColor;
     _exitPill.layer.borderColor = style.separator.CGColor;
+    JMDCommand mode = !source ? JMDRead : _instant ? JMDInstant : JMDSource;
     for (JMDButton *b in _buttons) {
         b.style = style;
         b.selected = (b.tag == JMDTree && tree) || (b.tag == JMDFocus && focus && b != _leave)
-            || (b.tag == JMDRead && !source) || (b.tag == JMDSource && source);
+            || b.tag == mode;
         b.contentTintColor = b.selected ? style.accent : style.secondary;
         if (b.title.length) b.attributedTitle = [[NSAttributedString alloc] initWithString:b.title
             attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13], NSForegroundColorAttributeName:style.secondary}];
@@ -352,17 +354,27 @@
     }
     _buttons[JMDFind].frame = NSMakeRect(w-40,y,30,28);
     _buttons[JMDMore].frame = NSMakeRect(w-72,y,30,28);
-    _mode.frame = NSMakeRect(w-144,y,68,28);
-    _buttons[JMDRead].frame = NSMakeRect(1,1,33,26);
-    _buttons[JMDSource].frame = NSMakeRect(34,1,33,26);
-    _buttons[JMDFocus].frame = NSMakeRect(w-180,y,32,28);
-    _mode.hidden = _buttons[JMDFind].hidden = _buttons[JMDFocus].hidden = _buttons[JMDMore].hidden = _home;
+    CGFloat segment = w < 540 ? 28 : 33;
+    CGFloat modeWidth = segment * 3 + 2;
+    _mode.frame = NSMakeRect(NSMinX(_buttons[JMDMore].frame)-4-modeWidth,y,modeWidth,28);
+    for (NSInteger i=JMDRead; i<=JMDSource; ++i) {
+        _buttons[i].frame = NSMakeRect(1+(i-JMDRead)*segment,1,segment,26);
+    }
+    _mode.hidden = _buttons[JMDFind].hidden = _buttons[JMDMore].hidden = _home;
+    // Keep all three modes reachable even at the 400 pt minimum. Focus
+    // remains available in the overflow menu beside the segmented control.
+    CGFloat right = NSMinX(_mode.frame);
+    _buttons[JMDFocus].hidden = _home || w < 460;
+    if (!_buttons[JMDFocus].hidden) {
+        right -= 36;
+        _buttons[JMDFocus].frame = NSMakeRect(right,y,32,28);
+    }
     // Reserve the actual label width before computing the number of tabs.
     // A long pause or failure message must not run under the focus button.
     CGFloat statusWidth = ceil(_status.attributedStringValue.size.width)+6;
     _status.hidden = _home || w < 744;
-    _status.frame = NSMakeRect(w-184-statusWidth,y+5,statusWidth,19);
-    CGFloat room = MAX(0,w-194-x-(_status.hidden ? 0 : statusWidth+4));
+    _status.frame = NSMakeRect(right-4-statusWidth,y+5,statusWidth,19);
+    CGFloat room = MAX(0,right-14-x-(_status.hidden ? 0 : statusWidth+4));
     _filename.frame = NSMakeRect(x+9,y+5,room,19);
     [self layoutTabs:NSMakeRect(x+4,y+1,room+4,25)];
 }

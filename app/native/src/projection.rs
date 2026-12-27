@@ -13,6 +13,14 @@ pub const STRIKE: u32 = 256;
 pub const BLOCK_CODE: u32 = 512;
 pub const LIST_DEPTH_SHIFT: u32 = 12;
 
+pub(super) fn markdown_options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_FOOTNOTES
+}
+
 /// A contiguous UTF-16 style run. The low three bits hold the heading
 /// level. Bits 12–15 hold the list nesting level (1 through 15).
 pub struct Span {
@@ -268,11 +276,7 @@ pub(super) fn project(
     // A single long reference definition can be used by many short labels.
     // Limit copies of its target/title independently of parser storage.
     let mut link_budget = 8 * 1024 * 1024;
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_MATH
-        | Options::ENABLE_FOOTNOTES;
+    let options = markdown_options();
     let schemas = crate::table_schema::read(&source[..base]);
     for (event, range) in Parser::new_ext(&source[base..], options).into_offset_iter() {
         let range = range.start + base..range.end + base;

@@ -1,10 +1,12 @@
 pub mod appearance;
 mod changes;
 mod editing;
+mod instant;
 mod metadata;
 mod recovery;
 pub use changes::{compare_file, file_revision};
 pub use editing::{SaveError, restore_endings, save_source};
+pub use instant::{BULLET_MARKER, InstantSpan, MARKER, TASK_MARKER, instant_spans};
 pub use metadata::Property;
 pub use recovery::{Recovery, RecoveryData, RecoveryEntry, autosave_delay};
 mod elements;

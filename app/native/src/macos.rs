@@ -93,6 +93,19 @@ extern "C" fn jmd_bom(doc: Option<&ReadingDocument>) -> bool {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn jmd_instant(
+    source: Bytes,
+    context: *mut c_void,
+    span: extern "C" fn(*mut c_void, usize, usize, u32),
+) {
+    if let Ok(text) = unsafe { source.text() } {
+        for run in crate::instant_spans(text) {
+            span(context, run.start, run.length, run.flags);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn jmd_edited(
     path: *const c_char,
     edited: Bytes,

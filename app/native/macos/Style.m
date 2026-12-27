@@ -1,5 +1,6 @@
 #import "FindBar.h"
 #import "Style.h"
+#import "Instant.h"
 #import "Core.h"
 #import "Markup.h"
 
@@ -22,6 +23,13 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
         }
     }
     [super insertText:value replacementRange:replacement];
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags keys = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift |
+        NSEventModifierFlagControl | NSEventModifierFlagOption);
+    if (keys == NSEventModifierFlagCommand && [event.charactersIgnoringModifiers isEqual:@"\r"] &&
+        self.window.firstResponder == self && [_instantLayout toggleSelectedTask]) return YES;
+    return [super performKeyEquivalent:event];
 }
 - (void)insertNewline:(id)sender {
     if (self.editable && self.sourceLineBreak && !self.hasMarkedText)
@@ -56,6 +64,12 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 - (void)setMarkup:(JMDMarkup *)markup {
     _markup = markup;
     [self setHoveredRow:NSZeroRect];
+}
+
+- (NSUInteger)layoutManager:(NSLayoutManager *)manager shouldGenerateGlyphs:(const CGGlyph *)glyphs
+                 properties:(const NSGlyphProperty *)props characterIndexes:(const NSUInteger *)indexes
+                       font:(NSFont *)font forGlyphRange:(NSRange)range {
+    return [_instantLayout generate:manager glyphs:glyphs properties:props indexes:indexes font:font range:range];
 }
 
 // Prefer the gap between two options over splitting a short CJK label.
@@ -256,6 +270,17 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
             if (!ink) return;
             NSRange lines = [layout glyphRangeForCharacterRange:range actualCharacterRange:NULL];
             NSRect bounds = [layout boundingRectForGlyphRange:lines inTextContainer:self.textContainer];
+            if (self.instantLayout && lines.length) {
+                // A folded '>' at the line start can contribute the end
+                // position of the preceding blank line to the bounding box.
+                NSUInteger start = lines.location;
+                while (start < NSMaxRange(lines) && ([layout propertyForGlyphAtIndex:start] & NSGlyphPropertyNull))
+                    start++;
+                if (start == NSMaxRange(lines)) return;
+                NSRect first = [layout lineFragmentUsedRectForGlyphAtIndex:start effectiveRange:NULL];
+                NSRect last = [layout lineFragmentUsedRectForGlyphAtIndex:NSMaxRange(lines)-1 effectiveRange:NULL];
+                bounds = NSUnionRect(first,last);
+            }
             [ink setFill];
             NSRectFill(NSMakeRect(origin.x,origin.y+NSMinY(bounds),3,NSHeight(bounds)));
         }];
@@ -296,6 +321,7 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 - (void)expandFromMenu:(NSMenuItem *)item { [self expandTable:item.representedObject]; }
 - (void)mouseDown:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    if (event.clickCount == 1 && [_instantLayout toggleTaskAtPoint:point]) return;
     if (self.markup && self.string.length) {
         if (self.markup.tables.count) {
             NSUInteger pos = [self characterAtPoint:NSMakePoint(point.x+26,point.y)];
@@ -337,6 +363,9 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
     [NSPasteboard.generalPasteboard clearContents];
     [NSPasteboard.generalPasteboard setString:sender.representedObject forType:NSPasteboardTypeString];
 }
+- (void)editHere:(NSMenuItem *)item {
+    if (self.markup && _onInstant) _onInstant([item.representedObject rangeValue]);
+}
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     if (!self.markup || !self.string.length) return [super menuForEvent:event];
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
@@ -369,6 +398,13 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
         NSMenuItem *item = [menu insertItemWithTitle:label action:@selector(copyItem:) keyEquivalent:@"" atIndex:0];
         item.target = self;
         item.representedObject = content;
+    }
+    if (_onInstant) {
+        NSUInteger caret = [self characterIndexForInsertionAtPoint:point];
+        NSRange target = NSLocationInRange(index,self.selectedRange) ? self.selectedRange : NSMakeRange(caret,0);
+        NSMenuItem *edit = [menu insertItemWithTitle:@"在此即时编辑" action:@selector(editHere:) keyEquivalent:@"" atIndex:0];
+        edit.target = self;
+        edit.representedObject = [NSValue valueWithRange:target];
     }
     return menu;
 }

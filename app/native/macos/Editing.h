@@ -8,6 +8,9 @@
 @property(nonatomic, readonly) NSString *lineBreak, *baseline;
 @property(nonatomic, readonly) BOOL dirty;
 @property(nonatomic) BOOL needsPreview;
+// A preview can map several source positions to one rendered character.
+@property(nonatomic) BOOL hasSelectionPair;
+@property(nonatomic) NSRange editorSelection, previewSelection;
 
 - (instancetype)initWithOriginal:(NSString *)original;
 - (void)changed:(NSString *)live;

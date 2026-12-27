@@ -14,6 +14,8 @@ mod home;
 #[cfg(windows)]
 mod host;
 #[cfg(any(windows, test))]
+mod instant;
+#[cfg(any(windows, test))]
 mod markdown;
 #[cfg(any(windows, test))]
 mod offsets;

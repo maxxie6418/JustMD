@@ -430,7 +430,9 @@ impl Dock {
             } else {
                 format!("{} px", prefs.width)
             };
-            let mode = if view.editable {
+            let mode = if view.instant() {
+                "即时编辑"
+            } else if view.editable {
                 "源码编辑"
             } else if view.source() {
                 "只读源码"

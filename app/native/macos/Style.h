@@ -1,10 +1,12 @@
 #import <Cocoa/Cocoa.h>
 
-@class JMDMarkup, JMDFindBar;
+@class JMDMarkup, JMDFindBar, JMDInstantLayout;
 @interface JMDTextView : NSTextView <NSLayoutManagerDelegate>
 @property(nonatomic, weak) JMDMarkup *markup;
+@property(nonatomic) JMDInstantLayout *instantLayout;
 @property(nonatomic, copy) NSString *sourceLineBreak;
 @property(nonatomic, weak) JMDFindBar *documentFind;
+@property(nonatomic, copy) void (^onInstant)(NSRange selection);
 @property(nonatomic, copy) void (^onFind)(NSMenuItem *sender);
 @end
 

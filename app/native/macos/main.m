@@ -50,7 +50,7 @@ int main(void) {
         }
         NSMenu *view = section(bar, @"视图");
         [view addItemWithTitle:@"切换刻度尺与常驻大纲" action:@selector(toggleOutline:) keyEquivalent:@"\\"].target = reader;
-        [view addItemWithTitle:@"切换预览与源码编辑" action:@selector(toggleSource:) keyEquivalent:@"e"].target = reader;
+        JMDAddModeItems(view,reader);
         [view addItemWithTitle:@"文档树" action:@selector(toggleTree:) keyEquivalent:@"b"].target = reader;
         [view addItemWithTitle:@"专注模式" action:@selector(toggleFocus:) keyEquivalent:@"F"].target = reader;
         [view addItem:NSMenuItem.separatorItem];

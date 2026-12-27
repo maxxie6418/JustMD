@@ -18,7 +18,7 @@
 @property(nonatomic, readonly) JMDWorkspace *workspace;
 @property(nonatomic, readonly) NSOperationQueue *loads;
 @property(nonatomic, readonly) NSURL *pendingURL;
-@property(nonatomic, readonly) BOOL showingSource, focused;
+@property(nonatomic, readonly) BOOL showingSource, instant, focused;
 @property(nonatomic, readonly) BOOL dirty, hasChanges, saving;
 + (void)reviewReaders:(NSArray<JMDReader *> *)readers keepingCurrent:(BOOL)keep completion:(void (^)(BOOL))done;
 @property(nonatomic, readonly) BOOL home, multiple, appearanceOpen;
@@ -48,6 +48,10 @@
 - (void)copySource:(id)sender;
 - (void)copyCode:(id)sender;
 - (void)toggleSource:(id)sender;
+- (void)toggleEditor:(id)sender;
+- (void)editInstant:(id)sender;
+- (void)editSource:(id)sender;
+- (void)previewDocument:(id)sender;
 - (void)toggleOutline:(id)sender;
 - (void)toggleTree:(id)sender;
 - (void)chooseFolder:(id)sender;
@@ -82,6 +86,10 @@
 - (void)saveDocumentAs:(id)sender;
 - (void)copySource:(id)sender;
 - (void)toggleSource:(id)sender;
+- (void)toggleEditor:(id)sender;
+- (void)editInstant:(id)sender;
+- (void)editSource:(id)sender;
+- (void)previewDocument:(id)sender;
 - (void)toggleOutline:(id)sender;
 - (void)toggleTree:(id)sender;
 - (void)chooseFolder:(id)sender;

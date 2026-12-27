@@ -1,7 +1,39 @@
 //! RichEdit uses a single CR in its character positions. The preview already
 //! has one UTF-16 unit per break, but the source may mix CRLF, CR and LF.
 use justmd_native::{Heading, ReadingDocument};
-use std::ops::Range;
+use std::{cell::RefCell, collections::HashMap, ops::Range};
+
+// EN_SELCHANGE arrives synchronously inside RichEdit. Keep exact source
+// ranges outside the borrowed Host, indexed by the preview control's HWND.
+// Moving away and back to the same caret must not revive a hidden selection.
+pub struct PreviewSelection {
+    shown: Range<usize>,
+    original: Range<usize>,
+}
+
+thread_local! {
+    static RETURNS: RefCell<HashMap<usize,PreviewSelection>> = RefCell::new(HashMap::new());
+}
+
+impl PreviewSelection {
+    pub fn remember(id: usize, shown: Range<usize>, original: Range<usize>) {
+        RETURNS.with_borrow_mut(|map| map.insert(id, Self { shown, original }));
+    }
+    pub fn forget(id: usize) {
+        RETURNS.with_borrow_mut(|map| map.remove(&id));
+    }
+    pub fn observe(id: usize, current: &Range<usize>) -> Option<Range<usize>> {
+        RETURNS.with_borrow_mut(|map| {
+            let saved = map.get(&id)?;
+            if saved.shown == *current {
+                Some(saved.original.clone())
+            } else {
+                map.remove(&id);
+                None
+            }
+        })
+    }
+}
 
 pub struct Offsets {
     len: usize,
@@ -233,6 +265,25 @@ mod tests {
         std::fs::write(&path, "[ref]: /foo").unwrap();
         let hidden = ReadingDocument::open(&path).unwrap();
         assert_eq!(hidden.to_source(0, false), Some(0));
+    }
+
+    #[test]
+    fn returning_to_same_preview_caret_does_not_reselect_a_hidden_link_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("link.md");
+        std::fs::write(&path, "[label](target.md)").unwrap();
+        let doc = ReadingDocument::open(&path).unwrap();
+        let (source, _) = Offsets::encode(&doc, true);
+        let (read, _) = Offsets::encode(&doc, false);
+        let target = 8..17;
+        let shown = read.selection(&doc, &source, target.clone());
+        assert!(shown.is_empty());
+        PreviewSelection::remember(1, shown.clone(), target.clone());
+        assert_eq!(PreviewSelection::observe(1, &shown), Some(target));
+        assert_eq!(PreviewSelection::observe(1, &(1..1)), None);
+        assert_eq!(PreviewSelection::observe(1, &shown), None);
+        assert!(source.selection(&doc, &read, shown).is_empty());
+        PreviewSelection::forget(1);
     }
 
     #[test]

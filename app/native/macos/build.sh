@@ -10,9 +10,9 @@ mkdir -p "$content/MacOS" "$content/Resources"
 cp native/macos/Info.plist "$content/Info.plist"
 cp src-tauri/icons/icon.icns "$content/Resources/icon.icns"
 compile_reader() {
-    clang -Wall -O2 -fobjc-arc -framework Cocoa -framework UniformTypeIdentifiers -framework ImageIO -framework CoreGraphics \
+    clang -Wall -O2 -fobjc-arc -framework Cocoa -framework CoreText -framework UniformTypeIdentifiers -framework ImageIO -framework CoreGraphics \
         native/macos/Reader.m native/macos/Application.m native/macos/Style.m native/macos/Chrome.m \
-        native/macos/Editing.m native/macos/Recovery.m native/macos/Properties.m native/macos/FindBar.m native/macos/FileChanges.m \
+        native/macos/Editing.m native/macos/Instant.m native/macos/Recovery.m native/macos/Properties.m native/macos/FindBar.m native/macos/FileChanges.m \
         native/macos/Welcome.m native/macos/AppearancePanel.m \
         native/macos/Markup.m native/macos/CodeStyle.m native/macos/Tables.m native/macos/TableViewer.m \
         native/macos/Figures.m \

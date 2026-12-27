@@ -12,16 +12,45 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
     return menu;
 }
 
+void JMDAddModeItems(NSMenu *menu, id target) {
+    [menu addItem:NSMenuItem.separatorItem];
+    item(menu,@"预览",target,@selector(previewDocument:),nil);
+    item(menu,@"即时编辑",target,@selector(editInstant:),@"E");
+    item(menu,@"源码编辑",target,@selector(editSource:),nil);
+    item(menu,@"切换预览与编辑",target,@selector(toggleSource:),@"e");
+    item(menu,@"切换即时与源码编辑",target,@selector(toggleEditor:),@"/");
+    [menu addItem:NSMenuItem.separatorItem];
+}
+
+// The system menu persists across windows. The header menus are created
+// on demand. Use the same checkmark and enablement rules in both places.
+static BOOL validateMode(NSMenuItem *entry, JMDReader *reader) {
+    SEL action = entry.action;
+    BOOL available = reader.text && !reader.home;
+    if (action == @selector(previewDocument:)) entry.state = available && !reader.showingSource;
+    else if (action == @selector(editInstant:)) entry.state = available && reader.showingSource && reader.instant;
+    else if (action == @selector(editSource:)) entry.state = available && reader.showingSource && !reader.instant;
+    else if (action != @selector(toggleSource:) && action != @selector(toggleEditor:)) return YES;
+    return available && !reader.text.hasMarkedText && !reader.window.attachedSheet;
+}
+
+@implementation JMDApplication (ModeMenus)
+- (BOOL)validateMenuItem:(NSMenuItem *)entry {
+    id owner = NSApp.mainWindow.delegate;
+    return validateMode(entry,[owner isKindOfClass:JMDReader.class] ? owner : nil);
+}
+@end
+
 @implementation JMDReader (Menus)
+- (BOOL)validateMenuItem:(NSMenuItem *)entry { return validateMode(entry,self); }
 - (void)performCommand:(NSButton *)sender {
     switch (sender.tag) {
         case JMDTree: [self toggleTree:sender]; break;
         case JMDFocus: [self toggleFocus:sender]; break;
         case JMDAbout: [NSApp orderFrontStandardAboutPanel:sender]; break;
-        case JMDRead:
-        case JMDSource:
-            if (self.showingSource != (sender.tag == JMDSource)) [self toggleSource:sender];
-            break;
+        case JMDRead: [self previewDocument:sender]; break;
+        case JMDInstant: [self editInstant:sender]; break;
+        case JMDSource: [self editSource:sender]; break;
         case JMDFind: [self find:sender]; break;
         default: {
             NSMenu *menu = [self menuForCommand:sender.tag];
@@ -136,7 +165,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
             if (self.tabURLs.count) item(menu,@"返回文档",self,@selector(resumeDocument:),nil);
             return menu;
         }
-        item(menu,self.showingSource ? @"切换到预览" : @"编辑 Markdown 源码",self,@selector(toggleSource:),@"e");
+        JMDAddModeItems(menu,self);
         item(menu,@"返回首页",self,@selector(showHome:),@"H");
         [menu addItem:NSMenuItem.separatorItem];
         [self options:submenu(menu,@"正文宽度") key:@"width"

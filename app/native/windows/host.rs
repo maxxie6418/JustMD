@@ -36,7 +36,7 @@ use windows::{
             Controls::{
                 Dialogs::*,
                 EM_CHARFROMPOS, NMHDR,
-                RichEdit::{EN_LINK, ENLINK},
+                RichEdit::{EN_LINK, EN_SELCHANGE, ENLINK, SELCHANGE},
             },
             HiDpi::*,
             Input::KeyboardAndMouse::*,
@@ -51,6 +51,14 @@ pub(super) const NEW: u16 = 13;
 const RECOVER: u16 = 66;
 const AUTO_FIRST: u16 = 40;
 const AUTO_LAST: u16 = 43;
+const PREVIEW: u16 = 44;
+const INSTANT: u16 = 45;
+const RAW: u16 = 46;
+const OTHER_EDITOR: u16 = 47;
+const CARET: u16 = 48;
+const CARET_TIMER: usize = 0x5274;
+const WIDTH_INDEX: i32 = 10;
+const THEME_INDEX: i32 = WIDTH_INDEX + 1;
 const PROTECTION_TIMER: usize = 0x5273;
 const RECENT_INDEX: i32 = 3;
 const AUTO_INDEX: i32 = 6;
@@ -238,6 +246,18 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 // The notification lives only until we return. Queue the sender
                 // and display index, never the pointer or an arbitrary URL.
                 let header = (l.0 as *const NMHDR).read_unaligned();
+                if header.code == EN_SELCHANGE {
+                    let changed = (l.0 as *const SELCHANGE).read_unaligned().chrg;
+                    let selection = changed.cpMin as usize..changed.cpMax as usize;
+                    crate::offsets::PreviewSelection::observe(
+                        header.hwndFrom.0 as usize,
+                        &selection,
+                    );
+                    // EN_SELCHANGE can precede EN_CHANGE within one key.
+                    // Defer until that edit either invalidates the model or
+                    // leaves a real caret transition to reveal.
+                    SetTimer(Some(hwnd), CARET_TIMER, 15, None);
+                }
                 if header.code == EN_LINK && text::reader(hwnd).ok() == Some(header.hwndFrom) {
                     let event = (l.0 as *const ENLINK).read_unaligned();
                     let range = event.chrg;
@@ -277,9 +297,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                     && (w.0 >> 16) as u32 == EN_CHANGE
                     && text::reader(hwnd).ok() == Some(HWND(l.0 as _)) =>
             {
+                let _ = KillTimer(Some(hwnd), CARET_TIMER);
                 HAS_CHANGES.set(true);
                 let _ = PostMessageW(Some(hwnd), COMMAND, WPARAM(MODIFIED as usize), l);
                 SetTimer(Some(hwnd), EDIT_TIMER, 160, None);
+            }
+            WM_TIMER if w.0 == CARET_TIMER => {
+                let _ = KillTimer(Some(hwnd), CARET_TIMER);
+                let _ = PostMessageW(Some(hwnd), COMMAND, WPARAM(CARET as usize), LPARAM(0));
             }
             WM_TIMER if w.0 == EDIT_TIMER => {
                 let _ = KillTimer(Some(hwnd), EDIT_TIMER);
@@ -352,7 +377,7 @@ fn create_window() -> Result<(HWND, HACCEL)> {
                     ),
                     (
                         ACTIVATE,
-                        "打开链接、图片、公式或图表\tCtrl+Enter",
+                        "打开链接、图片、公式、图表或切换待办\tCtrl+Enter",
                         FCONTROL,
                         VK_RETURN,
                     ),
@@ -365,7 +390,7 @@ fn create_window() -> Result<(HWND, HACCEL)> {
             (
                 "视图",
                 &[
-                    (TOGGLE, "切换阅读与源码编辑\tCtrl+E", FCONTROL, VK_E),
+                    (TOGGLE, "切换预览与上次编辑模式\tCtrl+E", FCONTROL, VK_E),
                     (
                         FOCUS,
                         "专注模式（Esc 退出）\tF11",
@@ -453,6 +478,24 @@ fn create_window() -> Result<(HWND, HACCEL)> {
             w!("恢复未保存的文档…"),
         )?;
         let view = GetSubMenu(menu, 2);
+        for (index, (cmd, title)) in [
+            (PREVIEW, "预览"),
+            (INSTANT, "即时编辑\tCtrl+Shift+E"),
+            (RAW, "源码编辑"),
+            (OTHER_EDITOR, "切换即时编辑与源码\tCtrl+/"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            InsertMenuW(
+                view,
+                index as u32,
+                MF_BYPOSITION | MF_STRING,
+                cmd.into(),
+                &HSTRING::from(title),
+            )?;
+        }
+        InsertMenuW(view, 4, MF_BYPOSITION | MF_SEPARATOR, 0, None)?;
         let widths = CreatePopupMenu()?;
         for (i, name) in ["窄 · 600", "标准 · 760", "宽 · 960", "全宽"]
             .iter()
@@ -493,6 +536,9 @@ fn create_window() -> Result<(HWND, HACCEL)> {
         )?;
         for (cmd, key, modifiers) in [
             (REDO, VK_Z, FCONTROL | FSHIFT),
+            (INSTANT, VK_E, FCONTROL | FSHIFT),
+            (OTHER_EDITOR, VK_OEM_2, FCONTROL),
+            (OTHER_EDITOR, VK_DIVIDE, FCONTROL),
             (LARGER, VK_ADD, FCONTROL),
             (SMALLER, VK_SUBTRACT, FCONTROL),
             (LARGER, VK_OEM_PLUS, FCONTROL | FSHIFT),
@@ -527,13 +573,13 @@ fn update_checks(menu: HMENU, prefs: Preferences) {
         let view = GetSubMenu(menu, 2);
         for (index, base, count, selected) in [
             (
-                5,
+                WIDTH_INDEX,
                 WIDTH as u32,
                 WIDTHS.len(),
                 WIDTHS.iter().position(|&w| w == prefs.width),
             ),
             (
-                6,
+                THEME_INDEX,
                 THEME as u32,
                 Theme::ALL.len(),
                 Theme::ALL.iter().position(|&t| t == prefs.theme),
@@ -720,7 +766,28 @@ impl Host {
                 let _ = EnableMenuItem(self.menu, index, MF_BYPOSITION | mode);
             }
             let view = GetSubMenu(self.menu, 2);
-            for index in 0..=5 {
+            let active = self.view.as_ref().map_or(0, |v| {
+                if v.instant() {
+                    INSTANT
+                } else if v.source() {
+                    RAW
+                } else {
+                    PREVIEW
+                }
+            });
+            for cmd in [PREVIEW, INSTANT, RAW] {
+                CheckMenuItem(
+                    view,
+                    cmd.into(),
+                    if cmd == active {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    }
+                    .0,
+                );
+            }
+            for index in 0..=WIDTH_INDEX as u32 {
                 let _ = EnableMenuItem(view, index, MF_BYPOSITION | mode);
             }
             CheckMenuItem(
@@ -1110,7 +1177,11 @@ impl Host {
                     && (matches!(notice.pending, Some(Revision::File(_)))
                         || self.dock.stale && notice.pending.is_none()) =>
             {
-                self.request(Request::Compare(self.dock.tag, doc.source(), view.source()))?;
+                self.request(Request::Compare(
+                    self.dock.tag,
+                    doc.source(),
+                    view.source() && !view.instant(),
+                ))?;
                 self.dock.busy = true;
             }
             _ => return Ok(()),
@@ -1241,15 +1312,24 @@ impl Host {
                     Ok(())
                 }
             },
+            None if click.is_none() && view.toggle_task(None)? => Ok(()),
             None if click.is_none() => Err(Error::new(
                 E_FAIL,
-                "请先将光标放到链接、图片、公式或图表上。",
+                "请先将光标放到链接、图片、公式、图表或即时编辑中的待办项上。",
             )),
             None => Ok(()),
         }
     }
 
     fn command(&mut self, cmd: u16, tag: isize) -> Result<()> {
+        if cmd == CARET {
+            if let Some(view) = &mut self.view
+                && view.instant()
+            {
+                view.reveal()?;
+            }
+            return Ok(());
+        }
         if cmd == MODIFIED {
             self.edited(Some(tag as usize))?;
             self.arm();
@@ -1275,13 +1355,19 @@ impl Host {
                 self.save(cmd)?;
             }
             UNDO | REDO => {
-                if let Some(view) = &self.view
+                if let Some(view) = &mut self.view
+                    && view.editable
                     && !self.dock.comparing
                 {
                     view.undo(cmd == REDO);
+                    if view.styled_once {
+                        view.overlay_stale = true;
+                        view.refresh_overlay(view.content()?)?;
+                    }
                 }
             }
             TOGGLE => self.toggle()?,
+            PREVIEW..=OTHER_EDITOR => self.select_mode(cmd)?,
             dock::CHECK if self.view.is_some() => self.request(Request::Check)?,
             dock::IGNORE | dock::UPDATE | dock::DETAILS | dock::REFRESH => self.external(cmd)?,
             dock::PIN_HEADER | dock::HIDE_STATUS => {
@@ -1447,6 +1533,7 @@ fn dispatch(window: HWND, keys: HACCEL) -> Result<()> {
     unsafe {
         let mut msg = MSG::default();
         let mut pressed = None;
+        let mut task = None;
         loop {
             match GetMessageW(&mut msg, None, 0, 0).0 {
                 0 => break,
@@ -1462,6 +1549,9 @@ fn dispatch(window: HWND, keys: HACCEL) -> Result<()> {
             // IME candidate keys and text editing in the search field
             // must reach their own controls before application accelerators.
             if host.view.is_some() {
+                if host.view.as_ref().is_some_and(|v| v.plain_key(&msg)) {
+                    continue;
+                }
                 if msg.message == WM_KEYDOWN
                     && (host.composing()
                         || (GetDlgCtrlID(msg.hwnd) == dock::INPUT as i32
@@ -1495,6 +1585,11 @@ fn dispatch(window: HWND, keys: HACCEL) -> Result<()> {
             // A drag ending over a link should select text without opening it.
             if msg.message == WM_LBUTTONDOWN {
                 pressed = None;
+                task = host
+                    .view
+                    .as_ref()
+                    .and_then(|v| v.task_hit(&msg))
+                    .map(|pos| (msg.hwnd, pos));
             }
             if msg.hwnd == window && msg.message == WM_TIMER && msg.wParam.0 == PROTECTION_TIMER {
                 host.protect_due();
@@ -1530,6 +1625,15 @@ fn dispatch(window: HWND, keys: HACCEL) -> Result<()> {
             }
             if !IsWindow(Some(window)).as_bool() {
                 break;
+            }
+            if msg.message == WM_LBUTTONUP
+                && let Some((hwnd, pos)) = task.take()
+                && hwnd == msg.hwnd
+                && let Some(view) = &host.view
+                && view.task_hit(&msg) == Some(pos)
+                && let Err(e) = view.toggle_task(Some(pos))
+            {
+                alert(Some(window), &e.to_string());
             }
             // A modal file dialog can consume LOADED during its nested loop.
             host.receive();

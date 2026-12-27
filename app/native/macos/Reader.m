@@ -1,6 +1,7 @@
 #import "Reader.h"
 #import "Core.h"
 #import "Editing.h"
+#import "Instant.h"
 #import "Recovery.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Markup.h"
@@ -111,7 +112,7 @@ static JMDLoad *prepare(JMDDocument *doc, NSURL *url, NSString *edited) {
 @property(nonatomic) uint64_t ticket;
 @property(nonatomic) NSUInteger anchor;
 @property(nonatomic) NSRange selection;
-@property(nonatomic) BOOL source, untitled, recovered, automatic;
+@property(nonatomic) BOOL source, instant, untitled, recovered, automatic;
 @property(nonatomic) JMDCheckpoint *checkpoint;
 @property(nonatomic) NSTimer *cacheTimer, *saveTimer;
 @property(nonatomic) NSString *cacheError, *saveError;
@@ -175,6 +176,8 @@ static NSURL *fileKey(NSURL *url) {
     return self;
 }
 
+// Both editors use source offsets. The tab remembers its choice in preview.
+- (BOOL)instant { return _showingSource && _tab.instant; }
 - (BOOL)dirty { return _tab.editor.dirty; }
 - (BOOL)hasChanges {
     for (JMDTab *tab in _tabs) if (tab.editor.dirty) return YES;
@@ -285,6 +288,7 @@ static NSURL *fileKey(NSURL *url) {
                 tab.editor = nil;
                 tab.document = doc;
                 tab.source = expected && reader.showingSource;
+                tab.instant = expected && tab.instant;
                 tab.anchor = expected ? MIN(anchor,tab.source ? [reader projectedSource:tab].length : doc.body.length) : jmd_resume(tab.state);
                 tab.selection = NSMakeRange(tab.anchor,0);
                 if (![reader->_tabs containsObject:tab]) [reader->_tabs addObject:tab];
@@ -477,6 +481,13 @@ static NSURL *draftURL(void) {
     _text.delegate = self;
     __weak JMDReader *weak = self;
     _text.onFind = ^(NSMenuItem *sender) { [weak find:sender]; };
+    _text.onInstant = ^(NSRange selection) {
+        JMDReader *reader = weak;
+        if (!reader || reader.home || reader.showingSource || NSMaxRange(selection)>reader.text.string.length) return;
+        reader->_tab.editor.hasSelectionPair = NO;
+        reader.text.selectedRange = selection;
+        [reader editInstant:nil];
+    };
     _text.drawsBackground = NO;
     _text.editable = NO;
     _text.selectable = YES;
@@ -702,6 +713,7 @@ static NSURL *draftURL(void) {
     _active = nil;
     _tab = nil;
     _showingSource = NO;
+    _text.instantLayout = nil;
     _text.markup = nil;
     _text.editable = NO;
     _text.string = @"";
@@ -847,12 +859,9 @@ static NSURL *draftURL(void) {
         _style = [[JMDStyle alloc] initWithDefaults:_defaults];
         if (_active && !_home) {
             [self restyle];
-            if (_showingSource && !_text.hasMarkedText) {
-                [_text.textStorage setAttributes:_style.sourceAttributes range:NSMakeRange(0,_text.string.length)];
-                _text.typingAttributes = _style.sourceAttributes;
-            }
-            else if (!_showingSource) [_text.textStorage setAttributedString:_active.body];
-            _text.selectedRange = selection;
+            if (_showingSource) [self styleEditor];
+            else [_text.textStorage setAttributedString:_active.body];
+            if (!_text.hasMarkedText) _text.selectedRange = selection;
         }
     }
     if (style || [key isEqual:@"paper"]) [self applyColors];
@@ -865,12 +874,13 @@ static NSURL *draftURL(void) {
 
 - (void)updateControls {
     _header.home = _home;
+    _header.instant = self.instant;
     [_header updateStyle:_style source:_showingSource focused:_focused tree:!_workspace.hidden];
     [self updateSaveIndicator];
     [_status setCount:_characters style:_style];
     [_status configure:_active.fields ?: @[] atTop:[_defaults boolForKey:@"propertiesAtTop"] source:_showingSource];
     _status.detail = [NSString stringWithFormat:@"约 %lu 分钟\n%@\n正文宽度  %ld px\n.%@ · %@",_minutes,
-        _showingSource ? @"源码编辑" : @"预览模式", (long)_pageWidth, _tab.url.pathExtension ?: @"md", _format ?: @""];
+        self.instant ? @"即时编辑" : _showingSource ? @"源码编辑" : @"预览模式", (long)_pageWidth, _tab.url.pathExtension ?: @"md", _format ?: @""];
 }
 
 - (void)updateInset:(NSNotification *)note {
@@ -1295,8 +1305,32 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 - (NSUndoManager *)undoManagerForTextView:(NSTextView *)view {
     return view == _text && _showingSource && !_home ? _tab.editor.undo : nil;
 }
+- (void)styleEditor {
+    if (_text.hasMarkedText) {
+        // Preferences can change in a different window while an IME owns
+        // this view. Restyle once it gives the buffer back, even on cancel.
+        __weak JMDReader *weak = self;
+        __weak JMDTab *tab = _tab;
+        JMDStyle *requested = _style;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            JMDReader *owner = weak;
+            if (owner && owner->_tab == tab && owner.style == requested && owner.showingSource && !owner.home)
+                [owner styleEditor];
+        });
+        return;
+    }
+    if (self.instant) {
+        _text.instantLayout = [[JMDInstantLayout alloc] initWithView:_text style:_style];
+        [_text.instantLayout refresh];
+    } else {
+        _text.instantLayout = nil;
+        [_text.textStorage setAttributes:_style.sourceAttributes range:NSMakeRange(0,_text.string.length)];
+        _text.typingAttributes = _style.sourceAttributes;
+    }
+}
 - (void)installText {
     _installing = YES;
+    _text.instantLayout = nil;
     _text.markup = nil;
     if (_showingSource && !_tab.editor)
         _tab.editor = [[JMDSourceSession alloc] initWithOriginal:[self projectedSource:_tab]];
@@ -1307,12 +1341,20 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     if (_showingSource) {
         [_text.textStorage setAttributedString:[[NSAttributedString alloc] initWithString:_tab.editor.text
             attributes:_style.sourceAttributes]];
-        _text.typingAttributes = _style.sourceAttributes;
+        if (self.instant) [self styleEditor];
+        else _text.typingAttributes = _style.sourceAttributes;
     } else {
         [_text.textStorage setAttributedString:_active.body];
         _text.markup = _active.markup;
     }
     _installing = NO;
+}
+
+- (void)textViewDidChangeSelection:(NSNotification *)note {
+    if (_installing || note.object != _text) return;
+    if (!_showingSource && !NSEqualRanges(_text.selectedRange,_tab.editor.previewSelection))
+        _tab.editor.hasSelectionPair = NO;
+    [_text.instantLayout selectionChanged];
 }
 
 - (NSInteger)autosaveMode {
@@ -1492,6 +1534,10 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     if (_tab.pending) [self cancelLoads];
     _edits++;
     [_tab.editor changed:_text.string];
+    // NSTextView restores attributed text during undo, possibly from a
+    // different editor or theme. Retain the characters and current style.
+    if (_tab.editor.undo.isUndoing || _tab.editor.undo.isRedoing) [self styleEditor];
+    else [_text.instantLayout textChanged];
     [self trackChanges:_tab];
     [self updateSaveIndicator];
     [self updateNotice];
@@ -1563,15 +1609,54 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 }
 
 - (void)toggleSource:(id)sender {
-    if (!_active || _home || _text.hasMarkedText || _window.attachedSheet || _tab.pending) return;
-    if (_showingSource && _tab.editor.needsPreview) { [self projectSource:YES]; return; }
+    if (_showingSource) [self previewDocument:sender];
+    else [self enterEditor:_tab.instant];
+}
+- (void)toggleEditor:(id)sender { [self enterEditor:!_tab.instant]; }
+- (void)editInstant:(id)sender { [self enterEditor:YES]; }
+- (void)editSource:(id)sender { [self enterEditor:NO]; }
+- (BOOL)canChangeMode {
+    return _active && !_home && !_text.hasMarkedText && !_window.attachedSheet && !_tab.pending;
+}
+- (void)previewDocument:(id)sender {
+    if (!_showingSource || !self.canChangeMode) return;
+    if (_tab.editor.needsPreview) { [self projectSource:YES]; return; }
+    [self switchEditing:NO];
+}
+- (void)enterEditor:(BOOL)instant {
+    if (!self.canChangeMode) return;
+    if (!_showingSource) {
+        _tab.instant = instant;
+        [self switchEditing:YES];
+        return;
+    }
+    // An explicit choice supersedes an outstanding switch to preview.
+    if (_tab.editor.needsPreview) [self scheduleProjection];
+    if (self.instant == instant) { [_window makeFirstResponder:_text]; return; }
     [_text breakUndoCoalescing];
-    BOOL source = !_showingSource;
+    NSRange selection = _text.selectedRange;
+    NSUInteger top = self.topOffset;
+    _tab.instant = instant;
+    [self styleEditor];
+    _text.selectedRange = selection;
+    [self updateControls];
+    [self scrollTo:top];
+    [_window makeFirstResponder:_text];
+}
+- (void)switchEditing:(BOOL)source {
+    [_text breakUndoCoalescing];
     NSRange selection = _text.selectedRange;
     NSUInteger top = self.topOffset;
     NSUInteger anchor = top ? jmd_map(_tab.state, top, source, false) : 0;
     NSUInteger start = jmd_map(_tab.state, selection.location, source, false);
     NSUInteger end = selection.length ? jmd_map(_tab.state, NSMaxRange(selection), source, true) : start;
+    JMDSourceSession *editor = _tab.editor;
+    if (source && editor.hasSelectionPair && NSEqualRanges(editor.previewSelection,selection)) {
+        // Positions within hidden syntax have no distinct preview offset.
+        // Restore them exactly on a round trip with no selection change.
+        start = editor.editorSelection.location;
+        end = NSMaxRange(editor.editorSelection);
+    }
     if (!source && !_active.prepared) {
         if (_active.style != _style) [self restyle];
         else [_active.markup styleBody:_active.body style:_style width:_pageWidth];
@@ -1584,6 +1669,12 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     [_findBar refresh];
     start = MIN(start, _text.string.length);
     _text.selectedRange = NSMakeRange(start, MAX(start, MIN(end, _text.string.length)) - start);
+    if (!source) {
+        editor.editorSelection = selection;
+        editor.previewSelection = _text.selectedRange;
+        editor.hasSelectionPair = YES;
+    }
+    [_text.instantLayout selectionChanged];
     [self scrollTo:anchor];
     if (selection.length) [_text scrollRangeToVisible:_text.selectedRange];
     [self scrolled:nil];
@@ -1622,7 +1713,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 - (void)showPropertiesSource {
     [_status escape];
     [_findBar dismiss];
-    if (!_showingSource) [self toggleSource:nil];
+    [self editSource:nil];
     _text.selectedRange = NSMakeRange(0,0);
     [self scrollTo:0];
     [_window makeFirstResponder:_text];
@@ -1846,7 +1937,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
         [weak chooseCopy];
     };
     _comparison.onClose = ^{ [weak finishResolution:NO]; };
-    [_comparison showIn:_window url:_tab.url watch:_active.watch style:_style text:self.sourceText source:_showingSource];
+    [_comparison showIn:_window url:_tab.url watch:_active.watch style:_style text:self.sourceText source:_showingSource && !self.instant];
 }
 - (void)ignoreVersion {
     [_comparison close];

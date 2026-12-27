@@ -18,18 +18,30 @@ int main(void) {
         NSMenu *file = section(bar, @"文件");
         [file addItemWithTitle:@"打开…" action:@selector(choose:) keyEquivalent:@"o"].target = reader;
         [file addItemWithTitle:@"在新窗口打开…" action:@selector(openInNewWindow:) keyEquivalent:@"O"].target = reader;
+        [file addItemWithTitle:@"打开文件夹…" action:@selector(chooseFolder:) keyEquivalent:@""].target = reader;
         [file addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"w"];
         NSMenu *edit = section(bar, @"编辑");
+        [edit addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
         [edit addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];
+        [edit addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
         [edit addItemWithTitle:@"拷贝 Markdown 源码" action:@selector(copySource:) keyEquivalent:@"C"].target = reader;
         [edit addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
         [edit addItem:NSMenuItem.separatorItem];
         [edit addItemWithTitle:@"查找…" action:@selector(performTextFinderAction:) keyEquivalent:@"f"].tag = NSTextFinderActionShowFindInterface;
         [edit addItemWithTitle:@"查找下一个" action:@selector(performTextFinderAction:) keyEquivalent:@"g"].tag = NSTextFinderActionNextMatch;
         [edit addItemWithTitle:@"查找上一个" action:@selector(performTextFinderAction:) keyEquivalent:@"G"].tag = NSTextFinderActionPreviousMatch;
-        NSMenu *view = section(bar, @"显示");
-        [view addItemWithTitle:@"显示或隐藏大纲" action:@selector(toggleOutline:) keyEquivalent:@"\\"].target = reader;
+        NSMenu *view = section(bar, @"视图");
+        [view addItemWithTitle:@"切换刻度尺与常驻大纲" action:@selector(toggleOutline:) keyEquivalent:@"\\"].target = reader;
         [view addItemWithTitle:@"切换阅读与源码" action:@selector(toggleSource:) keyEquivalent:@"e"].target = reader;
+        [view addItemWithTitle:@"文档树" action:@selector(toggleTree:) keyEquivalent:@"b"].target = reader;
+        [view addItemWithTitle:@"专注模式" action:@selector(toggleFocus:) keyEquivalent:@"F"].target = reader;
+        [view addItem:NSMenuItem.separatorItem];
+        NSArray *sizes = @[@"放大", @"缩小", @"恢复默认字号"], *keys = @[@"=", @"-", @"0"];
+        for (NSInteger i = 0; i < sizes.count; ++i) {
+            NSMenuItem *item = [view addItemWithTitle:sizes[i] action:@selector(adjustSize:) keyEquivalent:keys[i]];
+            item.target = reader;
+            item.tag = i == 0 ? 1 : i == 1 ? -1 : 0;
+        }
         NSMenu *windows = section(bar, @"窗口");
         [windows addItemWithTitle:@"最小化" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
         [windows addItemWithTitle:@"缩放" action:@selector(performZoom:) keyEquivalent:@""];

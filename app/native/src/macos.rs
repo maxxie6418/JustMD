@@ -119,3 +119,61 @@ extern "C" fn jmd_source(reader: &Reader, context: *mut c_void, copy: Text) {
 extern "C" fn jmd_close(reader: &mut Reader) {
     reader.close();
 }
+
+use crate::appearance::{Palette, Theme};
+use justmd_core::storage::LineEnding;
+
+#[unsafe(no_mangle)]
+extern "C" fn jmd_palette(index: usize, system_dark: bool) -> Palette {
+    Theme::ALL
+        .get(index)
+        .copied()
+        .unwrap_or_default()
+        .palette(system_dark)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn jmd_theme_names(context: *mut c_void, callback: Text) {
+    for theme in Theme::ALL {
+        let name = theme.name();
+        callback(context, name.as_ptr(), name.len());
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn jmd_status(
+    reader: &Reader,
+    count: &mut usize,
+    minutes: &mut usize,
+    context: *mut c_void,
+    copy: Text,
+) {
+    if let Some(doc) = reader.current() {
+        *count = doc.characters();
+        *minutes = doc.reading_minutes();
+        let format = &doc.session.format;
+        let encoding = if format.bom { "UTF-8 BOM" } else { "UTF-8" };
+        let line = match format.line_ending {
+            LineEnding::None => "",
+            LineEnding::Lf => " · LF",
+            LineEnding::Crlf => " · CRLF",
+            LineEnding::Cr => " · CR",
+            LineEnding::Mixed => " · 混合换行",
+        };
+        let text = format!("{encoding}{line}");
+        copy(context, text.as_ptr(), text.len());
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn jmd_restyle(
+    reader: &Reader,
+    context: *mut c_void,
+    apply: extern "C" fn(*mut c_void, usize, usize, u32),
+) {
+    if let Some(doc) = reader.current() {
+        for span in &doc.spans {
+            apply(context, span.start, span.len, span.flags);
+        }
+    }
+}

@@ -1,9 +1,11 @@
 #import "Reader.h"
 
 static NSURL *directory;
+static NSString *suite;
 
 static void finish(const char *failure) {
     if (directory) [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
+    if (suite) [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
     fprintf(stderr, "AppKit reader: %s\n", failure ?: "PASS");
     exit(failure ? EXIT_FAILURE : EXIT_SUCCESS);
 }
@@ -42,21 +44,26 @@ static void checkView(NSTextView *text) {
 
 static void checkNavigation(JMDReader *reader, NSString *source) {
     NSTextView *text = reader.text;
-    NSTableView *outline = reader.outline;
-    check(outline.enclosingScrollView.hidden && outline.numberOfRows == 3, "outline data");
+    JMDOutlineRail *outline = reader.outline;
+    CGFloat width = text.textContainer.containerSize.width;
+    CGFloat y = NSMinY(text.visibleRect);
+    check(outline.mode == 0 && !outline.expanded && outline.headingCount == 3, "outline data");
     [reader toggleOutline:nil];
-    check(!outline.enclosingScrollView.hidden && outline.visibleRect.size.width > 0, "outline width");
+    check(outline.expanded && outline.mode == 1 && NSWidth([outline rectForHeadingAtIndex:0]) > 0, "outline open");
+    check(text.textContainer.containerSize.width == width && NSMinY(text.visibleRect) == y, "rail does not reflow");
+    [reader toggleOutline:nil];
     [reader jumpToHeading:0];
     check(NSMinY(text.visibleRect) < 1, "first heading");
     NSRange bold = [text.string rangeOfString:@"Bold"];
     text.selectedRange = bold;
-    NSSegmentedControl *mode = nil;
-    for (NSToolbarItem *item in reader.window.toolbar.items) {
-        if ([item.view isKindOfClass:NSSegmentedControl.class]) mode = (NSSegmentedControl *)item.view;
-    }
-    check(mode && mode.selectedSegment == 0, "read mode in toolbar");
-    mode.selectedSegment = 1;
-    [mode sendAction:mode.action to:mode.target];
+    NSButton *button = [reader.header button:JMDSource];
+    [reader.window.contentView layoutSubtreeIfNeeded];
+    check(!reader.showingSource && NSWidth(button.frame) > 0, "preview mode");
+    NSView *frame = reader.window.contentView.superview;
+    NSPoint center = [button convertPoint:NSMakePoint(NSMidX(button.bounds), NSMidY(button.bounds))
+                                   toView:frame.superview];
+    check([frame hitTest:center] == button, "titlebar controls accept clicks");
+    [button sendAction:button.action to:button.target];
     check(reader.showingSource && !text.editable && [text.string isEqual:source], "verbatim CRLF source");
     check(NSEqualRanges(text.selectedRange, [source rangeOfString:@"Bold"]), "selection excludes markup");
     [reader jumpToHeading:2];
@@ -64,12 +71,48 @@ static void checkNavigation(JMDReader *reader, NSString *source) {
           "second duplicate heading in source");
     text.selectedRange = [source rangeOfString:@"Bold"];
     [reader toggleSource:nil];
-    check(!reader.showingSource && mode.selectedSegment == 0
+    check(!reader.showingSource
           && NSEqualRanges(text.selectedRange, bold), "round-trip selection");
-    [outline selectRowIndexes:[NSIndexSet indexSetWithIndex:2] byExtendingSelection:NO];
-    [outline sendAction:outline.action to:outline.target];
+    [outline activateHeadingAtIndex:2];
+    check(outline.expanded && outline.currentIndex == 2, "outline opens after jump");
     check(text.selectedRange.location == [text.string rangeOfString:@"重复标题" options:NSBackwardsSearch].location
           && NSMinY(text.visibleRect) > 0, "second duplicate heading in reader");
+}
+
+static void checkAppearance(JMDReader *reader) {
+    check(reader.workspace.hidden && !reader.status.hidden && [reader.status.detail containsString:@"CRLF"],
+          "initial workspace and format");
+    check([reader.defaults stringArrayForKey:@"recent"].count > 0, "recent files");
+    NSMenu *view = [reader menuForCommand:JMDView];
+    NSMenu *palette = [view itemWithTitle:@"主题配色"].submenu;
+    check(palette.numberOfItems == 11, "ten palettes and system");
+    NSRange bold = [reader.text.string rangeOfString:@"Bold"];
+    reader.text.selectedRange = bold;
+    [palette performActionForItemAtIndex:4];
+    check(reader.style.theme == 4 && !reader.style.dark && NSEqualRanges(reader.text.selectedRange,bold), "warm theme");
+    [reader setPreference:@"fontSize" value:20];
+    NSFont *font = [reader.text.textStorage attribute:NSFontAttributeName atIndex:bold.location effectiveRange:NULL];
+    check(font.pointSize == 20 && NSEqualRanges(reader.text.selectedRange,bold), "font size and selection");
+    [reader toggleSource:nil];
+    [reader setPreference:@"palette" value:8];
+    check(reader.style.dark && reader.showingSource, "dark in source");
+    [reader toggleSource:nil];
+    check(NSEqualRanges(reader.text.selectedRange,bold), "selection after restyle");
+    [reader setPreference:@"width" value:600];
+    check(reader.text.textContainer.containerSize.width <= 601, "narrow preset");
+    [reader setPreference:@"paper" value:1];
+    check([reader.window.backgroundColor isEqual:reader.style.desk], "paper mode");
+    [reader toggleFocus:nil];
+    check(reader.focused && reader.header.hidden && !reader.header.exitPill.hidden &&
+          reader.status.hidden && reader.outline.mode == 2, "enter focus");
+    [reader.window sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:0 windowNumber:reader.window.windowNumber context:nil characters:@"\e" charactersIgnoringModifiers:@"\e"
+        isARepeat:NO keyCode:53]];
+    check(!reader.focused && !reader.header.hidden && reader.header.exitPill.hidden && !reader.status.hidden, "escape focus");
+    [reader setPreference:@"fontSize" value:16];
+    [reader setPreference:@"width" value:760];
+    [reader setPreference:@"paper" value:0];
+    [reader setPreference:@"palette" value:0];
 }
 
 static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
@@ -119,6 +162,49 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
     [self.loads addOperationWithBlock:^{ dispatch_async(dispatch_get_main_queue(), next); }];
 }
 
+- (void)checkWorkspace:(NSURL *)first second:(NSURL *)second html:(NSURL *)html {
+    JMDWorkspace *tree = self.workspace;
+    CGFloat width = self.text.textContainer.containerSize.width, y = NSMinY(self.text.visibleRect);
+    void (^show)(void) = tree.onReady;
+    __weak JMDWorkspace *weakTree = tree;
+    tree.onReady = ^{
+        JMDWorkspace *sidebar = weakTree;
+        sidebar.onReady = show;
+        show();
+        check(!sidebar.hidden && sidebar.fileCount == 2 && sidebar.tree.selectedRow >= 0, "workspace Markdown only");
+        sidebar.onResize(450);
+        [self toggleTree:nil];
+        check(sidebar.hidden, "collapse workspace");
+        [self toggleTree:nil];
+        check(width == self.text.textContainer.containerSize.width && fabs(NSMinY(self.text.visibleRect) - y) < 1,
+              "tree width and visibility do not reflow the page");
+        sidebar.search.stringValue = @"另一";
+        [sidebar.search sendAction:sidebar.search.action to:sidebar.search.target];
+        check(sidebar.tree.numberOfRows == 1, "workspace filter");
+        [sidebar.tree selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        [sidebar.tree sendAction:sidebar.tree.action to:sidebar.tree.target];
+        [self afterLoads:^{
+            check([self.window.title isEqual:second.lastPathComponent], "workspace document switch");
+            [self.window setContentSize:NSMakeSize(420, 500)];
+            check(self.status.hidden && NSWidth(sidebar.frame) <= 376, "narrow drawer");
+            [self openURL:first];
+            [self afterLoads:^{
+                check(sidebar.hidden && !self.pendingURL, "dismiss drawer on narrow switch");
+                check(!self.status.hidden && NSMaxY(self.status.frame) <= NSMinY(self.text.enclosingScrollView.frame),
+                      "narrow counter clears text");
+                [self.window setContentSize:NSMakeSize(1160, 760)];
+                [self openURL:second];
+                [self.window close];
+                [self afterLoads:^{
+                    check(!self.window && !self.text && !self.sourceText.length, "release on close");
+                    checkWindows(html, first, second);
+                }];
+            }];
+        }];
+    };
+    [tree loadFolder:directory];
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     NSString *body = [@"" stringByPaddingToLength:1200 withString:@"用于滚动的正文。\r\n\r\n" startingAtIndex:0];
     NSString *source = [NSString stringWithFormat:@"# 首篇 🧭\r\n\r\n正文 **Bold**\r\n\r\n下一段\r\n\r\n"
@@ -131,6 +217,7 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
     [self afterLoads:^{
         check(self.errors == 0 && [self.window.title isEqual:first.lastPathComponent], "first title");
         check([self.sourceText isEqual:source], "original source");
+        checkAppearance(self);
         checkView(self.text);
         checkNavigation(self, source);
         CGFloat anchor = NSMinY(self.text.visibleRect);
@@ -147,12 +234,7 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
                 [self openURL:first];
                 [self afterLoads:^{
                     check(fabs(NSMinY(self.text.visibleRect) - anchor) < 50, "resume reading position");
-                    [self openURL:second];
-                    [self.window close];
-                    [self afterLoads:^{
-                        check(!self.window && !self.text && !self.sourceText.length, "release on close");
-                        checkWindows(html, first, second);
-                    }];
+                    [self checkWorkspace:first second:second html:html];
                 }];
             }];
         }];
@@ -167,7 +249,9 @@ int main(void) {
         check([files createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:NULL], "temp directory");
         directory = dir;
         [NSApplication sharedApplication];
-        __attribute__((objc_precise_lifetime)) CheckReader *reader = [CheckReader new];
+        suite = [@"app.justmd.test." stringByAppendingString:NSUUID.UUID.UUIDString];
+        NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+        __attribute__((objc_precise_lifetime)) CheckReader *reader = [[CheckReader alloc] initWithDefaults:defaults];
         NSApp.delegate = reader;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             finish("timeout");

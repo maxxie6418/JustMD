@@ -10,6 +10,7 @@
 
 @interface JMDDocument : NSObject
 @property(nonatomic, strong) NSMutableArray<JMDHeading *> *headings;
+@property(nonatomic, strong) JMDStyle *style;
 @property(nonatomic, strong) NSMutableDictionary *styles;
 @property(nonatomic, strong) NSMutableAttributedString *body;
 @property(nonatomic, strong) NSString *error;
@@ -18,23 +19,16 @@
 @implementation JMDDocument
 @end
 
-static NSDictionary *attributes(NSMutableDictionary *styles, uint32_t flags) {
-    if (styles[@(flags)]) return styles[@(flags)];
-    unsigned heading = flags & 7;
-    CGFloat sizes[] = {16, 31, 24, 20, 18, 16, 15};
-    CGFloat size = sizes[heading];
-    NSFontWeight weight = heading || (flags & 8) ? NSFontWeightSemibold : NSFontWeightRegular;
-    NSFont *font = flags & 32 ? [NSFont monospacedSystemFontOfSize:14 weight:weight]
-                              : [NSFont systemFontOfSize:size weight:weight];
-    NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
-    p.minimumLineHeight = size * (heading ? 1.3 : 1.65);
-    p.paragraphSpacingBefore = heading > 1 ? 14 : 0;
-    p.paragraphSpacing = heading == 1 ? 18 : (flags & 32) ? 2 : 9;
-    if (flags & 64) p.firstLineHeadIndent = p.headIndent = 18;
-    NSColor *color = flags & 128 ? NSColor.linkColor :
-                     flags & 64 ? NSColor.secondaryLabelColor : NSColor.labelColor;
-    return styles[@(flags)] = @{NSFontAttributeName: font, NSParagraphStyleAttributeName: p,
-        NSForegroundColorAttributeName: color, NSObliquenessAttributeName: @(flags & 16 ? .2 : 0)};
+static NSString *const JMDPreferencesChanged = @"JMDPreferencesChanged";
+
+static NSDictionary *attributes(JMDDocument *doc, uint32_t flags) {
+    if (!doc.styles[@(flags)]) doc.styles[@(flags)] = [doc.style attributes:flags];
+    return doc.styles[@(flags)];
+}
+
+static void apply(void *ctx, size_t start, size_t length, uint32_t flags) {
+    JMDDocument *doc = (__bridge JMDDocument *)ctx;
+    [doc.body setAttributes:attributes(doc, flags) range:NSMakeRange(start, length)];
 }
 
 static NSString *string(const uint8_t *bytes, size_t len) {
@@ -44,7 +38,7 @@ static NSString *string(const uint8_t *bytes, size_t len) {
 static void append(void *ctx, const uint8_t *bytes, size_t len, uint32_t flags) {
     JMDDocument *doc = (__bridge JMDDocument *)ctx;
     [doc.body appendAttributedString:[[NSAttributedString alloc] initWithString:string(bytes, len)
-        attributes:attributes(doc.styles, flags)]];
+        attributes:attributes(doc, flags)]];
 }
 
 static void fail(void *ctx, const uint8_t *bytes, size_t len) {
@@ -69,14 +63,24 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     JMDState *_state;
     JMDDocument *_active;
     NSScrollView *_scroll;
-    NSScrollView *_sidebar;
-    NSSegmentedControl *_mode;
-    BOOL _outlineVisible;
+    JMDCanvas *_canvas;
+    NSView *_paper;
+    NSArray<JMDWidthGrip *> *_grips;
+    NSTextField *_widthHint;
+    BOOL _treeVisible, _revealed, _updatingRail;
+    CGFloat _pageLeft, _pageWidth, _treeLimit, _dragWidth, _dragCenter;
+    NSUInteger _characters, _minutes, _dragAnchor;
+    NSString *_format;
 }
 
 - (instancetype)init {
+    return [self initWithDefaults:NSUserDefaults.standardUserDefaults];
+}
+
+- (instancetype)initWithDefaults:(NSUserDefaults *)defaults {
     if ((self = [super init])) {
         _state = jmd_create();
+        _defaults = defaults;
         _loads = [NSOperationQueue new];
         _loads.maxConcurrentOperationCount = 1;
         _loads.qualityOfService = NSQualityOfServiceUserInitiated;
@@ -87,6 +91,7 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
 - (void)dealloc { jmd_destroy(_state); }
 
 - (void)openURL:(NSURL *)url {
+    if (!_window) _style = [[JMDStyle alloc] initWithDefaults:_defaults];
     uint64_t ticket = jmd_begin(_state);
     [_loads cancelAllOperations];
     _pendingURL = url;
@@ -97,9 +102,11 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
         return;
     }
     __weak JMDReader *weakSelf = self;
+    JMDStyle *style = _style;
     [_loads addOperationWithBlock:^{
         @autoreleasepool {
             JMDDocument *doc = [JMDDocument new];
+            doc.style = style;
             doc.body = [NSMutableAttributedString new];
             doc.headings = [NSMutableArray array];
             doc.styles = [NSMutableDictionary dictionary];
@@ -127,51 +134,98 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
 }
 
 - (void)createWindow {
-    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 700)
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-            NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
+    _window = [[JMDWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1160, 760)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable |
+            NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView
         backing:NSBackingStoreBuffered defer:NO];
     _window.releasedWhenClosed = NO;
     _window.restorable = NO;
     _window.minSize = NSMakeSize(400, 340);
-    _window.delegate = self;
+    _window.titlebarAppearsTransparent = YES;
+    _window.titleVisibility = NSWindowTitleHidden;
+    _window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    _window.acceptsMouseMovedEvents = YES;
     NSWindow *front = NSApp.mainWindow;
     if ([front.delegate isKindOfClass:JMDReader.class]) {
-        [_window cascadeTopLeftFromPoint:NSMakePoint(NSMinX(front.frame) + 22, NSMaxY(front.frame) - 22)];
-    } else {
+        [_window setFrame:front.frame display:NO];
+        [_window cascadeTopLeftFromPoint:NSMakePoint(NSMinX(front.frame)+22, NSMaxY(front.frame)-22)];
+    } else if (![_window setFrameUsingName:@"NativeReader"]) {
         [_window center];
     }
-    _scroll = [NSTextView scrollableTextView];
+    _canvas = [[JMDCanvas alloc] initWithFrame:_window.contentView.bounds];
+    _window.contentView = _canvas;
+    _window.delegate = self;
+    _paper = [NSView new];
+    _paper.wantsLayer = YES;
+    _paper.layer.borderWidth = 1;
+    _paper.layer.shadowOpacity = .09;
+    _paper.layer.shadowRadius = 5;
+    _paper.layer.shadowOffset = CGSizeMake(0,-2);
+    [_canvas addSubview:_paper];
+    _scroll = [JMDTextView scrollableTextView];
+    // In the system's "always show scroll bars" mode a late scroller would
+    // otherwise change line wrapping the next time the sidebar is toggled.
+    _scroll.hasVerticalScroller = YES;
+    _scroll.autohidesScrollers = NO;
+    _scroll.automaticallyAdjustsContentInsets = NO;
+    _scroll.contentInsets = NSEdgeInsetsZero;
+    _scroll.drawsBackground = NO;
     _text = _scroll.documentView;
+    _text.drawsBackground = NO;
     _text.editable = NO;
     _text.selectable = YES;
     _text.usesFindBar = YES;
     _text.automaticLinkDetectionEnabled = NO;
     _text.textContainer.lineFragmentPadding = 0;
-    [_window.contentView addSubview:_scroll];
+    _text.layoutManager.allowsNonContiguousLayout = YES;
+    [_canvas addSubview:_scroll];
 
-    _sidebar = [NSScrollView new];
-    _sidebar.hasVerticalScroller = YES;
-    _sidebar.autohidesScrollers = YES;
-    _outline = [NSTableView new];
-    _outline.headerView = nil;
-    _outline.style = NSTableViewStyleSourceList;
-    _outline.rowHeight = 30;
-    _outline.allowsEmptySelection = YES;
-    _outline.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
-    [_outline addTableColumn:[[NSTableColumn alloc] initWithIdentifier:@"heading"]];
-    _outline.delegate = self;
-    _outline.dataSource = self;
-    _outline.target = self;
-    _outline.action = @selector(outlineClick:);
-    [_outline setAccessibilityLabel:@"文档大纲"];
-    _sidebar.documentView = _outline;
-    [_window.contentView addSubview:_sidebar];
-    _window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
-    NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"Reader"];
-    toolbar.displayMode = NSToolbarDisplayModeIconOnly;
-    toolbar.delegate = self;
-    _window.toolbar = toolbar;
+    __weak JMDReader *weak = self;
+    _header = [JMDHeader new];
+    _header.onCommand = ^(NSButton *button) { [weak performCommand:button]; };
+    _outline = [JMDOutlineRail new];
+    _outline.nextKeyView = _text;
+    _outline.onJump = ^(NSInteger index) { [weak jumpToHeading:index]; };
+    _outline.onModeChange = ^(NSInteger mode) { [weak setPreference:@"outline" value:mode]; };
+    _workspace = [JMDWorkspace new];
+    _workspace.onReady = ^{ [weak showTree:YES]; };
+    _workspace.onClose = ^{ [weak showTree:NO]; };
+    _workspace.onResize = ^(CGFloat width) { [weak resizeTree:width]; };
+    _workspace.onOpen = ^(NSURL *file) { [weak openRelated:file]; };
+    _workspace.onError = ^(NSString *message) { [weak showError:message]; };
+    _status = [JMDStatus new];
+    _grips = @[[JMDWidthGrip new], [JMDWidthGrip new]];
+    for (JMDWidthGrip *grip in _grips) {
+        grip.wantsLayer = YES;
+        grip.onDrag = ^(CGFloat x, BOOL reset, BOOL finished) {
+            [weak resizePage:x reset:reset finished:finished];
+        };
+        [_canvas addSubview:grip];
+    }
+    _widthHint = [NSTextField labelWithString:@""];
+    _widthHint.alignment = NSTextAlignmentCenter;
+    _widthHint.wantsLayer = YES;
+    _widthHint.layer.cornerRadius = 12;
+    _widthHint.hidden = YES;
+    for (NSView *view in @[_outline, _workspace, _status, _widthHint, _header, _header.exitPill])
+        [_canvas addSubview:view];
+    _canvas.onHover = ^(BOOL hover) { [weak revealHeader:hover]; };
+    _canvas.onAppearanceChange = ^{
+        dispatch_async(dispatch_get_main_queue(), ^{ [weak systemAppearanceChanged]; });
+    };
+    _window.onEscape = ^BOOL { return [weak escape]; };
+    _window.onFiles = ^(NSArray *files) {
+        [NSApp.delegate application:NSApp openURLs:files];
+    };
+    [_window registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    [_text unregisterDraggedTypes];
+    NSNotificationCenter *events = NSNotificationCenter.defaultCenter;
+    [events addObserver:self selector:@selector(scrolled:) name:NSViewBoundsDidChangeNotification object:_scroll.contentView];
+    [events addObserver:self selector:@selector(updateInset:) name:NSViewFrameDidChangeNotification object:_scroll.contentView];
+    _scroll.contentView.postsFrameChangedNotifications = YES;
+    _scroll.contentView.postsBoundsChangedNotifications = YES;
+    [events addObserver:self selector:@selector(settingsChanged:) name:JMDPreferencesChanged object:_defaults];
+    [self applyColors];
     [self layout];
 }
 
@@ -179,31 +233,239 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     if (!_window) [self createWindow];
     _active = doc;
     _showingSource = NO;
-    _mode.selectedSegment = 0;
-    [_outline deselectAll:nil];
-    [_outline reloadData];
-    [_outline scrollPoint:NSZeroPoint];
-    [_text.textStorage setAttributedString:doc.body];
+    if (doc.style != _style) [self restyle];
     _window.title = url.lastPathComponent;
     _window.representedURL = url;
+    _header.filename.stringValue = url.lastPathComponent;
+    _header.filename.toolTip = url.path;
+    _workspace.currentURL = url;
+    if (_treeVisible && NSWidth(_canvas.bounds) < 768) [self showTree:NO];
+    [_outline setTitles:[doc.headings valueForKey:@"title"] levels:[doc.headings valueForKey:@"level"]];
+    [_text.textStorage setAttributedString:doc.body];
+    NSMutableString *format = [NSMutableString new];
+    jmd_status(_state, &_characters, &_minutes, (__bridge void *)format, copyText);
+    _format = format.copy;
+    [self updateControls];
     [_window makeFirstResponder:_text];
     [_window makeKeyAndOrderFront:nil];
     NSUInteger pos = jmd_resume(_state);
     _text.selectedRange = NSMakeRange(pos, 0);
     [self scrollTo:pos];
+    [self scrolled:nil];
+    NSMutableArray *recent = [[_defaults stringArrayForKey:@"recent"] mutableCopy] ?: [NSMutableArray array];
+    [recent removeObject:url.path];
+    [recent insertObject:url.path atIndex:0];
+    [_defaults setObject:[recent subarrayWithRange:NSMakeRange(0, MIN(5, recent.count))] forKey:@"recent"];
+}
+
+- (void)applyColors {
+    _window.appearance = !_style.theme ? nil : [NSAppearance appearanceNamed:
+        _style.dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    _window.backgroundColor = [_defaults boolForKey:@"paper"] ? _style.desk : _style.background;
+    _paper.layer.backgroundColor = _style.background.CGColor;
+    _paper.layer.borderColor = _style.separator.CGColor;
+    _widthHint.layer.backgroundColor = _style.foreground.CGColor;
+    _widthHint.textColor = _style.background;
+    [_outline setForeground:_style.foreground secondary:_style.secondary accent:_style.accent background:_style.background];
+    [_workspace setForeground:_style.foreground secondary:_style.secondary accent:_style.accent background:_style.chrome];
+    _text.selectedTextAttributes = @{NSBackgroundColorAttributeName:[_style.accent colorWithAlphaComponent:.28]};
+    _scroll.scrollerKnobStyle = _style.dark ? NSScrollerKnobStyleLight : NSScrollerKnobStyleDark;
+}
+
+- (void)restyle {
+    _active.style = _style;
+    _active.styles = [NSMutableDictionary dictionary];
+    [_active.body beginEditing];
+    jmd_restyle(_state, (__bridge void *)_active, apply);
+    [_active.body endEditing];
+    _active.styles = nil;
+}
+
+- (void)systemAppearanceChanged {
+    if (!_window || _style.theme) return;
+    JMDStyle *system = [[JMDStyle alloc] initWithDefaults:_defaults];
+    if (system.dark != _style.dark) [self settingsChanged:nil];
+}
+
+- (void)setPreference:(NSString *)key value:(NSInteger)value {
+    if ([key isEqual:@"width"]) [_defaults removeObjectForKey:@"customWidth"];
+    [_defaults setInteger:value forKey:key];
+    [NSNotificationCenter.defaultCenter postNotificationName:JMDPreferencesChanged object:_defaults userInfo:@{@"key":key}];
+}
+
+- (void)settingsChanged:(NSNotification *)note {
+    NSString *key = note.userInfo[@"key"];
+    BOOL style = !key || [@[@"palette", @"fontSize", @"family", @"lineHeight", @"paragraph"] containsObject:key];
+    BOOL reflow = style || [key isEqual:@"width"] || [key isEqual:@"customWidth"];
+    NSUInteger top = reflow ? self.topOffset : 0;
+    NSRange selection = _text.selectedRange;
+    if (style) {
+        _style = [[JMDStyle alloc] initWithDefaults:_defaults];
+        if (_active) {
+            [self restyle];
+            if (_showingSource) [_text.textStorage setAttributes:_style.sourceAttributes range:NSMakeRange(0,_text.string.length)];
+            else [_text.textStorage setAttributedString:_active.body];
+            _text.selectedRange = selection;
+        }
+    }
+    if (style || [key isEqual:@"paper"]) [self applyColors];
+    [self layout];
+    if (reflow) [self scrollTo:top];
+}
+
+- (void)updateControls {
+    [_header updateStyle:_style source:_showingSource focused:_focused tree:!_workspace.hidden];
+    [_status setCount:_characters style:_style];
+    _status.detail = [NSString stringWithFormat:@"约 %lu 分钟\n%@\n正文宽度  %ld px\n%@",_minutes,
+        _showingSource ? @"源码 · 只读" : @"预览模式", (long)_pageWidth, _format ?: @""];
+}
+
+- (void)updateInset:(NSNotification *)note {
+    if (!_pageWidth) return;
+    CGFloat inset = MAX(12, (NSWidth(_scroll.contentView.bounds)-_pageWidth)/2);
+    if (!NSEqualSizes(_text.textContainerInset, NSMakeSize(inset,42)))
+        _text.textContainerInset = NSMakeSize(inset,42);
 }
 
 - (void)layout {
-    NSRect frame = _window.contentView.bounds;
-    CGFloat width = _outlineVisible ? MIN(240, floor(frame.size.width * .33)) : 0;
-    _sidebar.hidden = !_outlineVisible;
-    _sidebar.frame = NSMakeRect(0, 0, width, frame.size.height);
-    if (width) [_outline sizeLastColumnToFit];
-    _scroll.frame = NSMakeRect(width, 0, frame.size.width-width, frame.size.height);
-    _text.textContainerInset = NSMakeSize(MAX(20, (frame.size.width - width - 740) / 2), 30);
+    if (!_canvas) return;
+    CGFloat width = NSWidth(_canvas.bounds), height = NSHeight(_canvas.bounds);
+    CGFloat top = 38, available = height - (_focused ? 0 : top);
+    _header.frame = NSMakeRect(0,height-top,width,top);
+    _header.hidden = _focused && !_revealed;
+    _header.exitPill.hidden = !_focused;
+    [_header.exitPill setFrameOrigin:NSMakePoint(width-68,available-40-(_revealed ? top : 0))];
+    _header.exitPill.alphaValue = .74;
+    for (int i = NSWindowCloseButton; i <= NSWindowZoomButton; ++i) {
+        [_window standardWindowButton:i].hidden = _header.hidden;
+    }
+    // The left gutter is reserved even with the tree closed. Narrow windows
+    // overlay the tree. Neither the tree nor the rail can reflow the page.
+    BOOL narrow = width < 768;
+    CGFloat left = narrow ? 46 : 196, right = narrow ? 46 : 64;
+    CGFloat maxWidth = MIN(2200, width-left-right);
+    CGFloat preferred = [_defaults integerForKey:@"customWidth"] ?: [_defaults integerForKey:@"width"] ?: 760;
+    _pageWidth = MIN(maxWidth, MAX(460, _dragWidth ?: preferred));
+    _pageLeft = floor(MAX(left,(width-_pageWidth)/2));
+    CGFloat scrollLeft = MAX(0, 2*_pageLeft+_pageWidth-width);
+    // In a narrow window the counter cannot sit in a side gutter. Keep the
+    // last visible line above it, including half-way through a long document.
+    _status.hidden = _focused ? ![_defaults boolForKey:@"focusStatus"] : [_defaults boolForKey:@"hideStatus"];
+    CGFloat bottom = narrow && !_status.hidden ? 44 : 0;
+    NSRect frame = NSMakeRect(scrollLeft,bottom,width-scrollLeft,available-bottom);
+    if (!NSEqualRects(frame,_scroll.frame)) {
+        _scroll.frame = frame;
+        [_scroll tile];
+    }
+    [self updateInset:nil];
+    _paper.hidden = ![_defaults boolForKey:@"paper"];
+    _paper.frame = NSMakeRect(_pageLeft-20,-2,_pageWidth+40,available+3);
+    _treeLimit = narrow ? MIN(460,width-44) : MIN(460,_pageLeft-16);
+    CGFloat treeWidth = MIN(_treeLimit, MAX(180, [_defaults integerForKey:@"treeWidth"] ?: 240));
+    _workspace.hidden = !_treeVisible || _focused;
+    _workspace.frame = NSMakeRect(0,0,treeWidth,available);
+    if (narrow && !_workspace.hidden) _status.hidden = YES;
+    [_status setFrameOrigin:NSMakePoint(14+(_workspace.hidden ? 0 : treeWidth),14)];
+    _outline.frame = NSMakeRect(width-262,16,240,available-32);
+    NSInteger mode = [_defaults integerForKey:@"outline"];
+    if (_focused) mode = [_defaults boolForKey:@"focusOutline"] ? (mode == 2 ? 0 : mode) : 2;
+    if (_outline.mode != mode) {
+        _outline.mode = mode;
+        [self scrolled:nil];
+    }
+    _grips[0].frame = NSMakeRect(_pageLeft-12,0,8,available);
+    _grips[1].frame = NSMakeRect(_pageLeft+_pageWidth+3,0,8,available);
+    _widthHint.frame = NSMakeRect(floor(_pageLeft+_pageWidth/2)-45,available-32,90,24);
+    [self updateControls];
 }
 - (void)windowDidResize:(NSNotification *)note { [self layout]; }
+- (void)resizePage:(CGFloat)x reset:(BOOL)reset finished:(BOOL)finished {
+    if (reset) {
+        _dragWidth = 0;
+        [_defaults removeObjectForKey:@"customWidth"];
+        [self setPreference:@"width" value:[_defaults integerForKey:@"width"] ?: 760];
+        return;
+    }
+    if (finished && !_dragWidth) return;
+    if (!_dragWidth) {
+        _dragCenter = _pageLeft+_pageWidth/2;
+        _dragAnchor = self.topOffset;
+    }
+    _dragWidth = MAX(460,round(2*fabs(_dragCenter-x)));
+    [self layout];
+    [self scrollTo:_dragAnchor];
+    _widthHint.hidden = finished;
+    _widthHint.stringValue = [NSString stringWithFormat:@"%ld px",(long)_pageWidth];
+    for (JMDWidthGrip *grip in _grips)
+        grip.layer.backgroundColor = finished ? NULL : [_style.accent colorWithAlphaComponent:.2].CGColor;
+    if (finished) {
+        _dragWidth = 0;
+        [self setPreference:@"customWidth" value:_pageWidth];
+    }
+}
+- (void)resizeTree:(CGFloat)width {
+    [_defaults setInteger:MIN(_treeLimit, MAX(180, width)) forKey:@"treeWidth"];
+    [self layout];
+}
+- (void)showTree:(BOOL)visible {
+    if (visible && _focused) [self toggleFocus:nil];
+    _treeVisible = visible;
+    [self layout];
+    if (!visible) [_window makeFirstResponder:_text];
+}
+- (void)chooseFolder:(id)sender { [_workspace chooseFolder:_window]; }
+- (void)toggleTree:(id)sender {
+    if (!_workspace.rootURL) [self chooseFolder:nil];
+    else [self showTree:!_treeVisible];
+}
+- (void)openRelated:(NSURL *)url {
+    if ([NSApp.delegate isKindOfClass:JMDApplication.class]) [(JMDApplication *)NSApp.delegate open:url replacing:self];
+    else [self openURL:url];
+}
+- (BOOL)escape {
+    if (_scroll.findBarVisible) { _scroll.findBarVisible = NO; [_window makeFirstResponder:_text]; }
+    else if (_focused) [self toggleFocus:nil];
+    else if (_treeVisible && NSWidth(_canvas.bounds) < 768) [self showTree:NO];
+    else return NO;
+    return YES;
+}
+- (void)toggleFocus:(id)sender {
+    _focused = !_focused;
+    _revealed = NO;
+    _canvas.focused = _focused;
+    [_canvas updateTrackingAreas];
+    [self layout];
+    [_window makeFirstResponder:_text];
+}
+- (void)revealHeader:(BOOL)hover {
+    if (!_focused || _revealed == hover) return;
+    _revealed = hover;
+    [self layout];
+    if (hover && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        _header.alphaValue = .4;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+            context.duration = .12;
+            _header.animator.alphaValue = 1;
+        } completionHandler:nil];
+    }
+}
+- (void)scrolled:(NSNotification *)note {
+    if (!_active || _outline.mode == 2 || _updatingRail) return;
+    _updatingRail = YES;
+    NSUInteger pos = self.topOffset;
+    NSInteger low = 0, high = _active.headings.count;
+    while (low < high) {
+        NSInteger mid = (low+high)/2;
+        JMDHeading *item = _active.headings[mid];
+        if ((_showingSource ? item.source : item.display) <= pos) low = mid+1;
+        else high = mid;
+    }
+    _outline.currentIndex = low-1;
+    _updatingRail = NO;
+}
 - (void)windowWillClose:(NSNotification *)note {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    if (!_window.zoomed && !(_window.styleMask & NSWindowStyleMaskFullScreen)) [_window saveFrameUsingName:@"NativeReader"];
     [_loads cancelAllOperations];
     jmd_close(_state);
     _pendingURL = nil;
@@ -211,8 +473,13 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     _text = nil;
     _scroll = nil;
     _outline = nil;
-    _sidebar = nil;
-    _mode = nil;
+    _workspace = nil;
+    _canvas = nil;
+    _paper = nil;
+    _grips = nil;
+    _widthHint = nil;
+    _header = nil;
+    _status = nil;
     _window = nil;
     if (self.didClose) self.didClose(self);
 }
@@ -255,7 +522,6 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
 - (void)toggleSource:(id)sender {
     if (!_active) return;
     BOOL source = !_showingSource;
-    if (_mode && sender == _mode && source != _mode.selectedSegment) return;
     NSRange selection = _text.selectedRange;
     NSUInteger top = self.topOffset;
     NSUInteger anchor = top ? jmd_map(_state, top, source, false) : 0;
@@ -263,76 +529,33 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     NSUInteger end = selection.length ? jmd_map(_state, NSMaxRange(selection), source, true) : start;
     NSAttributedString *body = _active.body;
     if (source) {
-        body = [[NSAttributedString alloc] initWithString:self.sourceText attributes:@{
-            NSFontAttributeName: [NSFont monospacedSystemFontOfSize:14 weight:NSFontWeightRegular],
-            NSForegroundColorAttributeName: NSColor.labelColor}];
+        body = [[NSAttributedString alloc] initWithString:self.sourceText attributes:_style.sourceAttributes];
     }
     _showingSource = source;
-    _mode.selectedSegment = source;
+    [self updateControls];
     [_text.textStorage setAttributedString:body];
     start = MIN(start, body.length);
     _text.selectedRange = NSMakeRange(start, MAX(start, MIN(end, body.length)) - start);
     [self scrollTo:anchor];
     if (selection.length) [_text scrollRangeToVisible:_text.selectedRange];
+    [self scrolled:nil];
     [_window makeFirstResponder:_text];
 }
 
 - (void)toggleOutline:(id)sender {
-    NSUInteger anchor = self.topOffset;
-    _outlineVisible = !_outlineVisible;
-    [self layout];
-    [self scrollTo:anchor];
+    if (_focused) [self setPreference:@"focusOutline" value:![_defaults boolForKey:@"focusOutline"]];
+    else [self setPreference:@"outline" value:_outline.mode == 1 ? 0 : 1];
 }
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)view { return _active.headings.count; }
-- (NSView *)tableView:(NSTableView *)view viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
-    JMDHeading *item = _active.headings[row];
-    NSTextField *label = [NSTextField labelWithString:item.title];
-    label.toolTip = item.title;
-    label.lineBreakMode = NSLineBreakByTruncatingTail;
-    label.font = [NSFont systemFontOfSize:13 weight:item.level == 1 ? NSFontWeightSemibold : NSFontWeightRegular];
-    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
-    style.firstLineHeadIndent = (item.level - 1) * 10;
-    style.lineBreakMode = NSLineBreakByTruncatingTail;
-    label.attributedStringValue = [[NSAttributedString alloc] initWithString:item.title
-        attributes:@{NSParagraphStyleAttributeName:style, NSFontAttributeName:label.font}];
-    return label;
-}
-- (void)outlineClick:(id)sender { [self jumpToHeading:_outline.selectedRow]; }
 - (void)jumpToHeading:(NSInteger)index {
     if (index < 0 || index >= (NSInteger)_active.headings.count) return;
     JMDHeading *item = _active.headings[index];
     NSUInteger offset = _showingSource ? item.source : item.display;
     _text.selectedRange = NSMakeRange(offset, 0);
     [self scrollTo:offset];
+    _outline.currentIndex = index;
     [_window makeFirstResponder:_text];
 }
 
-- (NSArray *)toolbarDefaultItemIdentifiers:(NSToolbar *)bar {
-    return @[@"outline", NSToolbarFlexibleSpaceItemIdentifier, @"mode", @"find"];
-}
-- (NSArray *)toolbarAllowedItemIdentifiers:(NSToolbar *)bar {
-    return [self toolbarDefaultItemIdentifiers:bar];
-}
-- (NSToolbarItem *)toolbar:(NSToolbar *)toolbar itemForItemIdentifier:(NSString *)identifier
-        willBeInsertedIntoToolbar:(BOOL)insert {
-    NSToolbarItem *item = [[NSToolbarItem alloc] initWithItemIdentifier:identifier];
-    if ([identifier isEqual:@"mode"]) {
-        _mode = [NSSegmentedControl segmentedControlWithLabels:@[@"阅读", @"源码"]
-            trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(toggleSource:)];
-        _mode.selectedSegment = _showingSource;
-        item.label = @"显示模式";
-        item.view = _mode;
-    } else {
-        BOOL outline = [identifier isEqual:@"outline"];
-        item.label = outline ? @"大纲" : @"查找";
-        item.toolTip = outline ? @"显示或隐藏大纲" : @"在文档中查找";
-        item.image = [NSImage imageWithSystemSymbolName:outline ? @"sidebar.left" : @"magnifyingglass"
-                              accessibilityDescription:item.label];
-        item.target = self;
-        item.action = outline ? @selector(toggleOutline:) : @selector(find:);
-    }
-    return item;
-}
 - (void)find:(id)sender {
     NSMenuItem *item = [NSMenuItem new];
     item.tag = NSTextFinderActionShowFindInterface;

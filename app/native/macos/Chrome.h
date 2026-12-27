@@ -1,0 +1,35 @@
+#import "Style.h"
+
+typedef NS_ENUM(NSInteger, JMDCommand) {
+    JMDTree, JMDFiles, JMDView, JMDPreferences, JMDAbout, JMDFocus,
+    JMDRead, JMDSource, JMDMore, JMDFind, JMDFocusOptions,
+};
+
+@interface JMDWindow : NSWindow
+@property(nonatomic, copy) BOOL (^onEscape)(void);
+@property(nonatomic, copy) void (^onFiles)(NSArray<NSURL *> *files);
+@end
+
+@interface JMDHeader : NSView
+@property(nonatomic, readonly) NSView *exitPill;
+@property(nonatomic, readonly) NSTextField *filename;
+@property(nonatomic, copy) void (^onCommand)(NSButton *);
+- (NSButton *)button:(JMDCommand)command;
+- (void)updateStyle:(JMDStyle *)style source:(BOOL)source focused:(BOOL)focus tree:(BOOL)tree;
+@end
+
+@interface JMDStatus : NSButton
+@property(nonatomic, copy) NSString *detail;
+- (void)setCount:(NSUInteger)characters style:(JMDStyle *)style;
+@end
+
+@interface JMDWidthGrip : NSView
+@property(nonatomic, copy) void (^onDrag)(CGFloat x, BOOL reset, BOOL finished);
+@end
+
+// Tracks the top edge only in focus mode.
+@interface JMDCanvas : NSView
+@property(nonatomic, copy) void (^onHover)(BOOL);
+@property(nonatomic, copy) void (^onAppearanceChange)(void);
+@property(nonatomic) BOOL focused;
+@end

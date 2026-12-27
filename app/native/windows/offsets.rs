@@ -41,6 +41,11 @@ impl Offsets {
         (Self { len, breaks }, units)
     }
 
+    #[cfg(windows)]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
     pub fn source(&self) -> bool {
         self.breaks.is_some()
     }

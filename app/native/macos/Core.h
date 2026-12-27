@@ -21,3 +21,11 @@ size_t jmd_resume(const JMDState *);
 size_t jmd_map(const JMDState *, size_t, bool, bool);
 void jmd_source(const JMDState *, void *, TextCallback);
 void jmd_close(JMDState *);
+
+typedef struct {
+    uint32_t background, foreground, secondary, accent, chrome, separator, desk;
+} JMDPalette;
+JMDPalette jmd_palette(size_t index, bool system_dark);
+void jmd_theme_names(void *, TextCallback);
+void jmd_status(const JMDState *, size_t *characters, size_t *minutes, void *, TextCallback);
+void jmd_restyle(const JMDState *, void *, void (*)(void *, size_t, size_t, uint32_t));

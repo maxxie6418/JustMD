@@ -77,6 +77,11 @@
 - (void)toggleSource:(id)sender { [self.current toggleSource:sender]; }
 - (void)toggleOutline:(id)sender { [self.current toggleOutline:sender]; }
 
+- (void)chooseFolder:(id)sender { [self.current chooseFolder:sender]; }
+- (void)toggleTree:(id)sender { [self.current toggleTree:sender]; }
+- (void)toggleFocus:(id)sender { [self.current toggleFocus:sender]; }
+- (void)adjustSize:(id)sender { [self.current adjustSize:sender]; }
+
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     if (_receivedFiles) return;
     NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;

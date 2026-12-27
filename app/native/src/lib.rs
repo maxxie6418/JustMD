@@ -1,3 +1,4 @@
+pub mod appearance;
 #[cfg(target_os = "macos")]
 mod macos;
 mod projection;
@@ -99,6 +100,15 @@ impl ReadingDocument {
         self.session.text()
     }
 
+    pub fn characters(&self) -> usize {
+        self.session.characters()
+    }
+
+    /// Same estimate as the desktop status capsule.
+    pub fn reading_minutes(&self) -> usize {
+        self.characters().div_ceil(350).max(1)
+    }
+
     pub fn version(&self) -> u64 {
         self.session.version()
     }
@@ -176,6 +186,15 @@ mod tests {
         let path = dir.path().join("test.md");
         fs::write(&path, source).unwrap();
         ReadingDocument::open(&path).unwrap()
+    }
+
+    #[test]
+    fn status_counts_source_characters_without_whitespace() {
+        let first = open(&format!("{}\r\n  🧭", "中".repeat(349)));
+        assert_eq!((first.characters(), first.reading_minutes()), (350, 1));
+        let second = open(&format!("{}\n  文", first.source()));
+        assert_eq!((second.characters(), second.reading_minutes()), (351, 2));
+        assert_eq!(open("").reading_minutes(), 1);
     }
 
     #[test]

@@ -1,9 +1,13 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod find;
+#[cfg(windows)]
 mod host;
 #[cfg(any(windows, test))]
 mod offsets;
+#[cfg(any(windows, test))]
+mod preferences;
 #[cfg(windows)]
 mod text;
 

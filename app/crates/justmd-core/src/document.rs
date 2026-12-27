@@ -105,6 +105,23 @@ impl DocumentSession {
         self.text.to_string()
     }
 
+    /// True for UTF-8 scalar boundaries, including the end of the source.
+    pub fn is_byte_boundary(&self, byte: usize) -> bool {
+        byte == self.text.len_bytes() || self.text.get_byte(byte).is_some_and(|b| b & 0xc0 != 0x80)
+    }
+
+    /// Absolute UTF-16 positions used by native text views. Keep both units
+    /// of CRLF and reject the interior of a UTF-8 scalar or surrogate pair.
+    pub fn byte_to_utf16(&self, byte: usize) -> Option<usize> {
+        self.is_byte_boundary(byte)
+            .then(|| self.text.char_to_utf16_cu(self.text.byte_to_char(byte)))
+    }
+
+    pub fn utf16_to_byte(&self, offset: usize) -> Option<usize> {
+        let ch = self.text.try_utf16_cu_to_char(offset).ok()?;
+        (self.text.char_to_utf16_cu(ch) == offset).then(|| self.text.char_to_byte(ch))
+    }
+
     pub fn line_byte_offset(&self, line: usize) -> Option<usize> {
         let index = line.checked_sub(1)?;
         (index < self.text.len_lines()).then(|| self.text.line_to_byte(index))
@@ -353,6 +370,30 @@ mod tests {
             "sample.markdown".into(),
             decode_markdown(text.as_bytes().to_vec()).unwrap(),
         )
+    }
+
+    #[test]
+    fn native_offsets_roundtrip_across_utf8_utf16_crlf_and_edits() {
+        let mut doc = open("中🧭\r\nCafe\u{301}\n");
+        for version in 0..2 {
+            let source = doc.text();
+            for i in 0..=source.len() {
+                assert_eq!(doc.is_byte_boundary(i), source.is_char_boundary(i));
+                if let Some(prefix) = source.get(..i) {
+                    let pos = prefix.encode_utf16().count();
+                    assert_eq!(doc.byte_to_utf16(i), Some(pos));
+                    assert_eq!(doc.utf16_to_byte(pos), Some(i));
+                } else {
+                    assert_eq!(doc.byte_to_utf16(i), None);
+                }
+            }
+            assert_eq!(doc.utf16_to_byte(2), None);
+            assert_eq!(doc.utf16_to_byte(source.encode_utf16().count() + 1), None);
+            assert_eq!(doc.byte_to_utf16(source.len() + 1), None);
+            if version == 0 {
+                doc.apply_edits(0, vec![edit(2, 0, 4, "茶🌱")]).unwrap();
+            }
+        }
     }
 
     fn edit(line: usize, from: usize, to: usize, insert: &str) -> TextEdit {

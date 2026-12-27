@@ -1,0 +1,23 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// Opaque Rust objects. All views copy the callback input before returning.
+typedef struct JMDState JMDState;
+typedef struct JMDLoad JMDLoad;
+typedef void (*TextCallback)(void *, const uint8_t *, size_t);
+JMDState *jmd_create(void);
+void jmd_destroy(JMDState *);
+uint64_t jmd_begin(JMDState *);
+bool jmd_fail(JMDState *, uint64_t);
+// May run off the main thread. No window or Reader is borrowed.
+JMDLoad *jmd_load(const char *, void *,
+    void (*)(void *, const uint8_t *, size_t, uint32_t),
+    void (*)(void *, const uint8_t *, size_t, uint8_t, size_t, size_t), TextCallback);
+// Consumes the non-null load even if its window has gone away.
+bool jmd_accept(JMDState *, uint64_t, JMDLoad *, size_t);
+size_t jmd_resume(const JMDState *);
+size_t jmd_map(const JMDState *, size_t, bool, bool);
+void jmd_source(const JMDState *, void *, TextCallback);
+void jmd_close(JMDState *);

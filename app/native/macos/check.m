@@ -40,7 +40,73 @@ static void checkView(NSTextView *text) {
     check(NSMinY(text.visibleRect) > 0, "scroll to end");
 }
 
-@interface CheckReader : JMDReader
+static void checkNavigation(JMDReader *reader, NSString *source) {
+    NSTextView *text = reader.text;
+    NSTableView *outline = reader.outline;
+    check(outline.enclosingScrollView.hidden && outline.numberOfRows == 3, "outline data");
+    [reader toggleOutline:nil];
+    check(!outline.enclosingScrollView.hidden && outline.visibleRect.size.width > 0, "outline width");
+    [reader jumpToHeading:0];
+    check(NSMinY(text.visibleRect) < 1, "first heading");
+    NSRange bold = [text.string rangeOfString:@"Bold"];
+    text.selectedRange = bold;
+    NSSegmentedControl *mode = nil;
+    for (NSToolbarItem *item in reader.window.toolbar.items) {
+        if ([item.view isKindOfClass:NSSegmentedControl.class]) mode = (NSSegmentedControl *)item.view;
+    }
+    check(mode && mode.selectedSegment == 0, "read mode in toolbar");
+    mode.selectedSegment = 1;
+    [mode sendAction:mode.action to:mode.target];
+    check(reader.showingSource && !text.editable && [text.string isEqual:source], "verbatim CRLF source");
+    check(NSEqualRanges(text.selectedRange, [source rangeOfString:@"Bold"]), "selection excludes markup");
+    [reader jumpToHeading:2];
+    check(text.selectedRange.location == [source rangeOfString:@"## 重复标题" options:NSBackwardsSearch].location,
+          "second duplicate heading in source");
+    text.selectedRange = [source rangeOfString:@"Bold"];
+    [reader toggleSource:nil];
+    check(!reader.showingSource && mode.selectedSegment == 0
+          && NSEqualRanges(text.selectedRange, bold), "round-trip selection");
+    [outline selectRowIndexes:[NSIndexSet indexSetWithIndex:2] byExtendingSelection:NO];
+    [outline sendAction:outline.action to:outline.target];
+    check(text.selectedRange.location == [text.string rangeOfString:@"重复标题" options:NSBackwardsSearch].location
+          && NSMinY(text.visibleRect) > 0, "second duplicate heading in reader");
+}
+
+static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
+    JMDApplication *app = [JMDApplication new];
+    NSApp.delegate = app;
+    __block BOOL closingLast = NO;
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification
+        object:NSApp queue:nil usingBlock:^(NSNotification *note) {
+            check(closingLast && !app.readers.count, "terminate after last window");
+            finish(NULL);
+        }];
+    [app application:NSApp openURLs:@[html, first, first, second]];
+    check(app.readers.count == 2, "coalesce pending Finder requests and skip HTML");
+    dispatch_group_t done = dispatch_group_create();
+    for (JMDReader *reader in app.readers) {
+        dispatch_group_enter(done);
+        [reader.loads addOperationWithBlock:^{
+            dispatch_async(dispatch_get_main_queue(), ^{ dispatch_group_leave(done); });
+        }];
+    }
+    dispatch_group_notify(done, dispatch_get_main_queue(), ^{
+        JMDReader *a = app.readers.firstObject, *b = app.readers.lastObject;
+        check([a.window.representedURL isEqual:first] && [b.window.representedURL isEqual:second],
+              "independent documents");
+        [app application:NSApp openURLs:@[first]];
+        check(app.readers.count == 2 && !a.pendingURL, "coalesce already open Finder request");
+        [a toggleSource:nil];
+        check(a.showingSource && !b.showingSource, "independent view modes");
+        [a.window close];
+        check(app.readers.count == 1 && app.readers.firstObject == b
+              && [b.text.string hasPrefix:@"新文档"], "close one window");
+        closingLast = YES;
+        [b.window close];
+    });
+}
+
+@interface CheckReader : JMDReader <NSApplicationDelegate>
 @property(nonatomic) NSUInteger errors;
 @end
 
@@ -54,17 +120,20 @@ static void checkView(NSTextView *text) {
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    NSString *body = [@"" stringByPaddingToLength:1200 withString:@"用于滚动的正文。\n\n" startingAtIndex:0];
-    NSString *source = [@"# 首篇 🧭\n\n正文 **Bold**\n\n下一段\n\n" stringByAppendingString:body];
+    NSString *body = [@"" stringByPaddingToLength:1200 withString:@"用于滚动的正文。\r\n\r\n" startingAtIndex:0];
+    NSString *source = [NSString stringWithFormat:@"# 首篇 🧭\r\n\r\n正文 **Bold**\r\n\r\n下一段\r\n\r\n"
+        @"## 重复标题\r\n\r\n%@## 重复标题\r\n\r\n%@", body, body];
     NSString *last = @"# 新文档\n\n最终正文\n";
     NSURL *first = fixture(@"第一篇.md", source);
     NSURL *second = fixture(@"另一篇.markdown", last);
     NSURL *html = fixture(@"跳过.html", @"<p>unsupported</p>");
-    [self application:NSApp openURLs:@[html, first]];
+    [self openURL:first];
     [self afterLoads:^{
         check(self.errors == 0 && [self.window.title isEqual:first.lastPathComponent], "first title");
         check([self.sourceText isEqual:source], "original source");
         checkView(self.text);
+        checkNavigation(self, source);
+        CGFloat anchor = NSMinY(self.text.visibleRect);
         [self openURL:html];
         [self afterLoads:^{
             check(self.errors == 1 && [self.window.title isEqual:first.lastPathComponent]
@@ -76,10 +145,14 @@ static void checkView(NSTextView *text) {
                       && [self.sourceText isEqual:last] && [self.text.string hasPrefix:@"新文档"], "latest open");
                 check(self.text.selectedRange.location == 0 && NSMinY(self.text.visibleRect) < 1, "reset selection and scroll");
                 [self openURL:first];
-                [self.window close];
                 [self afterLoads:^{
-                    check(!self.window && !self.text && !self.sourceText.length, "release on close");
-                    finish(NULL);
+                    check(fabs(NSMinY(self.text.visibleRect) - anchor) < 50, "resume reading position");
+                    [self openURL:second];
+                    [self.window close];
+                    [self afterLoads:^{
+                        check(!self.window && !self.text && !self.sourceText.length, "release on close");
+                        checkWindows(html, first, second);
+                    }];
                 }];
             }];
         }];

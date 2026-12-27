@@ -2068,6 +2068,7 @@ dependencies = [
  "justmd-core",
  "pulldown-cmark",
  "tempfile",
+ "windows",
 ]
 
 [[package]]

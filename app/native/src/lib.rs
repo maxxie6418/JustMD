@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
+mod projection;
+mod reader;
 
 use std::{fs::File, io::Read, path::Path};
 
@@ -7,133 +9,174 @@ use justmd_core::{
     document::DocumentSession,
     storage::{decode_markdown, supports_markdown_path},
 };
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+pub use projection::{CODE, EMPHASIS, LINK, QUOTE, STRONG, Span};
+pub use reader::Reader;
 
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
-const STRONG: u32 = 8;
-const EMPHASIS: u32 = 16;
-const CODE: u32 = 32;
-const QUOTE: u32 = 64;
-const LINK: u32 = 128;
 
-/// Open one local UTF-8 Markdown file and emit display text in document order.
-/// The low three bits hold a heading level (0 for body text), then strong (8),
-/// emphasis (16), code (32), quote (64) and link (128). The callback must copy
-/// any text it keeps. Display offsets are not offsets into the source session.
-pub fn read(path: &Path, emit: impl FnMut(&str, u32)) -> Result<DocumentSession, String> {
-    let invalid = "请选择 .md 或 .markdown 文件。";
-    let too_large = "原生预览暂时支持最多 16 MiB 的文档。";
-    let io = |error| format!("无法读取文件（{error}）。");
-    if !supports_markdown_path(path) {
-        return Err(invalid.into());
-    }
-    let target = path.canonicalize().map_err(io)?;
-    if !supports_markdown_path(&target) || !target.is_file() {
-        return Err(invalid.into());
-    }
-
-    // Check the opened handle and bound the read even if the file grows.
-    let file = File::open(target).map_err(io)?;
-    let metadata = file.metadata().map_err(io)?;
-    if !metadata.is_file() {
-        return Err(invalid.into());
-    }
-    if metadata.len() > FILE_LIMIT {
-        return Err(too_large.into());
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
-    file.take(FILE_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io)?;
-    if bytes.len() as u64 > FILE_LIMIT {
-        return Err(too_large.into());
-    }
-
-    let source = decode_markdown(bytes)?;
-    runs(&source.text, emit);
-    Ok(DocumentSession::new(path.to_owned(), source))
+pub struct Heading {
+    pub title: String,
+    pub level: u8,
+    /// Start in the rendered text, in UTF-16 units.
+    pub offset: usize,
+    /// Start of the Markdown heading, including any opening markup.
+    pub source_byte: usize,
+    pub source_utf16: usize,
 }
 
-fn runs(source: &str, mut emit: impl FnMut(&str, u32)) {
-    let mut style = 0;
-    let mut stack = Vec::new();
-    let mut lists = Vec::new();
-    let mut line_open = false;
+/// One immutable source snapshot and its native text projection. Both AppKit
+/// and Windows consume UTF-16 offsets. Source byte zero follows any UTF-8 BOM.
+pub struct ReadingDocument {
+    pub(crate) session: DocumentSession,
+    pub display: String,
+    pub spans: Vec<Span>,
+    pub headings: Vec<Heading>,
+    source_len: usize,
+}
 
-    // CommonMark keeps pipe tables as text. Preserve soft breaks so their
-    // rows stay separate. Image alt text and link labels arrive as text events.
-    for event in Parser::new(source) {
-        match event {
-            Event::Start(tag) => {
-                stack.push(style);
-                match tag {
-                    Tag::Heading { level, .. } => style |= level as u32,
-                    Tag::Strong => style |= STRONG,
-                    Tag::Emphasis => style |= EMPHASIS,
-                    Tag::CodeBlock(_) => style |= CODE,
-                    Tag::BlockQuote(_) => style |= QUOTE,
-                    Tag::Link { .. } => style |= LINK,
-                    Tag::List(start) => lists.push(start),
-                    Tag::Item => {
-                        if line_open {
-                            emit("\n", style);
-                        }
-                        if let Some(Some(n)) = lists.last_mut() {
-                            emit(&format!("{n}.  "), style);
-                            *n = n.saturating_add(1);
-                        } else {
-                            emit("•  ", style);
-                        }
-                        line_open = true;
-                    }
-                    _ => {}
-                }
-            }
-            Event::End(tag) => {
-                if matches!(tag, TagEnd::List(_)) {
-                    lists.pop();
-                }
-                if line_open
-                    && matches!(
-                        tag,
-                        TagEnd::Paragraph
-                            | TagEnd::Heading(_)
-                            | TagEnd::Item
-                            | TagEnd::CodeBlock
-                            | TagEnd::HtmlBlock
-                    )
-                {
-                    emit("\n", style);
-                    line_open = false;
-                }
-                style = stack.pop().unwrap_or_default();
-            }
-            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
-                emit(&text, style);
-                line_open = !text.ends_with('\n');
-            }
-            Event::Code(text) => {
-                emit(&text, style | CODE);
-                line_open = true;
-            }
-            Event::SoftBreak | Event::HardBreak => {
-                emit("\n", style);
-                line_open = false;
-            }
-            Event::Rule => {
-                emit("────────\n", style);
-                line_open = false;
-            }
-            _ => {}
+impl ReadingDocument {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let invalid = "请选择 .md 或 .markdown 文件。";
+        let too_large = "原生预览暂时支持最多 16 MiB 的文档。";
+        let io = |error| format!("无法读取文件（{error}）。");
+        if !supports_markdown_path(path) {
+            return Err(invalid.into());
         }
+        let target = path.canonicalize().map_err(io)?;
+        if !supports_markdown_path(&target) || !target.is_file() {
+            return Err(invalid.into());
+        }
+
+        // Check the opened handle and bound the read even if the file grows.
+        let file = File::open(target).map_err(io)?;
+        let metadata = file.metadata().map_err(io)?;
+        if !metadata.is_file() {
+            return Err(invalid.into());
+        }
+        if metadata.len() > FILE_LIMIT {
+            return Err(too_large.into());
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
+        file.take(FILE_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io)?;
+        if bytes.len() as u64 > FILE_LIMIT {
+            return Err(too_large.into());
+        }
+
+        let source = decode_markdown(bytes)?;
+        let source_len = source.text.len();
+        let (display, spans) = projection::runs(&source.text);
+        let mut doc = Self {
+            session: DocumentSession::new(path.to_owned(), source),
+            display,
+            spans,
+            headings: Vec::new(),
+            source_len,
+        };
+        doc.headings = doc
+            .session
+            .headings()
+            .iter()
+            .filter_map(|h| {
+                Some(Heading {
+                    title: h.text.clone(),
+                    level: h.level,
+                    offset: doc.display_offset(h.byte)?,
+                    source_byte: h.byte,
+                    source_utf16: doc.session.byte_to_utf16(h.byte)?,
+                })
+            })
+            .collect();
+        Ok(doc)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.session.path
+    }
+
+    pub fn source(&self) -> String {
+        self.session.text()
+    }
+
+    pub fn version(&self) -> u64 {
+        self.session.version()
+    }
+
+    pub fn span_text(&self, span: &Span) -> &str {
+        &self.display[span.display_bytes.clone()]
+    }
+
+    pub fn display_len(&self) -> usize {
+        self.spans.last().map_or(0, |s| s.start + s.len)
+    }
+
+    /// A caret or selection start binds to the text on the right of markup.
+    pub fn source_offset(&self, display_utf16: usize) -> Option<usize> {
+        self.map_display(display_utf16, false)
+    }
+
+    /// The exclusive end of a nonempty selection binds to the left. Selecting
+    /// just the bold word in **word** therefore excludes both delimiters.
+    pub fn source_end_offset(&self, display_utf16: usize) -> Option<usize> {
+        self.map_display(display_utf16, true)
+    }
+
+    fn map_display(&self, pos: usize, end: bool) -> Option<usize> {
+        let i = self.spans.partition_point(|s| {
+            let next = s.start + s.len;
+            next < pos || (!end && next == pos)
+        });
+        let Some(span) = self.spans.get(i) else {
+            return (pos == self.display_len()).then_some(self.source_len);
+        };
+        let delta = pos - span.start;
+        if delta == span.len {
+            return Some(span.source.end);
+        }
+        if span.aligned {
+            let start = self.session.byte_to_utf16(span.source.start)?;
+            self.session.utf16_to_byte(start + delta)
+        } else {
+            // A decoded entity, bullet or substituted line break occupies one
+            // source range. Reject even a synthetic character's low surrogate.
+            let unit = self.span_text(span).encode_utf16().nth(delta)?;
+            (!(0xdc00..=0xdfff).contains(&unit)).then_some(span.source.start)
+        }
+    }
+
+    /// Hidden markup snaps to the next visible boundary. Positions inside
+    /// generated or normalized text snap to the start of that replacement.
+    pub fn display_offset(&self, source_byte: usize) -> Option<usize> {
+        if !self.session.is_byte_boundary(source_byte) {
+            return None;
+        }
+        let i = self.spans.partition_point(|s| s.source.end <= source_byte);
+        let Some(span) = self.spans.get(i) else {
+            return Some(self.display_len());
+        };
+        if !span.aligned || source_byte <= span.source.start {
+            return Some(span.start);
+        }
+        let delta = self.session.byte_to_utf16(source_byte)?
+            - self.session.byte_to_utf16(span.source.start)?;
+        Some(span.start + delta)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::projection::CODE;
     use super::*;
     use justmd_core::storage::LineEnding;
     use std::fs;
+
+    fn open(source: &str) -> ReadingDocument {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.md");
+        fs::write(&path, source).unwrap();
+        ReadingDocument::open(&path).unwrap()
+    }
 
     #[test]
     fn session_retains_source_format_and_heading_while_rendering_styles() {
@@ -146,13 +189,18 @@ mod tests {
             "[ref]: https://example.org\r\n"
         );
         fs::write(&path, raw).unwrap();
-        let mut spans = Vec::new();
-        let session = read(&path, |s, style| spans.push((s.to_owned(), style))).unwrap();
-        assert_eq!(session.path, path);
-        assert_eq!(session.version(), 0);
+        let doc = ReadingDocument::open(&path).unwrap();
+        let session = &doc.session;
+        let spans = doc
+            .spans
+            .iter()
+            .map(|s| (doc.span_text(s).to_owned(), s.flags))
+            .collect::<Vec<_>>();
+        assert_eq!(doc.path(), path);
+        assert_eq!(doc.version(), 0);
         assert!(session.format.bom);
         assert_eq!(session.format.line_ending, LineEnding::Crlf);
-        assert_eq!(session.text(), raw.trim_start_matches('\u{feff}'));
+        assert_eq!(doc.source(), raw.trim_start_matches('\u{feff}'));
         assert_eq!(session.headings()[0].text, "标题 🧭");
         assert_eq!(session.headings()[0].level, 2);
         for (label, flags) in [
@@ -171,16 +219,95 @@ mod tests {
     }
 
     #[test]
+    fn repeated_formatted_headings_follow_their_source_anchors() {
+        let source = "## **同名**\r\n\r\n前文 🧭\r\n\r\n## *同名*\r\n";
+        let doc = open(source);
+        assert_eq!(doc.display, "同名\n前文 🧭\n同名\n");
+        assert_eq!(doc.headings.len(), 2);
+        for (h, start, offset) in [
+            (&doc.headings[0], 0, 0),
+            (&doc.headings[1], source.rfind("##").unwrap(), 9),
+        ] {
+            assert_eq!(h.title, "同名");
+            assert_eq!(h.level, 2);
+            assert_eq!(h.source_byte, start);
+            assert_eq!(h.source_utf16, source[..start].encode_utf16().count());
+            assert_eq!(h.offset, offset);
+            assert_eq!(doc.display_offset(start), Some(offset));
+        }
+    }
+
+    #[test]
+    fn native_selection_omits_delimiters_and_rejects_partial_scalars() {
+        let source = "前 **茶🧭** 后 [标签](url) `代码` &amp; &#x1F9ED;";
+        let doc = open(source);
+        assert_eq!(doc.display, "前 茶🧭 后 标签 代码 & 🧭\n");
+        for label in ["茶🧭", "标签", "代码"] {
+            let start = doc.display[..doc.display.find(label).unwrap()]
+                .encode_utf16()
+                .count();
+            let end = start + label.encode_utf16().count();
+            let bytes = doc.source_offset(start).unwrap()..doc.source_end_offset(end).unwrap();
+            assert_eq!(&source[bytes.clone()], label);
+            assert_eq!(doc.display_offset(bytes.start), Some(start));
+            assert_eq!(doc.display_offset(bytes.end), Some(end));
+        }
+        assert_eq!(doc.display_offset(source.find('🧭').unwrap() + 1), None);
+        assert_eq!(doc.source_offset(4), None);
+        assert_eq!(doc.source_offset(doc.display_len() - 2), None);
+        assert_eq!(doc.source_offset(usize::MAX), None);
+        assert_eq!(doc.display_offset(usize::MAX), None);
+        let code = "` 行一\n行二🧭 `";
+        let doc = open(code);
+        assert_eq!(doc.display, "行一 行二🧭\n");
+        assert_eq!(doc.source_offset(3), code.find("行二"));
+        assert_eq!(doc.source_end_offset(7), code.rfind(' '));
+    }
+
+    #[test]
+    fn crlf_code_generated_markers_and_empty_documents_have_valid_anchors() {
+        let source = "~~~rust\r\n文\r\n字 🧭\r\n~~~\r\n\r\n- 一\r\n  - 二\r\n\r\n---\r\n";
+        let doc = open(source);
+        assert_eq!(doc.display, "文\n字 🧭\n•  一\n•  二\n────────\n");
+        assert_eq!(
+            doc.source_offset(1),
+            Some(source.find('文').unwrap() + "文".len())
+        );
+        assert_eq!(doc.source_offset(2), source.find('字'));
+        assert_eq!(doc.source_offset(8), source.find('-'));
+        for s in [
+            source,
+            "",
+            "[ref]: https://example.org",
+            "> 1. 一\n> 2. 二\n",
+            "* ### \r\n\t- 嵌套",
+            "   indented\rline",
+        ] {
+            let doc = open(s);
+            assert_eq!(doc.display_len(), doc.display.encode_utf16().count());
+            assert!(
+                doc.spans
+                    .windows(2)
+                    .all(|p| p[0].source.end <= p[1].source.start)
+            );
+            for (byte, _) in s.char_indices() {
+                let display = doc.display_offset(byte).unwrap();
+                assert!(s.is_char_boundary(doc.source_offset(display).unwrap()));
+            }
+            assert_eq!(doc.display_offset(s.len()), Some(doc.display_len()));
+            assert_eq!(doc.source_offset(doc.display_len()), Some(s.len()));
+        }
+    }
+
+    #[test]
     fn lists_code_and_table_rows_stay_separate() {
-        let mut display = String::new();
-        runs(
+        let (display, spans) = projection::runs(
             "3. one\n4. two\n\n- item\n\n~~~rust\nlet x = 1;\n~~~\n\n| A | B |\n|---|---|\n| 左 | 右 |",
-            |s, flags| {
-                if s.contains("let x") {
-                    assert_eq!(flags, CODE);
-                }
-                display.push_str(s);
-            },
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.flags == CODE && display[s.display_bytes.clone()].contains("let x"))
         );
         assert_eq!(
             display,
@@ -194,23 +321,23 @@ mod tests {
         for name in ["index.HTML", "old.htm", "note.txt"] {
             let path = dir.path().join(name);
             fs::write(&path, "<p>original</p>").unwrap();
-            assert!(read(&path, |_, _| panic!("unexpected output")).is_err());
+            assert!(ReadingDocument::open(&path).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), "<p>original</p>");
         }
         let path = dir.path().join("note.md");
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(dir.path().join("index.HTML"), &path).unwrap();
-            assert!(read(&path, |_, _| panic!("unexpected output")).is_err());
+            assert!(ReadingDocument::open(&path).is_err());
             fs::remove_file(&path).unwrap();
         }
         fs::write(&path, [0xff]).unwrap();
-        assert!(read(&path, |_, _| panic!("unexpected output")).is_err());
+        assert!(ReadingDocument::open(&path).is_err());
         File::create(&path)
             .unwrap()
             .set_len(FILE_LIMIT + 1)
             .unwrap();
-        assert!(read(&path, |_, _| panic!("unexpected output")).is_err());
-        assert!(read(dir.path(), |_, _| panic!("unexpected output")).is_err());
+        assert!(ReadingDocument::open(&path).is_err());
+        assert!(ReadingDocument::open(dir.path()).is_err());
     }
 }

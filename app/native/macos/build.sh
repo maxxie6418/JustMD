@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export CARGO_TARGET_DIR="$PWD/target"
-cargo build -p justmd-native --release --locked
+cargo build -p justmd-native --lib --release --locked
 out="$CARGO_TARGET_DIR/native"
 bundle="$out/JustMD Native.app"
 content="$bundle/Contents"
@@ -11,7 +11,7 @@ cp native/macos/Info.plist "$content/Info.plist"
 cp src-tauri/icons/icon.icns "$content/Resources/icon.icns"
 compile_reader() {
     clang -Wall -O2 -fobjc-arc -framework Cocoa -framework UniformTypeIdentifiers \
-        native/macos/Reader.m "native/macos/$1.m" "$CARGO_TARGET_DIR/release/libjustmd_native.a" -o "$2"
+        native/macos/Reader.m native/macos/Application.m "native/macos/$1.m" "$CARGO_TARGET_DIR/release/libjustmd_native.a" -o "$2"
 }
 compile_reader main "$content/MacOS/JustMDNative"
 codesign --force --sign - "$bundle"

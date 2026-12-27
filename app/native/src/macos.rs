@@ -34,6 +34,14 @@ extern "C" fn jmd_fail(reader: &mut Reader, ticket: u64) -> bool {
     reader.fail(ticket)
 }
 
+// A URL without a filesystem representation follows the normal invalid-path error.
+unsafe fn file_path(path: *const c_char) -> std::path::PathBuf {
+    if path.is_null() {
+        return std::path::PathBuf::new();
+    }
+    OsStr::from_bytes(unsafe { CStr::from_ptr(path) }.to_bytes()).into()
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn jmd_load(
     path: *const c_char,
@@ -42,10 +50,8 @@ unsafe extern "C" fn jmd_load(
     heading: Heading,
     error: Text,
 ) -> *mut ReadingDocument {
-    let path = Path::new(OsStr::from_bytes(
-        unsafe { CStr::from_ptr(path) }.to_bytes(),
-    ));
-    let doc = match ReadingDocument::open_with_attachments(path, true) {
+    let path = unsafe { file_path(path) };
+    let doc = match ReadingDocument::open_with_attachments(&path, true) {
         Ok(doc) => doc,
         Err(message) => {
             error(context, message.as_ptr(), message.len());
@@ -123,7 +129,6 @@ extern "C" fn jmd_close(reader: &mut Reader) {
 }
 
 use crate::appearance::{Palette, Theme};
-use justmd_core::storage::LineEnding;
 
 #[unsafe(no_mangle)]
 extern "C" fn jmd_palette(index: usize, system_dark: bool) -> Palette {
@@ -153,16 +158,7 @@ extern "C" fn jmd_status(
     if let Some(doc) = reader.current() {
         *count = doc.characters();
         *minutes = doc.reading_minutes();
-        let format = &doc.session.format;
-        let encoding = if format.bom { "UTF-8 BOM" } else { "UTF-8" };
-        let line = match format.line_ending {
-            LineEnding::None => "",
-            LineEnding::Lf => " · LF",
-            LineEnding::Crlf => " · CRLF",
-            LineEnding::Cr => " · CR",
-            LineEnding::Mixed => " · 混合换行",
-        };
-        let text = format!("{encoding}{line}");
+        let text = doc.format_label();
         copy(context, text.as_ptr(), text.len());
     }
 }
@@ -408,5 +404,68 @@ extern "C" fn jmd_resolve_link(
         }
         Ok(LinkTarget::Web(url)) => callback(ctx, 3, 0, url.as_str().into()),
         Err(message) => callback(ctx, 0, 0, message.as_str().into()),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn jmd_metadata(
+    doc: Option<&ReadingDocument>,
+    ctx: *mut c_void,
+    property: extern "C" fn(*mut c_void, Bytes, Bytes, u8),
+) -> u64 {
+    let Some(doc) = doc else { return 0 };
+    for field in &doc.properties {
+        property(
+            ctx,
+            field.key.as_str().into(),
+            field.value.as_str().into(),
+            field.kind,
+        );
+    }
+    doc.revision
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn jmd_file_revision(path: *const c_char, ctx: *mut c_void, error: Text) -> u64 {
+    let path = unsafe { file_path(path) };
+    crate::file_revision(&path).unwrap_or_else(|message| {
+        error(ctx, message.as_ptr(), message.len());
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn jmd_compare_file(
+    path: *const c_char,
+    current: Bytes,
+    source: bool,
+    ctx: *mut c_void,
+    left: Text,
+    right: Text,
+    error: Text,
+) -> u64 {
+    let path = unsafe { file_path(path) };
+    let bytes = if current.length == 0 {
+        &[]
+    } else if current.data.is_null() || current.length as u64 > crate::FILE_LIMIT {
+        let message = "无法读取当前文档。";
+        error(ctx, message.as_ptr(), message.len());
+        return 0;
+    } else {
+        unsafe { std::slice::from_raw_parts(current.data, current.length) }
+    };
+    match std::str::from_utf8(bytes)
+        .map_err(|_| "当前文档不是有效的 UTF-8 文本。".to_string())
+        .and_then(|text| crate::compare_file(&path, text, source))
+    {
+        Ok((revision, a, b)) => {
+            left(ctx, a.as_ptr(), a.len());
+            right(ctx, b.as_ptr(), b.len());
+            revision
+        }
+        Err(message) => {
+            error(ctx, message.as_ptr(), message.len());
+            0
+        }
     }
 }

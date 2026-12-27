@@ -18,7 +18,10 @@
 @property(nonatomic, strong) NSMutableAttributedString *body;
 @property(nonatomic, strong) JMDMarkup *markup;
 @property(nonatomic, strong) NSString *error;
-@property(nonatomic) BOOL prepared;
+@property(nonatomic) BOOL prepared, collapsed;
+@property(nonatomic) NSMutableArray<NSDictionary *> *fields;
+@property(nonatomic) uint64_t revision;
+@property(nonatomic) JMDFileWatch *watch;
 @end
 
 @implementation JMDDocument
@@ -38,6 +41,11 @@ static void apply(void *ctx, size_t start, size_t length, uint32_t flags) {
 
 static NSString *string(const uint8_t *bytes, size_t len) {
     return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
+}
+
+static void property(void *ctx, JMDBytes key, JMDBytes value, uint8_t kind) {
+    JMDDocument *doc = (__bridge JMDDocument *)ctx;
+    [doc.fields addObject:@{@"key":string(key.data,key.length), @"value":string(value.data,value.length), @"kind":@(kind)}];
 }
 
 static void append(void *ctx, const uint8_t *bytes, size_t len, uint32_t flags) {
@@ -155,20 +163,27 @@ static NSURL *fileKey(NSURL *url) {
     return NO;
 }
 - (void)openURL:(NSURL *)url {
+    [self loadURL:url expectedRevision:0];
+}
+
+// Manual refresh replaces only this tab, and only with the version the
+// user accepted. A newer write must produce its own prompt.
+- (void)loadURL:(NSURL *)url expectedRevision:(uint64_t)expected {
     if (!url.isFileURL || !url.fileSystemRepresentation) {
         [self showError:@"请选择本地 Markdown 文件。"];
         return;
     }
     if (!_style) _style = [[JMDStyle alloc] initWithDefaults:_defaults];
-    if (self.multiple && [self activateURL:url]) return;
-    if (!self.multiple) [self cancelLoads];
-    JMDTab *task = self.multiple || !_tab ? [JMDTab new] : _tab;
+    if (expected && (!_tab || _tab.pending)) return;
+    if (!expected && self.multiple && [self activateURL:url]) return;
+    if (!expected && !self.multiple) [self cancelLoads];
+    JMDTab *task = !expected && (self.multiple || !_tab) ? [JMDTab new] : _tab;
     uint64_t ticket = jmd_begin(task.state);
     task.ticket = ticket;
     task.pending = url;
     task.pendingKey = nil;
     [_pending addObject:task];
-    _activatePending = YES;
+    if (!expected) _activatePending = YES;
     __weak JMDReader *weakSelf = self;
     __weak JMDTab *weakTab = task;
     JMDStyle *style = _style;
@@ -179,16 +194,31 @@ static NSURL *fileKey(NSURL *url) {
             doc.body = [NSMutableAttributedString new];
             doc.headings = [NSMutableArray array];
             doc.styles = [NSMutableDictionary dictionary];
+            doc.watch = [[JMDFileWatch alloc] initWithURL:url];
             [doc.body beginEditing];
             JMDLoad *loaded = jmd_load(url.fileSystemRepresentation, (__bridge void *)doc,
                                        append, heading, fail);
             [doc.body endEditing];
-            if (loaded) doc.markup = [[JMDMarkup alloc] initWithLoad:loaded];
+            if (loaded) {
+                doc.markup = [[JMDMarkup alloc] initWithLoad:loaded];
+                doc.fields = [NSMutableArray array];
+                doc.revision = jmd_metadata(loaded,(__bridge void *)doc,property);
+            }
             doc.styles = nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 JMDReader *reader = weakSelf;
                 JMDTab *tab = weakTab;
                 BOOL current = reader && tab && tab.ticket == ticket && tab.pending;
+                if (expected && current && (reader->_tab != tab || reader.home ||
+                        tab.document.watch.revision != expected || doc.revision != expected)) {
+                    if (loaded) jmd_accept(NULL,ticket,loaded,0);
+                    jmd_fail(tab.state,ticket);
+                    [reader->_pending removeObjectIdenticalTo:tab];
+                    tab.pending = nil;
+                    [tab.document.watch check];
+                    return;
+                }
+                NSUInteger anchor = expected && current ? reader.topOffset : 0;
                 // The Rust side consumes the result even after cancellation.
                 if (loaded && !jmd_accept(current ? tab.state : NULL, ticket, loaded,
                         current && tab == reader->_tab ? reader.displayAnchor : 0)) return;
@@ -201,15 +231,16 @@ static NSURL *fileKey(NSURL *url) {
                 }
                 tab.url = url;
                 tab.key = tab.pendingKey;
+                if (expected) doc.collapsed = tab.document.collapsed;
                 tab.document = doc;
-                tab.source = NO;
-                tab.anchor = jmd_resume(tab.state);
+                tab.source = expected && reader.showingSource;
+                tab.anchor = expected ? MIN(anchor,tab.source ? reader.sourceText.length : doc.body.length) : jmd_resume(tab.state);
                 tab.selection = NSMakeRange(tab.anchor,0);
                 if (![reader->_tabs containsObject:tab]) [reader->_tabs addObject:tab];
                 // Show the first usable window promptly. For a batch, avoid
                 // laying out intermediate tabs, or stealing focus after the
                 // user has selected a different document.
-                if (!reader->_active || (reader->_activatePending && !reader->_pending.count)) {
+                if (expected || !reader->_active || (reader->_activatePending && !reader->_pending.count)) {
                     [reader displayTab:tab];
                 } else {
                     [reader rememberRecent:url];
@@ -259,17 +290,18 @@ static NSURL *fileKey(NSURL *url) {
     _scroll.drawsBackground = NO;
     _text = _scroll.documentView;
     _text.delegate = self;
+    __weak JMDReader *weak = self;
+    _text.onFind = ^(NSMenuItem *sender) { [weak find:sender]; };
     _text.drawsBackground = NO;
     _text.editable = NO;
     _text.selectable = YES;
-    _text.usesFindBar = YES;
+    _text.usesFindBar = NO;
     _text.automaticLinkDetectionEnabled = NO;
     _text.textContainer.lineFragmentPadding = 0;
     _text.layoutManager.allowsNonContiguousLayout = YES;
     _text.layoutManager.delegate = _text;
     [_canvas addSubview:_scroll];
 
-    __weak JMDReader *weak = self;
     _header = [JMDHeader new];
     _header.onSelectTab = ^(NSUInteger i) { [weak selectTab:i]; };
     _header.onCloseTab = ^(NSUInteger i) { [weak closeTab:i]; };
@@ -285,6 +317,12 @@ static NSURL *fileKey(NSURL *url) {
     _workspace.onOpen = ^(NSURL *file) { [weak openRelated:file]; };
     _workspace.onError = ^(NSString *message) { [weak showError:message]; };
     _status = [JMDStatus new];
+    _status.onPlacement = ^(BOOL top) { [weak setPreference:@"propertiesAtTop" value:top]; };
+    _status.onSource = ^{ [weak showPropertiesSource]; };
+    _notice = [JMDUpdateNotice new];
+    _notice.onDetails = ^{ [weak compareVersions]; };
+    _notice.onIgnore = ^{ [weak ignoreVersion]; };
+    _notice.onUpdate = ^{ [weak updateFromDisk]; };
     _grips = @[[JMDWidthGrip new], [JMDWidthGrip new]];
     for (JMDWidthGrip *grip in _grips) {
         grip.wantsLayer = YES;
@@ -298,7 +336,7 @@ static NSURL *fileKey(NSURL *url) {
     _widthHint.wantsLayer = YES;
     _widthHint.layer.cornerRadius = 12;
     _widthHint.hidden = YES;
-    for (NSView *view in @[_outline, _workspace, _status, _widthHint, _header, _header.exitPill])
+    for (NSView *view in @[_outline, _workspace, _status, _notice, _widthHint, _header, _header.exitPill])
         [_canvas addSubview:view];
     _canvas.onHover = ^(BOOL hover) { [weak revealHeader:hover]; };
     _canvas.onAppearanceChange = ^{
@@ -341,7 +379,7 @@ static NSURL *fileKey(NSURL *url) {
     [self rememberTab];
     _home = YES;
     _panel.hidden = YES;
-    _scroll.findBarVisible = NO;
+    [self endReadingTools];
     _focused = _revealed = _treeVisible = _canvas.focused = NO;
     [_canvas updateTrackingAreas];
     _window.title = @"JustMD";
@@ -440,6 +478,7 @@ static NSURL *fileKey(NSURL *url) {
     [_tabs removeObjectAtIndex:index];
     if (!active) { [self refreshTabs]; return; }
     if (_tabs.count) { [self selectTab:MIN(index,_tabs.count-1)]; return; }
+    [self endReadingTools];
     _active = nil;
     _tab = nil;
     _showingSource = NO;
@@ -457,7 +496,7 @@ static NSURL *fileKey(NSURL *url) {
 - (void)displayTab:(JMDTab *)tab {
     if (!_window) [self createWindow];
     if (_tab != tab) [self rememberTab];
-    _scroll.findBarVisible = NO;
+    [self endReadingTools];
     if (_home) _panel.hidden = YES;
     _home = NO;
     _tab = tab;
@@ -495,6 +534,8 @@ static NSURL *fileKey(NSURL *url) {
     [self scrollTo:tab.anchor];
     [self scrolled:nil];
     [self rememberRecent:url];
+    doc.watch.onChange = ^{ [weak updateNotice]; };
+    [doc.watch start:doc.revision];
 }
 - (void)rememberRecent:(NSURL *)url {
     NSMutableArray *recent = [[_defaults stringArrayForKey:@"recent"] mutableCopy] ?: [NSMutableArray array];
@@ -516,6 +557,7 @@ static NSURL *fileKey(NSURL *url) {
     [_workspace setForeground:_style.foreground secondary:_style.secondary accent:_style.accent background:_style.chrome];
     _text.selectedTextAttributes = @{NSBackgroundColorAttributeName:[_style.accent colorWithAlphaComponent:.28]};
     _text.linkTextAttributes = @{NSCursorAttributeName:NSCursor.pointingHandCursor};
+    [_findBar updateStyle:_style];
     _scroll.scrollerKnobStyle = _style.dark ? NSScrollerKnobStyleLight : NSScrollerKnobStyleDark;
 }
 
@@ -552,7 +594,7 @@ static NSURL *fileKey(NSURL *url) {
         [self refreshTabs];
     }
     BOOL style = !key || [@[@"palette", @"fontSize", @"family", @"lineHeight", @"paragraph"] containsObject:key];
-    BOOL reflow = style || [key isEqual:@"width"] || [key isEqual:@"customWidth"];
+    BOOL reflow = style || [key isEqual:@"propertiesAtTop"] || [key isEqual:@"width"] || [key isEqual:@"customWidth"];
     NSUInteger top = reflow ? self.topOffset : 0;
     NSRange selection = _text.selectedRange;
     if (style) {
@@ -576,15 +618,36 @@ static NSURL *fileKey(NSURL *url) {
     _header.home = _home;
     [_header updateStyle:_style source:_showingSource focused:_focused tree:!_workspace.hidden];
     [_status setCount:_characters style:_style];
-    _status.detail = [NSString stringWithFormat:@"约 %lu 分钟\n%@\n正文宽度  %ld px\n%@",_minutes,
-        _showingSource ? @"源码 · 只读" : @"预览模式", (long)_pageWidth, _format ?: @""];
+    [_status configure:_active.fields ?: @[] atTop:[_defaults boolForKey:@"propertiesAtTop"] source:_showingSource];
+    _status.detail = [NSString stringWithFormat:@"约 %lu 分钟\n%@\n正文宽度  %ld px\n.%@ · %@",_minutes,
+        _showingSource ? @"源码 · 只读" : @"预览模式", (long)_pageWidth, _tab.url.pathExtension ?: @"md", _format ?: @""];
 }
 
 - (void)updateInset:(NSNotification *)note {
     if (!_pageWidth) return;
     CGFloat inset = MAX(12, (NSWidth(_scroll.contentView.bounds)-_pageWidth)/2);
-    if (!NSEqualSizes(_text.textContainerInset, NSMakeSize(inset,42)))
-        _text.textContainerInset = NSMakeSize(inset,42);
+    BOOL show = !_home && !_showingSource && _active.fields.count && [_defaults boolForKey:@"propertiesAtTop"];
+    BOOL finding = _findBar && !_findBar.hidden;
+    CGFloat y = finding ? 52 : 42;
+    if (show) {
+        if (!_properties) {
+            _properties = [JMDProperties new];
+            _properties.onPlacement = _status.onPlacement;
+            _properties.onSource = _status.onSource;
+            __weak JMDReader *weak = self;
+            _properties.onToggle = ^(BOOL expanded) { [weak expandProperties:expanded]; };
+            [_text addSubview:_properties];
+        }
+        [_properties updateStyle:_style fields:_active.fields];
+        if (_properties.expanded == _active.collapsed) _properties.expanded = !_active.collapsed;
+        CGFloat cap = MAX(78,floor(NSHeight(_scroll.contentView.bounds)*.45));
+        CGFloat h = MIN(cap,[_properties heightForWidth:_pageWidth]);
+        _properties.frame = NSMakeRect(floor(inset),finding ? 54 : 20,_pageWidth,h);
+        y = NSMaxY(_properties.frame)+16;
+    }
+    _properties.hidden = !show;
+    if (!NSEqualSizes(_text.textContainerInset,NSMakeSize(inset,y)))
+        _text.textContainerInset = NSMakeSize(inset,y);
 }
 
 - (void)layout {
@@ -617,10 +680,11 @@ static NSURL *fileKey(NSURL *url) {
     _pageWidth = MIN(maxWidth, MAX(460, _dragWidth ?: preferred));
     _pageLeft = floor(MAX(left,(width-_pageWidth)/2));
     CGFloat scrollLeft = MAX(0, 2*_pageLeft+_pageWidth-width);
-    // In a narrow window the counter cannot sit in a side gutter. Keep the
-    // last visible line above it, including half-way through a long document.
+    // Keep the last visible line above the dock if the gutter cannot fit
+    // both pills. An incoming notice never changes the viewport.
     _status.hidden = _home || panel || (_focused ? ![_defaults boolForKey:@"focusStatus"] : [_defaults boolForKey:@"hideStatus"]);
-    CGFloat bottom = base+(narrow && !_status.hidden ? 44 : 0);
+    BOOL dock = narrow || _treeVisible || _pageLeft < 390;
+    CGFloat bottom = base+(dock && !_status.hidden ? 44 : 0);
     NSRect frame = NSMakeRect(scrollLeft,bottom,width-scrollLeft,available-bottom);
     if (!NSEqualRects(frame,_scroll.frame)) {
         _scroll.frame = frame;
@@ -667,7 +731,10 @@ static NSURL *fileKey(NSURL *url) {
     }
     _widthHint.frame = NSMakeRect(floor(_pageLeft+_pageWidth/2)-45,available-32,90,24);
     [self updateControls];
+    [self positionFind];
+    [self updateNotice];
 }
+- (void)windowDidBecomeKey:(NSNotification *)note { [_active.watch check]; }
 - (void)windowDidResize:(NSNotification *)note { [self layout]; }
 - (void)resizePage:(CGFloat)x reset:(BOOL)reset finished:(BOOL)finished {
     if (reset) {
@@ -715,9 +782,10 @@ static NSURL *fileKey(NSURL *url) {
     else [self openURL:url];
 }
 - (BOOL)escape {
-    if (self.appearanceOpen) [self toggleAppearance:nil];
+    if ([_status escape]) return YES;
+    if (_findBar && !_findBar.hidden) [_findBar dismiss];
+    else if (self.appearanceOpen) [self toggleAppearance:nil];
     else if (_home && [_welcome escape]) return YES;
-    else if (_scroll.findBarVisible) { _scroll.findBarVisible = NO; [_window makeFirstResponder:_text]; }
     else if (_focused) [self toggleFocus:nil];
     else if (_treeVisible && NSWidth(_canvas.bounds) < 768) [self showTree:NO];
     else return NO;
@@ -764,6 +832,10 @@ static NSURL *fileKey(NSURL *url) {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     if (!_window.zoomed && !(_window.styleMask & NSWindowStyleMaskFullScreen)) [_window saveFrameUsingName:@"NativeReader"];
     [self cancelLoads];
+    [self endReadingTools];
+    _notice = nil;
+    _properties = nil;
+    _findBar = nil;
     [_tabs removeAllObjects];
     _tab = nil;
     _panel = nil;
@@ -888,8 +960,9 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     }
     _showingSource = source;
     _text.markup = nil;
-    [self updateControls];
     [_text.textStorage setAttributedString:body];
+    [self layout];
+    [_findBar refresh];
     if (!source) _text.markup = _active.markup;
     start = MIN(start, body.length);
     _text.selectedRange = NSMakeRange(start, MAX(start, MIN(end, body.length)) - start);
@@ -914,11 +987,89 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     [_window makeFirstResponder:_text];
 }
 
+- (void)endReadingTools {
+    [_status escape];
+    [_findBar dismiss];
+    [_comparison close];
+    _comparison = nil;
+    [_active.watch stop];
+}
+- (void)expandProperties:(BOOL)expanded {
+    NSUInteger anchor = self.topOffset;
+    _active.collapsed = !expanded;
+    [self updateInset:nil];
+    [self scrollTo:anchor];
+}
+- (void)showPropertiesSource {
+    [_status escape];
+    [_findBar dismiss];
+    if (!_showingSource) [self toggleSource:nil];
+    _text.selectedRange = NSMakeRange(0,0);
+    [self scrollTo:0];
+    [_window makeFirstResponder:_text];
+}
+- (void)findVisibilityChanged {
+    CGFloat before = _text.textContainerOrigin.y;
+    CGFloat top = NSMinY(_text.visibleRect);
+    [self updateInset:nil];
+    if (top >= before) [_text scrollPoint:NSMakePoint(0,top+_text.textContainerOrigin.y-before)];
+}
+- (void)positionFind {
+    CGFloat width = NSWidth(_canvas.bounds);
+    CGFloat y = NSHeight(_canvas.bounds) - (_header.hidden ? 0 : 38);
+    CGFloat right = _focused ? 78 : 12;
+    CGFloat w = MIN(322,width-right-8);
+    _findBar.frame = NSMakeRect(width-w-right,y-46,w,40);
+}
 - (void)find:(id)sender {
-    if (_home) return;
-    NSMenuItem *item = [NSMenuItem new];
-    item.tag = NSTextFinderActionShowFindInterface;
-    [_text performTextFinderAction:item];
+    if (_home || !_active || _window.attachedSheet) return;
+    if (!_findBar) {
+        _findBar = [JMDFindBar new];
+        _findBar.reader = _text;
+        __weak JMDReader *weak = self;
+        _findBar.onVisibilityChange = ^{ [weak findVisibilityChanged]; };
+        _text.documentFind = _findBar;
+        [_findBar updateStyle:_style];
+        [_canvas addSubview:_findBar positioned:NSWindowBelow relativeTo:_header];
+        [self positionFind];
+    }
+    if ([sender isKindOfClass:NSButton.class] && !_findBar.hidden) { [_findBar dismiss]; return; }
+    [_status escape];
+    NSInteger direction = [sender isKindOfClass:NSMenuItem.class] ? [sender tag] : 0;
+    if (direction) [_findBar move:direction];
+    else [_findBar open];
+}
+
+- (void)updateNotice {
+    JMDFileWatch *watch = _active.watch;
+    [_comparison revisionChanged];
+    CGFloat width = NSWidth(_canvas.bounds);
+    _notice.hidden = !watch.changed || _home || self.appearanceOpen || (!_workspace.hidden && width<768);
+    if (_notice.hidden) return;
+    [_notice updateStyle:_style error:watch.error];
+    CGFloat x = _status.hidden ? NSMinX(_status.frame) : NSMaxX(_status.frame)+8;
+    BOOL stack = x + NSWidth(_notice.frame) > width-12;
+    [_notice setFrameOrigin:NSMakePoint(stack ? NSMinX(_status.frame) : x,stack ? 48 : 12)];
+}
+- (void)compareVersions {
+    if (_window.attachedSheet || _notice.hidden) return;
+    [_status escape];
+    _comparison = [JMDComparison new];
+    _comparison.onIgnore = _notice.onIgnore;
+    _comparison.onUpdate = _notice.onUpdate;
+    [_comparison showIn:_window url:_tab.url watch:_active.watch style:_style text:self.sourceText source:_showingSource];
+}
+- (void)ignoreVersion {
+    [_comparison close];
+    _comparison = nil;
+    [_active.watch ignore];
+}
+- (void)updateFromDisk {
+    uint64_t expected = _active.watch.revision;
+    if (!expected || !_active.watch.changed || _tab.pending) return;
+    [_comparison close];
+    _comparison = nil;
+    [self loadURL:_tab.url expectedRevision:expected];
 }
 
 - (void)showError:(NSString *)message {

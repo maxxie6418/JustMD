@@ -196,9 +196,12 @@ impl Output<'_> {
 // The document index accepts YAML blocks. Here be conservative about
 // hiding text: only skip a closed, leading mapping, never later thematic
 // breaks. Ambiguous content still goes through normal Markdown parsing.
-fn frontmatter_end(source: &str) -> usize {
-    let mut lines = source.split_inclusive('\n');
-    let Some(open @ ("---\n" | "---\r\n")) = lines.next() else {
+pub(super) fn frontmatter_end(source: &str) -> usize {
+    if !source.starts_with("---") {
+        return 0;
+    }
+    let mut lines = source.split_inclusive(['\n', '\r']);
+    let Some(open) = lines.next().filter(|line| line.trim_end() == "---") else {
         return 0;
     };
     let mut end = open.len();
@@ -210,42 +213,40 @@ fn frontmatter_end(source: &str) -> usize {
             if !mapping {
                 return 0;
             }
-            let mut parser =
-                Parser::new_ext(&source[..end], Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
-            return if matches!(parser.next(), Some(Event::Start(Tag::MetadataBlock(_)))) {
-                end
-            } else {
-                0
-            };
+            // The splitting above treats CR and LF as separate delimiters.
+            return end + usize::from(raw.ends_with('\r') && source[end..].starts_with('\n'));
         }
-        if line.is_empty() || line.starts_with('#') || (mapping && line.starts_with(' ')) {
+        if line.is_empty() || line.trim_start().starts_with('#') || mapping {
             continue;
         }
-        let Some((key, value)) = line.split_once(':') else {
-            return 0;
-        };
-        if key.is_empty()
-            || !key
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
-            || !(value.is_empty() || value.starts_with(char::is_whitespace))
-        {
+        // Permit quoted keys, flow mappings and multiline continuations.
+        // Keep ordinary prose between thematic breaks in the reading view.
+        let line = line.trim_start();
+        mapping = line.starts_with('{')
+            || line.match_indices(':').any(|(i, _)| {
+                let value = &line[i + 1..];
+                i > 0 && (value.is_empty() || value.starts_with(char::is_whitespace))
+            });
+        if !mapping {
             return 0;
         }
-        mapping = true;
     }
     0
 }
 
 #[cfg(test)]
 pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
-    project(source, false)
+    project(source, false, frontmatter_end(source))
 }
 
 // RichEdit keeps selectable TeX and diagram text under its clickable ranges.
 // In AppKit, a single attachment unit owns the corresponding source range.
 // Both projections use the same parser, heading map and scene coordinates.
-pub(super) fn project(source: &str, attachments: bool) -> (String, Vec<Span>, Elements) {
+pub(super) fn project(
+    source: &str,
+    attachments: bool,
+    base: usize,
+) -> (String, Vec<Span>, Elements) {
     let mut out = Output {
         source,
         display: String::new(),
@@ -272,7 +273,6 @@ pub(super) fn project(source: &str, attachments: bool) -> (String, Vec<Span>, El
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_MATH
         | Options::ENABLE_FOOTNOTES;
-    let base = frontmatter_end(source);
     let schemas = crate::table_schema::read(&source[..base]);
     for (event, range) in Parser::new_ext(&source[base..], options).into_offset_iter() {
         let range = range.start + base..range.end + base;
@@ -568,7 +568,8 @@ mod tests {
     fn native_example_has_identical_figures_and_typed_columns_in_both_hosts() {
         let source = include_str!("../examples/advanced.md");
         for attachments in [false, true] {
-            let (display, spans, elements) = super::project(source, attachments);
+            let (display, spans, elements) =
+                super::project(source, attachments, frontmatter_end(source));
             assert_eq!(elements.figures.len(), 13);
             assert_eq!(elements.tables.len(), 2);
             assert_eq!(
@@ -602,7 +603,7 @@ mod tests {
     #[test]
     fn unsupported_figures_retain_source_and_never_execute_diagram_commands() {
         let input = "文本 $\\unknown{x}$ 和 `$x$`\n\n~~~mermaid\nflowchart LR\nA-->B\nclick B \"https://example.org/\"\n~~~\n";
-        let (display, _, elements) = super::project(input, true);
+        let (display, _, elements) = super::project(input, true, frontmatter_end(input));
         assert!(elements.figures.is_empty());
         assert!(elements.links.is_empty());
         assert_eq!(elements.code_blocks.len(), 1);

@@ -1,4 +1,8 @@
 pub mod appearance;
+mod changes;
+mod metadata;
+pub use changes::{compare_file, file_revision};
+pub use metadata::Property;
 mod elements;
 mod formula;
 mod mermaid;
@@ -17,7 +21,7 @@ use std::{fs::File, io::Read, path::Path};
 pub use elements::*;
 use justmd_core::{
     document::DocumentSession,
-    storage::{decode_markdown, supports_markdown_path},
+    storage::{LineEnding, decode_markdown, supports_markdown_path},
 };
 pub use projection::{
     BLOCK_CODE, CODE, EMPHASIS, LINK, LIST_DEPTH_SHIFT, QUOTE, STRIKE, STRONG, Span,
@@ -42,6 +46,9 @@ pub struct Heading {
 pub struct ReadingDocument {
     pub(crate) session: DocumentSession,
     pub display: String,
+    pub properties: Vec<Property>,
+    /// Content fingerprint of the exact bytes read, including any UTF-8 BOM.
+    pub revision: u64,
     pub spans: Vec<Span>,
     pub headings: Vec<Heading>,
     pub elements: Elements,
@@ -49,56 +56,84 @@ pub struct ReadingDocument {
     source_len: usize,
 }
 
+fn read_snapshot(path: &Path) -> Result<(std::path::PathBuf, Vec<u8>, u64), String> {
+    use std::hash::{DefaultHasher, Hasher};
+    let invalid = "请选择 .md 或 .markdown 文件。";
+    let too_large = "原生预览暂时支持最多 16 MiB 的文档。";
+    let io = |error| format!("无法读取文件（{error}）。");
+    if !supports_markdown_path(path) {
+        return Err(invalid.into());
+    }
+    let target = path.canonicalize().map_err(io)?;
+    if !supports_markdown_path(&target) || !target.is_file() {
+        return Err(invalid.into());
+    }
+
+    // Check the opened handle and bound the read even if the file grows.
+    let file = File::open(&target).map_err(io)?;
+    let metadata = file.metadata().map_err(io)?;
+    if !metadata.is_file() {
+        return Err(invalid.into());
+    }
+    if metadata.len() > FILE_LIMIT {
+        return Err(too_large.into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
+    file.take(FILE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() as u64 > FILE_LIMIT {
+        return Err(too_large.into());
+    }
+
+    let mut fingerprint = DefaultHasher::new();
+    fingerprint.write(&bytes);
+    Ok((target, bytes, fingerprint.finish().max(1)))
+}
+
 impl ReadingDocument {
+    pub fn format_label(&self) -> String {
+        let format = &self.session.format;
+        let encoding = if format.bom { "UTF-8 BOM" } else { "UTF-8" };
+        let line = match format.line_ending {
+            LineEnding::None => "",
+            LineEnding::Lf => " · LF",
+            LineEnding::Crlf => " · CRLF",
+            LineEnding::Cr => " · CR",
+            LineEnding::Mixed => " · 混合换行",
+        };
+        format!("{encoding}{line}")
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         Self::open_with_attachments(path, false)
     }
 
     fn open_with_attachments(path: &Path, attachments: bool) -> Result<Self, String> {
-        let invalid = "请选择 .md 或 .markdown 文件。";
-        let too_large = "原生预览暂时支持最多 16 MiB 的文档。";
-        let io = |error| format!("无法读取文件（{error}）。");
-        if !supports_markdown_path(path) {
-            return Err(invalid.into());
-        }
-        let target = path.canonicalize().map_err(io)?;
-        if !supports_markdown_path(&target) || !target.is_file() {
-            return Err(invalid.into());
-        }
-
-        // Check the opened handle and bound the read even if the file grows.
-        let file = File::open(&target).map_err(io)?;
-        let metadata = file.metadata().map_err(io)?;
-        if !metadata.is_file() {
-            return Err(invalid.into());
-        }
-        if metadata.len() > FILE_LIMIT {
-            return Err(too_large.into());
-        }
-        let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
-        file.take(FILE_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(io)?;
-        if bytes.len() as u64 > FILE_LIMIT {
-            return Err(too_large.into());
-        }
-
+        let (target, bytes, revision) = read_snapshot(path)?;
         let source = decode_markdown(bytes)?;
         let source_len = source.text.len();
-        let (display, spans, elements) = projection::project(&source.text, attachments);
+        let base = projection::frontmatter_end(&source.text);
+        let properties = metadata::read(&source.text[..base]);
+        let (display, spans, elements) = projection::project(&source.text, attachments, base);
         let mut doc = Self {
+            revision,
+            properties,
             session: DocumentSession::new(path.to_owned(), source),
             display,
             spans,
             headings: Vec::new(),
             elements,
-            root: target.parent().ok_or(invalid)?.to_owned(),
+            root: target.parent().ok_or("找不到文件夹。")?.to_owned(),
             source_len,
         };
         doc.headings = doc
             .session
             .headings()
             .iter()
+            // Markdown may interpret YAML comments as headings, especially
+            // if a blank line immediately follows the opening delimiter.
+            .filter(|h| h.byte >= base)
             .filter_map(|h| {
                 Some(Heading {
                     title: h.text.clone(),
@@ -110,6 +145,14 @@ impl ReadingDocument {
                 })
             })
             .collect();
+        if doc
+            .session
+            .headings()
+            .first()
+            .is_some_and(|h| h.byte < base)
+        {
+            assign_visible_heading_ids(&mut doc.headings);
+        }
         Ok(doc)
     }
 
@@ -195,12 +238,73 @@ impl ReadingDocument {
     }
 }
 
+// The shared index assigns IDs before the native reader filters YAML comments.
+// Only when one was removed, repeat justmd_core::markdown's slug and collision
+// rules over the visible headings, avoiding a second parse of the document.
+fn assign_visible_heading_ids(headings: &mut [Heading]) {
+    use std::collections::{HashMap, HashSet};
+    let mut used = HashSet::new();
+    let mut suffixes = HashMap::<String, usize>::new();
+    for heading in headings {
+        let mut slug: String = heading
+            .title
+            .trim()
+            .chars()
+            .flat_map(char::to_lowercase)
+            .filter_map(|ch| match ch {
+                '-' | '_' => Some(ch),
+                ch if ch.is_alphanumeric() => Some(ch),
+                ch if ch.is_whitespace() => Some('-'),
+                _ => None,
+            })
+            .collect();
+        if slug.is_empty() {
+            slug.push_str("heading");
+        }
+        let suffix = suffixes.entry(slug.clone()).or_default();
+        loop {
+            let id = if *suffix == 0 {
+                slug.clone()
+            } else {
+                format!("{slug}-{suffix}")
+            };
+            *suffix += 1;
+            if used.insert(id.clone()) {
+                heading.id = id;
+                break;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::projection::CODE;
     use super::*;
     use justmd_core::storage::LineEnding;
     use std::fs;
+
+    #[test]
+    fn metadata_comments_do_not_reserve_body_anchors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.md");
+        fs::write(&path,"---\n\n# Foo Bar\ntitle: x\n---\n# Foo Bar\n[跳转](#foo-bar)\n## Foo Bar\n## Foo Bar-1\n").unwrap();
+        let doc = ReadingDocument::open(&path).unwrap();
+        assert_eq!(doc.resolve_link("#foo-bar"), Ok(LinkTarget::Heading(0)));
+        assert_eq!(doc.resolve_link("#foo-bar-1"), Ok(LinkTarget::Heading(1)));
+        assert_eq!(doc.resolve_link("#foo-bar-1-1"), Ok(LinkTarget::Heading(2)));
+    }
+
+    #[test]
+    fn metadata_comments_never_enter_outline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.md");
+        fs::write(&path, "---\n\n# 注释\ntitle: x\n---\n# 正文").unwrap();
+        let doc = ReadingDocument::open(&path).unwrap();
+        assert_eq!(doc.properties[0].value, "x");
+        assert_eq!(doc.headings.len(), 1);
+        assert_eq!(doc.headings[0].title, "正文");
+    }
 
     #[test]
     fn native_attachments_round_trip_headings_crlf_emoji_and_fenced_source() {

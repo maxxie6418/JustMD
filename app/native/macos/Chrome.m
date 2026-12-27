@@ -2,7 +2,9 @@
 
 @implementation JMDWindow
 - (void)sendEvent:(NSEvent *)event {
-    if (event.type == NSEventTypeKeyDown && event.keyCode == 53 && self.onEscape && self.onEscape()) return;
+    if (event.type == NSEventTypeKeyDown && event.keyCode == 53 &&
+        !([self.firstResponder isKindOfClass:NSTextView.class] && [(NSTextView *)self.firstResponder hasMarkedText]) &&
+        self.onEscape && self.onEscape()) return;
     [super sendEvent:event];
 }
 - (NSArray<NSURL *> *)files:(id<NSDraggingInfo>)info {
@@ -303,63 +305,6 @@
     CGFloat room = MAX(0,w-(_status.hidden ? 194 : 249)-x);
     _filename.frame = NSMakeRect(x+9,y+5,room,19);
     [self layoutTabs:NSMakeRect(x+4,y+1,room+4,25)];
-}
-@end
-
-@implementation JMDStatus {
-    NSTrackingArea *_area;
-    NSPopover *_popup;
-    NSTextField *_label;
-}
-- (instancetype)initWithFrame:(NSRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        self.bordered = NO;
-        self.wantsLayer = YES;
-        self.layer.cornerRadius = 13;
-        self.layer.borderWidth = 1;
-        self.target = self;
-        self.action = @selector(details:);
-    }
-    return self;
-}
-- (void)setCount:(NSUInteger)characters style:(JMDStyle *)style {
-    self.layer.backgroundColor = [style.background colorWithAlphaComponent:.96].CGColor;
-    self.layer.borderColor = style.separator.CGColor;
-    self.attributedTitle = [[NSAttributedString alloc] initWithString:
-        [NSString stringWithFormat:@"%lu  字",characters] attributes:@{
-            NSForegroundColorAttributeName:style.foreground,
-            NSFontAttributeName:[NSFont systemFontOfSize:12 weight:NSFontWeightMedium]}];
-    [self setFrameSize:NSMakeSize(ceil(self.attributedTitle.size.width)+26,26)];
-}
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    if (_area) [self removeTrackingArea:_area];
-    _area = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingInVisibleRect |
-        NSTrackingActiveInKeyWindow | NSTrackingMouseEnteredAndExited owner:self userInfo:nil];
-    [self addTrackingArea:_area];
-}
-- (void)mouseEntered:(NSEvent *)event { [self details:nil]; }
-- (void)mouseExited:(NSEvent *)event { [_popup close]; }
-- (void)viewDidHide { [_popup close]; [super viewDidHide]; }
-- (void)setDetail:(NSString *)detail {
-    _detail = detail.copy;
-    _label.stringValue = detail;
-    [self setAccessibilityHelp:detail];
-}
-- (void)details:(id)sender {
-    if (!_popup) {
-        _popup = [NSPopover new];
-        _popup.behavior = NSPopoverBehaviorTransient;
-        _popup.animates = NO;
-        _label = [NSTextField labelWithString:self.detail];
-        _label.maximumNumberOfLines = 4;
-        _label.usesSingleLineMode = NO;
-        _label.frame = NSMakeRect(16, 12, 178, 76);
-        _popup.contentViewController = [NSViewController new];
-        _popup.contentViewController.view = [[NSView alloc] initWithFrame:NSMakeRect(0,0,210,100)];
-        [_popup.contentViewController.view addSubview:_label];
-    }
-    if (!_popup.shown) [_popup showRelativeToRect:self.bounds ofView:self preferredEdge:NSRectEdgeMaxY];
 }
 @end
 

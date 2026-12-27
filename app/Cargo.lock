@@ -2076,6 +2076,7 @@ dependencies = [
  "pulldown-cmark",
  "pulldown-latex",
  "saphyr-parser",
+ "similar",
  "tempfile",
  "url",
  "windows",

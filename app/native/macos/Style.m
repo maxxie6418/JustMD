@@ -1,3 +1,4 @@
+#import "FindBar.h"
 #import "Style.h"
 #import "Core.h"
 #import "Markup.h"
@@ -7,6 +8,20 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 @implementation JMDTextView {
     NSTrackingArea *_rowTracking;
     NSRect _hoveredRow;
+}
+
+// AppKit can also send these actions through the text view's contextual menu.
+- (void)performTextFinderAction:(id)sender {
+    if (!_onFind) { [super performTextFinderAction:sender]; return; }
+    NSMenuItem *command = [NSMenuItem new];
+    switch ([sender tag]) {
+        case NSTextFinderActionNextMatch: command.tag = 1; break;
+        case NSTextFinderActionPreviousMatch: command.tag = -1; break;
+        case NSTextFinderActionShowFindInterface: break;
+        case NSTextFinderActionHideFindInterface: [_documentFind dismiss]; return;
+        default: [super performTextFinderAction:sender]; return;
+    }
+    _onFind(command);
 }
 
 - (void)setMarkup:(JMDMarkup *)markup {
@@ -203,6 +218,7 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
                     }];
             }];
     }
+    [_documentFind highlight:visible];
     [super drawRect:rect];
     if (self.markup.tables.count) [self drawTableIcons:visible];
     // Decorate only visible quote lines without inserting extra characters.

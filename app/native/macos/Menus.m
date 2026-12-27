@@ -99,6 +99,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
         if (tab) item(menu,@"关闭当前标签",NSApp.delegate,@selector(closeCurrent:),@"w");
         item(menu,@"关闭窗口",self.window,@selector(performClose:),tab ? @"W" : @"w");
     } else if (command == JMDFocusOptions) {
+        [self options:submenu(menu,@"文档属性") key:@"propertiesAtTop" labels:@[@"状态胶囊",@"文档顶部"]
+                values:nil current:[self.defaults boolForKey:@"propertiesAtTop"]];
         [self toggle:menu title:@"字数胶囊" key:@"focusStatus" inverted:NO];
         [self toggle:menu title:@"大纲视图" key:@"focusOutline" inverted:NO];
     } else if (command == JMDPreferences) {

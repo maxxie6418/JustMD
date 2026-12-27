@@ -31,12 +31,16 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{Error, HSTRING, PCWSTR, Result},
+    core::{Error, HSTRING, PCWSTR, PWSTR, Result},
 };
 
 // Every call is synchronous and targets a RichEdit child on the UI thread.
 fn send(edit: HWND, message: u32, w: usize, l: isize) -> isize {
     unsafe { SendMessageW(edit, message, Some(WPARAM(w)), Some(LPARAM(l))).0 }
+}
+
+pub fn reader(parent: HWND) -> Result<HWND> {
+    unsafe { FindWindowExW(Some(parent), None, MSFTEDIT_CLASS, None) }
 }
 
 pub fn resize(parent: HWND, edit: HWND) {
@@ -57,8 +61,9 @@ pub fn resize(parent: HWND, edit: HWND) {
         );
         rect.left = margin;
         rect.right -= margin;
-        rect.top = (26 * dpi / 96).min(rect.bottom / 3);
-        rect.bottom -= rect.top;
+        let (top, bottom) = crate::dock::insets(parent);
+        rect.top = (top * dpi / 96).min(rect.bottom / 3);
+        rect.bottom -= (bottom * dpi / 96).min(rect.bottom / 3);
         send(edit, EM_SETRECT, 0, &rect as *const _ as isize);
     }
 }
@@ -384,7 +389,11 @@ impl View {
         mark: &Bookmark,
     ) -> Result<Self> {
         let view = Self::prepare(parent, doc, mark.source, prefs)?;
-        view.restore(mark.top, mark.selection.clone());
+        let len = view.offsets.len();
+        view.restore(
+            mark.top.min(len),
+            mark.selection.start.min(len)..mark.selection.end.min(len),
+        );
         Ok(view)
     }
 
@@ -401,6 +410,7 @@ impl View {
                 MSFTEDIT_CLASS,
                 None,
                 WS_CHILD
+                    | WS_CLIPSIBLINGS
                     | WS_VSCROLL
                     | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL) as u32),
                 0,
@@ -565,44 +575,71 @@ impl View {
         Ok(view)
     }
 
-    pub fn find(&self, text: &[u16], flags: FINDREPLACE_FLAGS) -> bool {
-        if text.first() == Some(&0) || text.last() != Some(&0) {
-            return false;
+    pub fn source(&self) -> bool {
+        self.offsets.source()
+    }
+
+    pub fn find_after(
+        &self,
+        text: &[u16],
+        flags: FINDREPLACE_FLAGS,
+        from: usize,
+    ) -> Option<Range<usize>> {
+        if text.first() == Some(&0) || text.last() != Some(&0) || from >= self.offsets.len() {
+            return None;
         }
-        let selection = self.selection();
-        let down = flags.contains(FR_DOWN);
         let mut query = FINDTEXTEXW {
             chrg: CHARRANGE {
-                cpMin: if down { selection.end } else { selection.start } as i32,
-                cpMax: if down { -1 } else { 0 },
+                cpMin: from as i32,
+                cpMax: -1,
             },
             lpstrText: PCWSTR(text.as_ptr()),
             ..Default::default()
         };
-        for _ in 0..2 {
-            if send(
-                self.edit,
-                EM_FINDTEXTEXW,
-                flags.0 as usize,
-                (&raw mut query) as isize,
-            ) >= 0
-            {
-                send(
-                    self.edit,
-                    EM_SETSEL,
-                    query.chrgText.cpMin as usize,
-                    query.chrgText.cpMax as isize,
-                );
-                send(self.edit, EM_SCROLLCARET, 0, 0);
-                return true;
-            }
-            // Search once more from the far edge to wrap.
-            query.chrg.cpMin = if down { 0 } else { self.offsets.len() as i32 };
-        }
-        false
+        let found = send(
+            self.edit,
+            EM_FINDTEXTEXW,
+            (flags | FR_DOWN).0 as usize,
+            (&raw mut query) as isize,
+        );
+        let range = query.chrgText;
+        (found >= 0 && range.cpMin >= from as i32 && range.cpMax > range.cpMin)
+            .then_some(range.cpMin as usize..range.cpMax as usize)
     }
 
-    fn selection(&self) -> Range<usize> {
+    pub fn selected_query(&self) -> Option<String> {
+        let selection = self.selection();
+        if selection.is_empty() || selection.len() > 512 || selection.end > self.offsets.len() {
+            return None;
+        }
+        // A RichEdit paragraph mark occupies a single position. Allow room
+        // for expanded CRLF pairs and the terminating NUL as well.
+        let mut buffer = [0u16; 1025];
+        let mut request = TEXTRANGEW {
+            chrg: CHARRANGE {
+                cpMin: selection.start as i32,
+                cpMax: selection.end as i32,
+            },
+            lpstrText: PWSTR(buffer.as_mut_ptr()),
+        };
+        let n = send(self.edit, EM_GETTEXTRANGE, 0, (&raw mut request) as isize) as usize;
+        let text = String::from_utf16(buffer.get(..n)?).ok()?;
+        let invalid = [
+            '\0', '\r', '\n', '\x0B', '\x0C', '\u{85}', '\u{2028}', '\u{2029}', '\u{FFFC}',
+        ];
+        (n <= 512 && !text.trim().is_empty() && !text.contains(invalid)).then_some(text)
+    }
+
+    pub fn set_selection(&self, range: Range<usize>) {
+        send(self.edit, EM_SETSEL, range.start, range.end as isize);
+    }
+
+    pub fn select_match(&self, range: Range<usize>) {
+        self.set_selection(range);
+        send(self.edit, EM_SCROLLCARET, 0, 0);
+    }
+
+    pub fn selection(&self) -> Range<usize> {
         let mut range = CHARRANGE::default();
         send(self.edit, EM_EXGETSEL, 0, &mut range as *mut _ as isize);
         range.cpMin.max(0) as usize..range.cpMax.max(0) as usize
@@ -689,15 +726,31 @@ fn rich_edit_renders_and_selects_read_only_unicode_without_showing_a_window() {
     let doc = ReadingDocument::open(&path).unwrap();
     crate::host::with_window(|parent, _| {
         crate::home::check_hidden(parent)?;
+        {
+            let boundary=dir.path().join("selection.md");
+            let prefix="🧭".repeat(256);
+            std::fs::write(&boundary,format!("{prefix}x   ")).unwrap();
+            let sample=ReadingDocument::open(&boundary).unwrap();
+            let view=View::prepare(parent,&sample,true,Preferences::default())?;
+            view.set_selection(0..512);
+            assert_eq!(view.selected_query(),Some(prefix));
+            view.set_selection(0..513);
+            assert!(view.selected_query().is_none());
+            view.set_selection(513..516);
+            assert!(view.selected_query().is_none());
+        }
         let read = View::prepare(parent, &doc, false, Preferences::default())?;
+        crate::dock::check_hidden(parent,&read,&doc)?;
         let term = "正文".encode_utf16().chain([0]).collect::<Vec<_>>();
-        assert!(read.find(&term, FR_DOWN));
+        let hit = read.find_after(&term, FR_DOWN, 0).unwrap();
+        assert!(read.find_after(&term, FR_DOWN, hit.end).is_none());
+        read.select_match(hit);
         assert_eq!(read.selection(), 3..5);
         let saved=read.bookmark();
         let restored=View::reopen(parent,&doc,Preferences::default(),&saved)?;
         assert_eq!(restored.selection(),3..5);
         drop(restored);
-        assert!(read.find(&term, FINDREPLACE_FLAGS(0)));
+        read.select_match(read.find_after(&term, FINDREPLACE_FLAGS(0),0).unwrap());
         read.layout(
             parent,
             Preferences {

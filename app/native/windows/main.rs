@@ -1,6 +1,11 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod dock;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod external;
+#[cfg(windows)]
 mod find;
 #[cfg(windows)]
 mod home;

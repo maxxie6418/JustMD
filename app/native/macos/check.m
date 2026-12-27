@@ -25,7 +25,7 @@ static NSURL *fixture(NSString *name, NSString *source) {
 
 static void checkView(NSTextView *text) {
     check(text.selectable && !text.editable, "read-only selection");
-    check(text.usesFindBar && [text respondsToSelector:@selector(performTextFinderAction:)], "find bar");
+    check(!text.usesFindBar && [(JMDTextView *)text onFind], "one document find interface");
     check([text.string hasPrefix:@"首篇 🧭\n正文 Bold\n下一段"], "rendered Markdown");
     NSFont *(^font)(NSString *) = ^NSFont *(NSString *part) {
         NSUInteger index = [text.string rangeOfString:part].location;
@@ -231,6 +231,146 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
     // Resolve the hit without launching a browser during the test.
     self.hitURL = [[self.text.markup linkAt:position] isEqual:@"https://typora.io"];
     return YES;
+}
+
+// Wait for observable state, including actual vnode delivery and the
+// generation-filtered background search, without sleeping on the UI thread.
+static void until(BOOL (^ready)(void), dispatch_block_t next) {
+    if (ready()) { next(); return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,25*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        until(ready,next);
+    });
+}
+
+- (void)checkReadingTools:(dispatch_block_t)next {
+    NSString *hits = [@"" stringByPaddingToLength:780 withString:@" 🧭Aa " startingAtIndex:0];
+    NSString *source = [@"---\ntitle: Aa\ntags: [甲, 乙]\nroute: {x: 1}\n---\n# 阅读\n\naa" stringByAppendingString:hits];
+    NSURL *url = fixture(@"工具.md",source);
+    [self openURL:url];
+    [self afterLoads:^{
+        JMDTextView *text = self.text;
+        check([text.string hasPrefix:@"阅读"] && ![text.string containsString:@"title:"], "hidden YAML");
+        check(!self.findBar && self.notice.hidden, "idle reading");
+        [self.status performClick:nil];
+        check([self.status escape] && ![self.status escape], "pin and close status card");
+        self.status.onPlacement(YES);
+        [self.window.contentView layoutSubtreeIfNeeded];
+        JMDProperties *properties = self.properties;
+        check(properties && !properties.hidden && properties.expanded &&
+              NSMaxY(properties.frame) < text.textContainerOrigin.y, "top properties clear first line");
+        NSView *frame = self.window.contentView.superview;
+        NSPoint p = [properties convertPoint:NSMakePoint(30,14) toView:frame.superview];
+        NSView *toggle = [frame hitTest:p];
+        check([toggle isKindOfClass:NSButton.class], "property header hit test");
+        [(NSButton *)toggle performClick:nil];
+        check(!properties.expanded && NSHeight(properties.frame) == 34, "fold metadata");
+        properties.onSource();
+        check(self.showingSource && properties.hidden && [text.string isEqual:source], "inspect raw YAML");
+        [self toggleSource:nil];
+        check(!properties.hidden && !properties.expanded, "restore collapsed properties");
+        [self.window setContentSize:NSMakeSize(400,460)];
+        [self find:nil];
+        NSRect card = [properties convertRect:properties.bounds toView:self.window.contentView];
+        check(!NSIntersectsRect(card,self.findBar.frame), "find leaves metadata controls accessible");
+        [self.findBar dismiss];
+        [self.window setContentSize:NSMakeSize(1160,760)];
+        properties.onPlacement(NO);
+        check(properties.hidden && text.textContainerOrigin.y == 42, "back to capsule");
+        NSRange selection = [text.string rangeOfString:@"aa"];
+        text.selectedRange = selection;
+        NSMenuItem *find = [NSMenuItem new];
+        find.tag = NSTextFinderActionShowFindInterface;
+        [text performTextFinderAction:find];
+        JMDFindBar *bar = self.findBar;
+        check(!bar.hidden && [bar.input.stringValue isEqual:@"aa"], "prefill find");
+        until(^BOOL{ return bar.count == 131; }, ^{
+            [bar move:-1];
+            check(bar.current == 130 && NSEqualRanges(bar.activeRange,[text.string rangeOfString:@"Aa"
+                options:NSBackwardsSearch]), "wrap and locate beyond sparse index");
+            [bar move:1];
+            check(NSEqualRanges(bar.activeRange,selection) && NSEqualRanges(text.selectedRange,selection), "find preserves selection");
+            [self toggleSource:nil];
+            until(^BOOL{ return bar.count == 132; }, ^{
+                check(self.window.onEscape() && bar.hidden && self.showingSource, "escape closes find first");
+                [self checkDisk:url original:source next:next];
+            });
+        });
+    }];
+}
+
+- (void)checkDisk:(NSURL *)url original:(NSString *)source next:(dispatch_block_t)next {
+    NSRect viewport = self.text.visibleRect;
+    check([@"# 外部一" writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:NULL], "atomic replacement");
+    until(^BOOL{ return !self.notice.hidden; }, ^{
+        check([self.sourceText isEqual:source] && NSEqualRects(viewport,self.text.visibleRect), "update leaves viewport unchanged");
+        check(!NSIntersectsRect(self.notice.frame,self.text.enclosingScrollView.frame), "notice clears text");
+        self.notice.onIgnore();
+        check(self.notice.hidden && [self.sourceText isEqual:source], "ignore only this version");
+        fixture(url.lastPathComponent,@"# 外部二");
+        until(^BOOL{ return !self.notice.hidden; }, ^{
+            self.notice.onDetails();
+            until(^BOOL{ return self.comparison.ready; }, ^{
+                check(!self.comparison.stale && self.comparison.sheet.sheetParent == self.window, "compare latest");
+                fixture(url.lastPathComponent,@"# 外部三");
+                until(^BOOL{ return self.comparison.stale; }, ^{
+                    check([self.text.string isEqual:source], "stale diff retains local text");
+                    [self.comparison refresh];
+                    until(^BOOL{ return self.comparison.ready; }, ^{
+                        check(!self.comparison.stale, "refresh comparison");
+                        [self.comparison close];
+                        check(!self.notice.hidden, "closing comparison retains notice");
+                        self.notice.onUpdate();
+                        [self afterLoads:^{
+                            check(self.notice.hidden && self.tabURLs.count == 1 && self.showingSource &&
+                                [self.text.string isEqual:@"# 外部三"], "explicit reload in same tab and mode");
+                            [self checkMissing:url next:next];
+                        }];
+                    });
+                });
+            });
+        });
+    });
+}
+
+- (void)checkMissing:(NSURL *)url next:(dispatch_block_t)next {
+    check([NSFileManager.defaultManager removeItemAtURL:url error:NULL], "remove test file");
+    until(^BOOL{ return !self.notice.hidden; }, ^{
+        self.notice.onUpdate();
+        check(!self.pendingURL && [self.text.string isEqual:@"# 外部三"], "deleted file keeps last good text");
+        fixture(url.lastPathComponent,@"# 外部三");
+        until(^BOOL{ return self.notice.hidden; }, ^{
+            [self showHome:nil];
+            fixture(url.lastPathComponent,@"# 外部四");
+            [self resumeDocument:nil];
+            until(^BOOL{ return !self.notice.hidden; }, ^{
+                check([self.text.string isEqual:@"# 外部三"], "recheck after resuming");
+                [self checkUpdateRace:url next:next];
+            });
+        });
+    });
+}
+
+- (void)checkUpdateRace:(NSURL *)url next:(dispatch_block_t)next {
+    // A save between the user's click and the actual disk read must not
+    // replace the current snapshot with a version the user never accepted.
+    self.loads.suspended = YES;
+    self.notice.onUpdate();
+    check([self.pendingURL isEqual:url], "manual update queued");
+    fixture(url.lastPathComponent,@"# 外部五");
+    self.loads.suspended = NO;
+    [self afterLoads:^{
+        check(!self.pendingURL && !self.notice.hidden && [self.text.string isEqual:@"# 外部三"],
+              "reject unconfirmed version");
+        [self setPreference:@"multiTab" value:1];
+        [self openURL:fixture(@"单独标签.md",@"# 独立标签")];
+        [self afterLoads:^{
+            check(self.notice.hidden && self.tabURLs.count == 2, "no prompt on unrelated tab");
+            [self selectTab:0];
+            check(!self.notice.hidden && [self.text.string isEqual:@"# 外部三"], "tab retains pending notice");
+            [self setPreference:@"multiTab" value:0];
+            next();
+        }];
+    }];
 }
 
 - (void)checkPrototypeTable:(dispatch_block_t)next {
@@ -447,7 +587,9 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
                 check(!self.status.hidden && NSMaxY(self.status.frame) <= NSMinY(self.text.enclosingScrollView.frame),
                       "narrow counter clears text");
                 [self.window setContentSize:NSMakeSize(1160, 760)];
-                [self checkPrototypeTable:^{ [self checkMarkdown:first second:second html:html]; }];
+                [self checkPrototypeTable:^{
+                    [self checkReadingTools:^{ [self checkMarkdown:first second:second html:html]; }];
+                }];
             }];
         }];
     };
@@ -503,7 +645,7 @@ int main(void) {
         NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
         __attribute__((objc_precise_lifetime)) CheckReader *reader = [[CheckReader alloc] initWithDefaults:defaults];
         NSApp.delegate = reader;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             finish("timeout");
         });
         [NSApp run];

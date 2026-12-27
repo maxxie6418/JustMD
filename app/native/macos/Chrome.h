@@ -1,4 +1,4 @@
-#import "Style.h"
+#import "Properties.h"
 
 typedef NS_ENUM(NSInteger, JMDCommand) {
     JMDTree, JMDFiles, JMDView, JMDPreferences, JMDAbout, JMDFocus,
@@ -25,11 +25,6 @@ typedef NS_ENUM(NSInteger, JMDCommand) {
 @property(nonatomic, copy) void (^onCommand)(NSButton *);
 - (NSButton *)button:(JMDCommand)command;
 - (void)updateStyle:(JMDStyle *)style source:(BOOL)source focused:(BOOL)focus tree:(BOOL)tree;
-@end
-
-@interface JMDStatus : NSButton
-@property(nonatomic, copy) NSString *detail;
-- (void)setCount:(NSUInteger)characters style:(JMDStyle *)style;
 @end
 
 @interface JMDWidthGrip : NSView

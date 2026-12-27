@@ -32,6 +32,12 @@ void jmd_restyle(const JMDState *, void *, void (*)(void *, size_t, size_t, uint
 
 // Strings are borrowed until the callback returns. Locations count UTF-16 units.
 typedef struct { const uint8_t *data; size_t length; } JMDBytes;
+// Read before jmd_accept consumes the snapshot. Tags (kind 1) are newline-separated.
+uint64_t jmd_metadata(const JMDLoad *, void *, void (*)(void *, JMDBytes, JMDBytes, uint8_t));
+// Worker-safe. A zero revision signals an error. Pass the original Markdown to compare.
+uint64_t jmd_file_revision(const char *, void *, TextCallback error);
+uint64_t jmd_compare_file(const char *, JMDBytes current, bool source, void *,
+                          TextCallback left, TextCallback right, TextCallback error);
 typedef struct { size_t start, length; } JMDSpan;
 // Same layout as Rust Draw. A line stores its endpoint in w and h.
 typedef struct {

@@ -1,8 +1,10 @@
 #import <Cocoa/Cocoa.h>
 
-@class JMDMarkup;
+@class JMDMarkup, JMDFindBar;
 @interface JMDTextView : NSTextView <NSLayoutManagerDelegate>
 @property(nonatomic, weak) JMDMarkup *markup;
+@property(nonatomic, weak) JMDFindBar *documentFind;
+@property(nonatomic, copy) void (^onFind)(NSMenuItem *sender);
 @end
 
 // A snapshot. A background load can finish while the window changes theme.

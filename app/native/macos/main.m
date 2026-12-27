@@ -33,9 +33,12 @@ int main(void) {
         copyCode.target = reader;
         [edit addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
         [edit addItem:NSMenuItem.separatorItem];
-        [edit addItemWithTitle:@"查找…" action:@selector(performTextFinderAction:) keyEquivalent:@"f"].tag = NSTextFinderActionShowFindInterface;
-        [edit addItemWithTitle:@"查找下一个" action:@selector(performTextFinderAction:) keyEquivalent:@"g"].tag = NSTextFinderActionNextMatch;
-        [edit addItemWithTitle:@"查找上一个" action:@selector(performTextFinderAction:) keyEquivalent:@"G"].tag = NSTextFinderActionPreviousMatch;
+        NSArray *findLabels = @[@"查找…",@"查找下一个",@"查找上一个"], *findKeys = @[@"f",@"g",@"G"];
+        for (NSInteger i=0; i<findLabels.count; ++i) {
+            NSMenuItem *item = [edit addItemWithTitle:findLabels[i] action:@selector(find:) keyEquivalent:findKeys[i]];
+            item.target = reader;
+            item.tag = i == 2 ? -1 : i;
+        }
         NSMenu *view = section(bar, @"视图");
         [view addItemWithTitle:@"切换刻度尺与常驻大纲" action:@selector(toggleOutline:) keyEquivalent:@"\\"].target = reader;
         [view addItemWithTitle:@"切换阅读与源码" action:@selector(toggleSource:) keyEquivalent:@"e"].target = reader;

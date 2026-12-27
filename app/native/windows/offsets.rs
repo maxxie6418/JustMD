@@ -144,9 +144,70 @@ impl Offsets {
     }
 }
 
+/// Store one UTF-16 position per 64 matches. A document with 16 million
+/// single-character hits needs about 1 MiB instead of 256 MiB of ranges.
+/// RichEdit returns signed 32-bit character offsets.
+#[derive(Default)]
+pub struct Matches {
+    starts: Vec<u32>,
+    pub count: usize,
+    pub resume: usize,
+}
+
+impl Matches {
+    const STRIDE: usize = 64;
+
+    pub fn push(&mut self, hit: &Range<usize>) {
+        if self.count.is_multiple_of(Self::STRIDE) {
+            self.starts.push(hit.start as u32);
+        }
+        self.resume = hit.end;
+        self.count += 1;
+    }
+
+    pub fn locate(
+        &self,
+        index: usize,
+        mut search: impl FnMut(usize) -> Option<Range<usize>>,
+    ) -> Option<Range<usize>> {
+        if index >= self.count {
+            return None;
+        }
+        let start = self.starts[index / Self::STRIDE] as usize;
+        let mut hit = search(start)?;
+        for _ in 0..index % Self::STRIDE {
+            hit = search(hit.end)?;
+        }
+        Some(hit)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_search_replays_only_one_batch_across_mixed_utf16_positions() {
+        let mut matches = Matches::default();
+        let hits = (0..145)
+            .map(|i| 3 * i..3 * i + 1 + i % 2)
+            .collect::<Vec<_>>();
+        for hit in &hits {
+            matches.push(hit);
+        }
+        assert_eq!(matches.count, 145);
+        assert_eq!(matches.resume, hits.last().unwrap().end);
+        assert_eq!(matches.starts.len(), 3);
+        for i in [0, 1, 62, 63, 64, 65, 127, 128, 144, 145] {
+            let mut calls = 0;
+            let found = matches.locate(i, |from| {
+                calls += 1;
+                hits.iter().find(|h| h.start >= from).cloned()
+            });
+            assert_eq!(found.as_ref(), hits.get(i));
+            assert!(calls <= Matches::STRIDE);
+        }
+    }
 
     #[test]
     fn source_navigation_includes_hidden_lines_and_heading_delimiters() {

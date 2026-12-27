@@ -1,104 +1,101 @@
-//! The modeless system Find dialog holds the struct and UTF-16 buffer until
-//! FR_DIALOGTERM. Only the UI thread reads them, outside the window procedure.
-use crate::text::View;
-use std::sync::OnceLock;
-use windows::{
-    Win32::{
-        Foundation::*,
-        UI::{Controls::Dialogs::*, WindowsAndMessaging::*},
-    },
-    core::{Error, PWSTR, Result, w},
+//! RichEdit is the authority for case, word boundaries and UTF-16 positions.
+//! Count matches in short batches so a frequent term cannot starve input.
+use crate::{offsets::Matches, text::View};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
 };
+use windows::Win32::UI::Controls::Dialogs::*;
 
-pub fn notification() -> u32 {
-    static MESSAGE: OnceLock<u32> = OnceLock::new();
-    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(FINDMSGSTRINGW) })
-}
-
+#[derive(Default)]
 pub struct Find {
-    hwnd: Option<HWND>,
-    params: Box<FINDREPLACEW>,
-    buffer: Box<[u16; 1024]>,
+    pub visible: bool,
+    pub flags: FINDREPLACE_FLAGS,
+    term: Vec<u16>,
+    original: Range<usize>,
+    matches: Matches,
+    index: usize,
+    scanning: bool,
+    deferred: isize,
 }
 
 impl Find {
-    pub fn new(owner: HWND) -> Self {
-        let mut buffer = Box::new([0; 1024]);
-        let params = Box::new(FINDREPLACEW {
-            lStructSize: size_of::<FINDREPLACEW>() as u32,
-            hwndOwner: owner,
-            lpstrFindWhat: PWSTR(buffer.as_mut_ptr()),
-            wFindWhatLen: buffer.len() as u16,
-            Flags: FR_DOWN,
-            ..Default::default()
-        });
-        Self {
-            hwnd: None,
-            params,
-            buffer,
+    pub fn open(&mut self, view: &View, term: Vec<u16>) {
+        self.original = view.selection();
+        self.visible = true;
+        self.reset(view, term);
+    }
+
+    pub fn close(&mut self, view: &View) {
+        self.visible = false;
+        self.reset(view, Vec::new());
+    }
+
+    pub fn has_term(&self, term: &[u16]) -> bool {
+        self.term == term
+    }
+
+    pub fn reset(&mut self, view: &View, term: Vec<u16>) {
+        if self.matches.count != 0 {
+            view.set_selection(self.original.clone());
+        }
+        // Release the previous search's checkpoints on close or query change.
+        self.matches = Matches::default();
+        self.index = 0;
+        self.deferred = 0;
+        self.scanning = term.len() > 1;
+        self.term = term;
+    }
+
+    pub fn advance(&mut self, view: &View, down: bool) {
+        let delta = if down { 1 } else { -1 };
+        self.deferred += delta;
+        self.navigate(view);
+    }
+
+    fn navigate(&mut self, view: &View) {
+        let target = self.index as isize + self.deferred;
+        let count = self.matches.count as isize;
+        // Wait for the total only when wrapping backwards or beyond the
+        // scanned prefix. Forward navigation resumes as hits arrive.
+        if count == 0 || self.scanning && !(0..count).contains(&target) {
+            return;
+        }
+        let index = target.rem_euclid(count) as usize;
+        self.deferred = 0;
+        if let Some(hit) = self
+            .matches
+            .locate(index, |from| view.find_after(&self.term, self.flags, from))
+        {
+            self.index = index;
+            view.select_match(hit);
         }
     }
 
-    pub fn handle(&self) -> Option<HWND> {
-        self.hwnd
-    }
-
-    pub fn open(&mut self) -> Result<()> {
-        unsafe {
-            if let Some(hwnd) = self.hwnd {
-                let _ = SetForegroundWindow(hwnd);
-                return Ok(());
-            }
-            self.params.Flags &= FR_DOWN | FR_MATCHCASE | FR_WHOLEWORD;
-            let hwnd = FindTextW(&mut *self.params);
-            if hwnd.is_invalid() {
-                return Err(Error::new(E_FAIL, "无法打开系统查找窗口。"));
-            }
-            self.hwnd = Some(hwnd);
-        }
-        Ok(())
-    }
-
-    pub fn notified(&mut self, view: &View) -> Result<()> {
-        let flags = self.params.Flags;
-        if flags.contains(FR_DIALOGTERM) {
-            self.hwnd = None;
-        } else if flags.contains(FR_FINDNEXT) {
-            self.search(view, flags.contains(FR_DOWN))?;
-        }
-        Ok(())
-    }
-
-    pub fn search(&mut self, view: &View, down: bool) -> Result<()> {
-        if self.buffer[0] == 0 {
-            return self.open();
-        }
-        let mut flags = self.params.Flags & (FR_MATCHCASE | FR_WHOLEWORD);
-        if down {
-            flags |= FR_DOWN;
-        }
-        if !view.find(&self.buffer[..], flags) {
-            unsafe {
-                MessageBoxW(
-                    Some(self.hwnd.unwrap_or(self.params.hwndOwner)),
-                    w!("没有找到匹配的内容。"),
-                    w!("查找"),
-                    MB_OK | MB_ICONINFORMATION,
-                );
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Find {
-    fn drop(&mut self) {
-        if let Some(hwnd) = self.hwnd.take() {
-            unsafe {
-                if IsWindow(Some(hwnd)).as_bool() {
-                    let _ = DestroyWindow(hwnd);
+    pub fn scan(&mut self, view: &View) -> bool {
+        let started = Instant::now();
+        while self.scanning && started.elapsed() < Duration::from_millis(6) {
+            if let Some(found) = view.find_after(&self.term, self.flags, self.matches.resume) {
+                self.matches.push(&found);
+                if self.matches.count == 1 {
+                    view.select_match(found);
                 }
+            } else {
+                self.scanning = false;
             }
         }
+        if self.deferred != 0 {
+            self.navigate(view);
+        }
+        self.scanning
+    }
+
+    pub fn label(&self) -> String {
+        if self.term.len() < 2 {
+            return String::new();
+        }
+        let n = self.matches.count;
+        let progress = if self.scanning { "+" } else { "" };
+        format!("{} / {n}{progress}", self.index + usize::from(n > 0))
     }
 }

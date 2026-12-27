@@ -97,6 +97,7 @@
 - (void)openInNewWindow:(id)sender { [self pickReplacing:nil]; }
 - (void)copySource:(id)sender { [self.current copySource:sender]; }
 - (void)copyCode:(id)sender { [self.current copyCode:sender]; }
+- (void)find:(id)sender { [self.current find:sender]; }
 - (void)toggleSource:(id)sender { [self.current toggleSource:sender]; }
 - (void)toggleOutline:(id)sender { [self.current toggleOutline:sender]; }
 

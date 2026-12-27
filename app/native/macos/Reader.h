@@ -1,4 +1,6 @@
 #import "Chrome.h"
+#import "FindBar.h"
+#import "FileChanges.h"
 #import "OutlineRail.h"
 #import "Workspace.h"
 
@@ -8,6 +10,10 @@
 @property(nonatomic, readonly) JMDTextView *text;
 @property(nonatomic, readonly) JMDHeader *header;
 @property(nonatomic, readonly) JMDStatus *status;
+@property(nonatomic, readonly) JMDProperties *properties;
+@property(nonatomic, readonly) JMDFindBar *findBar;
+@property(nonatomic, readonly) JMDUpdateNotice *notice;
+@property(nonatomic, readonly) JMDComparison *comparison;
 @property(nonatomic, readonly) JMDOutlineRail *outline;
 @property(nonatomic, readonly) JMDWorkspace *workspace;
 @property(nonatomic, readonly) NSOperationQueue *loads;
@@ -58,6 +64,7 @@
 - (void)showHome:(id)sender;
 - (void)closeCurrent:(id)sender;
 - (void)cycleTabs:(id)sender;
+- (void)find:(id)sender;
 - (void)toggleAppearance:(id)sender;
 - (void)copySource:(id)sender;
 - (void)toggleSource:(id)sender;

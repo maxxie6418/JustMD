@@ -26,7 +26,7 @@
 - (JMDFigure *)figureAt:(NSUInteger)position;
 - (JMDTableViewer *)viewerForTable:(JMDTable *)table text:(NSString *)text;
 - (NSString *)linkAt:(NSUInteger)position;
-- (BOOL)showImageAt:(NSUInteger)position inView:(NSTextView *)view;
+- (BOOL)showImageAt:(NSUInteger)position inView:(NSTextView *)view anchor:(NSRect)rect;
 @end
 
 @interface JMDTextView (Blocks)

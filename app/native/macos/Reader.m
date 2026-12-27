@@ -182,6 +182,7 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     _text.automaticLinkDetectionEnabled = NO;
     _text.textContainer.lineFragmentPadding = 0;
     _text.layoutManager.allowsNonContiguousLayout = YES;
+    _text.layoutManager.delegate = _text;
     [_canvas addSubview:_scroll];
 
     __weak JMDReader *weak = self;
@@ -279,9 +280,7 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     [_outline setForeground:_style.foreground secondary:_style.secondary accent:_style.accent background:_style.background];
     [_workspace setForeground:_style.foreground secondary:_style.secondary accent:_style.accent background:_style.chrome];
     _text.selectedTextAttributes = @{NSBackgroundColorAttributeName:[_style.accent colorWithAlphaComponent:.28]};
-    _text.linkTextAttributes = @{NSForegroundColorAttributeName:_style.accent,
-                                 NSUnderlineStyleAttributeName:@(NSUnderlineStyleSingle),
-                                 NSCursorAttributeName:NSCursor.pointingHandCursor};
+    _text.linkTextAttributes = @{NSCursorAttributeName:NSCursor.pointingHandCursor};
     _scroll.scrollerKnobStyle = _style.dark ? NSScrollerKnobStyleLight : NSScrollerKnobStyleDark;
 }
 
@@ -573,7 +572,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 
 - (void)textView:(NSTextView *)view clickedOnCell:(id<NSTextAttachmentCell>)cell
           inRect:(NSRect)rect atIndex:(NSUInteger)index {
-    if (view == _text) [_text.markup showImageAt:index inView:view];
+    if (view == _text) [_text.markup showImageAt:index inView:view anchor:rect];
 }
 
 - (void)copyCode:(id)sender {

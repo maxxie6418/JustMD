@@ -1,7 +1,7 @@
 #import <Cocoa/Cocoa.h>
 
 @class JMDMarkup;
-@interface JMDTextView : NSTextView
+@interface JMDTextView : NSTextView <NSLayoutManagerDelegate>
 @property(nonatomic, weak) JMDMarkup *markup;
 @end
 

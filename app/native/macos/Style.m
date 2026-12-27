@@ -4,39 +4,207 @@
 
 static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 
-@implementation JMDTextView
+@implementation JMDTextView {
+    NSTrackingArea *_rowTracking;
+    NSRect _hoveredRow;
+}
+
+- (void)setMarkup:(JMDMarkup *)markup {
+    _markup = markup;
+    [self setHoveredRow:NSZeroRect];
+}
+
+// Prefer the gap between two options over splitting a short CJK label.
+- (BOOL)layoutManager:(NSLayoutManager *)manager shouldBreakLineByWordBeforeCharacterAtIndex:(NSUInteger)index {
+    if (!self.markup.tables.count || !index || index >= manager.textStorage.length) return YES;
+    NSRange token;
+    return ![manager.textStorage attribute:JMDTableTag atIndex:index effectiveRange:&token] || token.location == index;
+}
+
+- (NSRect)tableIconAt:(NSUInteger)index {
+    NSLayoutManager *layout = self.layoutManager;
+    NSUInteger glyph = [layout glyphIndexForCharacterAtIndex:index];
+    NSRect line = [layout lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL];
+    NSPoint origin = self.textContainerOrigin;
+    return NSMakeRect(origin.x+NSMinX(line)-26,origin.y+NSMidY(line)-10,20,20);
+}
+
+- (void)drawTableRows:(NSRange)visible {
+    JMDStyle *style = self.markup.style;
+    NSColor *card = [style.background blendedColorWithFraction:.04 ofColor:style.foreground];
+    [self.textStorage enumerateAttribute:JMDInlineTable inRange:visible options:0
+        usingBlock:^(JMDTable *table, NSRange range, BOOL *stop) {
+            if (!table) return;
+            // A narrow redraw may begin halfway through a wrapped cell.
+            // Take the full height from its block, then skip to the next row.
+            for (NSUInteger index = range.location; index < NSMaxRange(range);) {
+                NSParagraphStyle *p = [self.textStorage attribute:NSParagraphStyleAttributeName
+                    atIndex:index effectiveRange:NULL];
+                NSTextTableBlock *block = (NSTextTableBlock *)p.textBlocks.firstObject;
+                if (![block isKindOfClass:NSTextTableBlock.class]) break;
+                NSUInteger glyph = [self.layoutManager glyphIndexForCharacterAtIndex:index];
+                NSRect cell = [self.layoutManager boundsRectForTextBlock:block atIndex:glyph effectiveRange:NULL];
+                if (!NSIsEmptyRect(cell))
+                    [self drawTable:table row:block.startingRow bounds:cell card:card];
+                NSUInteger end = (block.startingRow+1)*table.columns;
+                if (!end || end > table.cells.count) break;
+                NSUInteger next = NSMaxRange(table.cells[end-1].rangeValue);
+                if (next <= index) break;
+                index = next;
+            }
+        }];
+}
+
+- (void)drawTable:(JMDTable *)table row:(NSUInteger)rowIndex bounds:(NSRect)cell card:(NSColor *)card {
+    JMDStyle *style = self.markup.style;
+    BOOL head = rowIndex == 0, enhanced = table.enhanced;
+    BOOL last = (rowIndex+1)*table.columns == table.cells.count;
+    // TextKit can give two neighbours a shared half-point edge.
+    // Snap that edge once so the next card never covers a rule.
+    CGFloat y = round(self.textContainerOrigin.y+NSMinY(cell));
+    CGFloat bottom = round(self.textContainerOrigin.y+NSMaxY(cell));
+    NSRect row = NSMakeRect(self.textContainerOrigin.x,y,self.textContainer.containerSize.width,bottom-y);
+    if (enhanced && style.dark) {
+        [NSGraphicsContext saveGraphicsState];
+        NSRectClip(row);
+        NSRect fill = NSInsetRect(row,0,-8);
+        if (head) { fill.origin.y += 8; fill.size.height -= 8; }
+        if (last) fill.size.height -= 8;
+        [card setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:fill xRadius:8 yRadius:8] fill];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    NSColor *rule = enhanced ? [style.foreground colorWithAlphaComponent:head ? .19 : .085] : style.separator;
+    [rule setFill];
+    BOOL topRule = head && !enhanced, bottomRule = !last || !enhanced;
+    if (topRule)
+        NSRectFillUsingOperation(NSMakeRect(row.origin.x,row.origin.y,row.size.width,1),NSCompositingOperationSourceOver);
+    if (bottomRule)
+        NSRectFillUsingOperation(NSMakeRect(row.origin.x,NSMaxY(row)-1,row.size.width,1),NSCompositingOperationSourceOver);
+    // TextKit rounds header and body padding independently. Share one
+    // x position per boundary so a rule stays straight across rows.
+    [[style.foreground colorWithAlphaComponent:head ? .12 : (style.dark ? .10 : .065)] setFill];
+    for (NSNumber *stop in table.dividers) {
+        CGFloat x = round(NSMinX(row)+NSWidth(row)*stop.doubleValue);
+        NSRectFillUsingOperation(NSMakeRect(x,y+topRule,1,NSHeight(row)-topRule-bottomRule),
+                                 NSCompositingOperationSourceOver);
+    }
+}
+
+- (void)drawTableIcons:(NSRange)visible {
+    [self.textStorage enumerateAttribute:JMDTableIcon inRange:visible options:0
+        usingBlock:^(NSString *icon, NSRange range, BOOL *stop) {
+            if (!icon) return;
+            NSRect frame = [self tableIconAt:range.location];
+            BOOL link = [icon isEqual:@"link"];
+            if (link && ![self.textStorage attribute:NSLinkAttributeName atIndex:range.location effectiveRange:NULL]) return;
+            NSColor *color = link ? self.markup.style.accent : [self.markup.style.secondary colorWithAlphaComponent:.55];
+            if (link) {
+                // The prototype uses an open corner and an outward arrow.
+                [color setStroke];
+                NSBezierPath *path = [NSBezierPath bezierPath];
+                NSPoint a = NSMakePoint(floor(frame.origin.x)+4.5,floor(frame.origin.y)+4.5);
+                [path moveToPoint:NSMakePoint(a.x+5,a.y+2)];
+                [path relativeLineToPoint:NSMakePoint(-5,0)];
+                [path relativeLineToPoint:NSMakePoint(0,9)];
+                [path relativeLineToPoint:NSMakePoint(9,0)];
+                [path relativeLineToPoint:NSMakePoint(0,-5)];
+                [path moveToPoint:NSMakePoint(a.x+5,a.y+6)];
+                [path lineToPoint:NSMakePoint(a.x+11,a.y)];
+                [path relativeLineToPoint:NSMakePoint(-4,0)];
+                [path moveToPoint:NSMakePoint(a.x+11,a.y)];
+                [path relativeLineToPoint:NSMakePoint(0,4)];
+                [path stroke];
+            } else {
+                NSFont *text = [self.textStorage attribute:NSFontAttributeName atIndex:range.location effectiveRange:NULL];
+                NSDictionary *attrs = @{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:text.pointSize
+                    weight:NSFontWeightRegular], NSForegroundColorAttributeName:color};
+                NSSize size = [icon sizeWithAttributes:attrs];
+                [icon drawAtPoint:NSMakePoint(round(NSMaxX(frame)-size.width),round(NSMidY(frame)-size.height/2))
+                  withAttributes:attrs];
+            }
+        }];
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (!_rowTracking) {
+        _rowTracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseMoved |
+            NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil];
+        [self addTrackingArea:_rowTracking];
+    }
+}
+
+- (void)setHoveredRow:(NSRect)row {
+    if (NSEqualRects(row,_hoveredRow)) return;
+    [self setNeedsDisplayInRect:_hoveredRow];
+    _hoveredRow = row;
+    [self setNeedsDisplayInRect:row];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    [self setHoveredRow:NSZeroRect];
+    [super mouseExited:event];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    [super mouseMoved:event];
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    NSUInteger index = self.markup.tables.count ? [self characterAtPoint:p] : NSNotFound;
+    NSRect row = NSZeroRect;
+    if (index < self.string.length) {
+        NSParagraphStyle *para = [self.textStorage attribute:NSParagraphStyleAttributeName atIndex:index effectiveRange:NULL];
+        NSTextTableBlock *block = (NSTextTableBlock *)para.textBlocks.firstObject;
+        if ([block isKindOfClass:NSTextTableBlock.class] && block.startingRow > 0) {
+            NSUInteger glyph = [self.layoutManager glyphIndexForCharacterAtIndex:index];
+            NSRect cell = [self.layoutManager boundsRectForTextBlock:block atIndex:glyph effectiveRange:NULL];
+            NSRect box = NSMakeRect(self.textContainerOrigin.x, self.textContainerOrigin.y+NSMinY(cell),
+                                    self.textContainer.containerSize.width,NSHeight(cell));
+            if (NSPointInRect(p,box)) row = box;
+        }
+    }
+    [self setHoveredRow:row];
+}
+
 - (void)drawRect:(NSRect)rect {
     [self drawCodeInRect:rect];
     if (!self.string.length) { [super drawRect:rect]; return; }
     NSPoint origin = self.textContainerOrigin;
     NSLayoutManager *layout = self.layoutManager;
-    NSRange glyphs = [layout glyphRangeForBoundingRect:NSOffsetRect(rect,-origin.x,-origin.y)
-                                       inTextContainer:self.textContainer];
+    // Include cell padding when a redraw touches only the edge of a row.
+    NSRect band = NSMakeRect(0,rect.origin.y-origin.y,self.textContainer.containerSize.width,rect.size.height);
+    if (self.markup.tables.count) band = NSInsetRect(band,0,-16);
+    NSRange glyphs = [layout glyphRangeForBoundingRect:band inTextContainer:self.textContainer];
     NSRange visible = [layout characterRangeForGlyphRange:glyphs actualGlyphRange:NULL];
     if (self.markup.tables.count) {
+        [self drawTableRows:visible];
+        if (NSIntersectsRect(rect,_hoveredRow)) {
+            [[self.markup.style.foreground colorWithAlphaComponent:.025] setFill];
+            NSRectFillUsingOperation(_hoveredRow,NSCompositingOperationSourceOver);
+        }
         [self.textStorage enumerateAttribute:JMDTableTag inRange:visible options:0
             usingBlock:^(NSColor *tag, NSRange range, BOOL *stop) {
                 if (!tag) return;
                 [tag setFill];
                 NSRange run = [layout glyphRangeForCharacterRange:range actualCharacterRange:NULL];
                 NSFont *font = [self.textStorage attribute:NSFontAttributeName atIndex:range.location effectiveRange:NULL];
-                [layout enumerateEnclosingRectsForGlyphRange:run withinSelectedGlyphRange:NSMakeRange(NSNotFound,0)
-                    inTextContainer:self.textContainer usingBlock:^(NSRect box, BOOL *end) {
+                [layout enumerateLineFragmentsForGlyphRange:run usingBlock:^(NSRect line,NSRect used,
+                    NSTextContainer *container,NSRange lineGlyphs,BOOL *end) {
+                        NSRange part = NSIntersectionRange(run,lineGlyphs);
+                        if (!part.length) return;
+                        NSRect box = [layout boundingRectForGlyphRange:part inTextContainer:container];
                         // The line box includes leading above short tags. Center
                         // their background on the type, even beside tall math.
-                        NSUInteger glyph = [layout glyphIndexForPoint:NSMakePoint(NSMidX(box),NSMidY(box))
-                            inTextContainer:self.textContainer];
-                        if (glyph >= layout.numberOfGlyphs) return;
-                        CGFloat baseline = NSMinY([layout lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL])
-                            + [layout locationForGlyphAtIndex:glyph].y;
-                        box.size.height = MIN(box.size.height,ceil(font.pointSize*1.5));
-                        box.origin.y = round(baseline-font.pointSize*.36-box.size.height/2);
-                        box = NSOffsetRect(NSInsetRect(box,-3,0),origin.x,origin.y);
-                        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:4 yRadius:4] fill];
+                        CGFloat baseline = NSMinY(line) + [layout locationForGlyphAtIndex:part.location].y;
+                        box.size.height = MIN(line.size.height,ceil(font.pointSize+8));
+                        box.origin.y = round(baseline-font.pointSize*.36-box.size.height/2)-1;
+                        box = NSOffsetRect(NSInsetRect(box,-8,0),origin.x,origin.y);
+                        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:5 yRadius:5] fill];
                     }];
             }];
     }
     [super drawRect:rect];
+    if (self.markup.tables.count) [self drawTableIcons:visible];
     // Decorate only visible quote lines without inserting extra characters.
     [self.textStorage enumerateAttribute:JMDQuoteInk inRange:visible options:0
         usingBlock:^(NSColor *ink, NSRange range, BOOL *stop) {
@@ -65,13 +233,36 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
     if (glyph < self.layoutManager.numberOfGlyphs) return [self.layoutManager characterIndexForGlyphAtIndex:glyph];
     return [self characterIndexForInsertionAtPoint:point];
 }
+- (BOOL)activateLinkAt:(NSUInteger)position {
+    if (position >= self.string.length || !self.markup) return NO;
+    id link = [self.textStorage attribute:NSLinkAttributeName atIndex:position effectiveRange:NULL];
+    return link && [self.delegate respondsToSelector:@selector(textView:clickedOnLink:atIndex:)] &&
+        [self.delegate textView:self clickedOnLink:link atIndex:position];
+}
 - (void)expandTable:(JMDTable *)table {
-    [[self.markup viewerForTable:table text:self.string] showInWindow:self.window];
+    JMDTableViewer *viewer = [self.markup viewerForTable:table text:self.string];
+    __weak JMDTextView *view = self;
+    __weak JMDMarkup *owner = self.markup;
+    viewer.openLinkAt = ^(NSUInteger position) {
+        if (owner && owner == view.markup) [view activateLinkAt:position];
+    };
+    [viewer showInWindow:self.window];
 }
 - (void)expandFromMenu:(NSMenuItem *)item { [self expandTable:item.representedObject]; }
 - (void)mouseDown:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     if (self.markup && self.string.length) {
+        if (self.markup.tables.count) {
+            NSUInteger pos = [self characterAtPoint:NSMakePoint(point.x+26,point.y)];
+            if (pos < self.string.length) {
+                NSRange cell;
+                NSParagraphStyle *para = [self.textStorage attribute:NSParagraphStyleAttributeName atIndex:pos
+                    longestEffectiveRange:&cell inRange:NSMakeRange(0,self.string.length)];
+                if (para.textBlocks.count && [[self.textStorage attribute:JMDTableIcon atIndex:cell.location
+                    effectiveRange:NULL] isEqual:@"link"] && NSPointInRect(point,[self tableIconAt:cell.location])
+                    && [self activateLinkAt:cell.location]) return;
+            }
+        }
         if (event.clickCount == 2) {
             NSUInteger index = [self characterAtPoint:point];
             for (JMDTable *table in self.markup.tables) {

@@ -1,7 +1,7 @@
 //! A single rich edit child. Rust offsets and RichEdit character positions
 //! count UTF-16 units, including exactly one unit per paragraph separator.
 use crate::{
-    markdown::Grid,
+    markdown::{Grid, tags},
     offsets::Offsets,
     preferences::{Preferences, inset},
 };
@@ -10,8 +10,9 @@ use justmd_native::{
     BLOCK_CODE, CODE, ColumnKind, EMPHASIS, LINK, LIST_DEPTH_SHIFT, QUOTE, ReadingDocument, STRIKE,
     STRONG,
 };
-use std::cell::Cell;
+mod dividers;
 use std::ops::Range;
+use std::rc::Rc;
 use windows::{
     Win32::{
         Foundation::*,
@@ -161,6 +162,85 @@ fn select(edit: HWND, range: &Range<usize>) {
     send(edit, EM_SETSEL, range.start, range.end as isize);
 }
 
+fn style_tables(
+    edit: HWND,
+    doc: &ReadingDocument,
+    text: &[u16],
+    palette: Palette,
+    grids: &[Grid],
+) -> Result<()> {
+    // Use the prototype's 12 px typed table and 14 px plain GFM table at
+    // 96 dpi. Keep the header transparent and preserve inline styling.
+    let mut body = style(0, palette);
+    body.Base.dwMask = CFM_SIZE;
+    let mut header = body;
+    header.Base.dwMask = CFM_WEIGHT;
+    for grid in grids {
+        body.Base.yHeight = if grid.enhanced { 180 } else { 210 };
+        header.wWeight = if grid.enhanced { 500 } else { 700 };
+        select(edit, &grid.range);
+        format(edit, SCF_SELECTION, &body)?;
+        select(edit, &grid.header);
+        format(edit, SCF_SELECTION, &header)?;
+    }
+
+    // Match the pure and charcoal tag tones in prototype-themes.css.
+    let colors = if palette.background < palette.foreground {
+        [
+            (0x26333e, 0xa2bed4),
+            (0x24352c, 0x93c4ab),
+            (0x362f23, 0xd1b78d),
+            (0x2f2a39, 0xbeb0d6),
+            (0x38272b, 0xd69fa8),
+        ]
+    } else {
+        [
+            (0xebf1f6, 0x3b5870),
+            (0xeaf3ed, 0x376148),
+            (0xf6efe3, 0x785932),
+            (0xf1edf6, 0x5d4b73),
+            (0xf6eaec, 0x7e444d),
+        ]
+    };
+    let mut date = style(CODE, palette);
+    date.Base.dwMask = CFM_FACE;
+    let mut tag = body;
+    tag.Base.dwMask = CFM_COLOR | CFM_BACKCOLOR;
+    let mut budget = 4096;
+    for table in &doc.elements.tables {
+        let cells = table.cells.iter().skip(table.columns);
+        for (cell, &kind) in cells.zip(table.kinds.iter().cycle()) {
+            if budget == 0 {
+                return Ok(());
+            }
+            if cell.len() <= 1 {
+                continue;
+            }
+            let value = cell.start..cell.end - 1;
+            match kind {
+                ColumnKind::Date => {
+                    select(edit, &value);
+                    format(edit, SCF_SELECTION, &date)?;
+                    budget -= 1;
+                }
+                ColumnKind::Single | ColumnKind::Multi if value.len() <= 1024 => {
+                    let runs = tags(&text[value], kind == ColumnKind::Multi);
+                    for (part, tone) in runs.take(budget.min(64)) {
+                        let (background, foreground) = colors[tone];
+                        tag.crBackColor = bgr(background);
+                        tag.Base.crTextColor = bgr(foreground);
+                        select(edit, &(cell.start + part.start..cell.start + part.end));
+                        format(edit, SCF_SELECTION, &tag)?;
+                        budget -= 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 fn decorate(
     edit: HWND,
     doc: &ReadingDocument,
@@ -192,42 +272,7 @@ fn decorate(
         .iter()
         .filter_map(|t| Grid::measure(t, text))
         .collect();
-    let mut header = style(STRONG, palette);
-    // Only add emphasis: links, inline code and italics in header cells survive.
-    header.Base.dwMask = CFM_BOLD | CFM_BACKCOLOR;
-    for grid in &grids {
-        select(edit, &grid.header);
-        format(edit, SCF_SELECTION, &header)?;
-    }
-
-    let mut tag = style(LINK | STRONG, palette);
-    // Limit extra EM_SETCHARFORMAT calls when a schema covers a large table.
-    // Keep the same positions, including every trailing separator, throughout.
-    let typed = doc.elements.tables.iter().flat_map(|table| {
-        table
-            .cells
-            .iter()
-            .skip(table.columns)
-            .zip(table.kinds.iter().cycle())
-    });
-    for (cell, kind) in typed
-        .filter(|(cell, kind)| {
-            cell.len() > 1
-                && matches!(
-                    kind,
-                    ColumnKind::Single | ColumnKind::Multi | ColumnKind::Date
-                )
-        })
-        .take(4096)
-    {
-        tag.Base.dwMask = match kind {
-            ColumnKind::Single => CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD,
-            ColumnKind::Multi => CFM_COLOR | CFM_BACKCOLOR,
-            _ => CFM_COLOR,
-        };
-        select(edit, &(cell.start..cell.end - 1));
-        format(edit, SCF_SELECTION, &tag)?;
-    }
+    style_tables(edit, doc, text, palette, &grids)?;
 
     // Keep the literal source searchable and selectable. Successful layouts
     // open a native viewer, malformed or unsupported input stays plain text.
@@ -302,8 +347,7 @@ fn populate(
 pub struct View {
     edit: HWND,
     offsets: Offsets,
-    grids: Vec<Grid>,
-    table_width: Cell<u32>,
+    rules: Rc<dividers::Rules>,
     pub dark: bool,
 }
 
@@ -352,9 +396,12 @@ impl View {
                 let view = Self {
                     edit,
                     offsets,
-                    grids,
+                    rules: dividers::Rules::attach(
+                        edit,
+                        grids,
+                        bgr(prefs.theme.palette(system_dark).separator),
+                    ),
                     dark,
-                    table_width: Cell::new(0),
                 };
                 view.reflow(prefs.size);
                 if send(edit, EM_SETREADONLY, 1, 0) == 0 {
@@ -418,7 +465,7 @@ impl View {
     }
 
     pub fn reflow(&self, size: u32) {
-        if self.grids.is_empty() {
+        if self.rules.grids.is_empty() {
             return;
         }
         let mut rect = RECT::default();
@@ -427,7 +474,7 @@ impl View {
         let pixels = (rect.right - rect.left).max(1) as u64;
         // RichEdit paragraph tab stops are specified in pre-zoom twips.
         let twips = ((pixels * 1440 * 16) / (dpi as u64 * size as u64)).min(1_000_000) as u32;
-        if self.table_width.replace(twips) == twips {
+        if self.rules.width.replace(twips) == twips {
             return;
         }
         let top = self.first_char();
@@ -436,17 +483,28 @@ impl View {
         if visible {
             send(self.edit, WM_SETREDRAW, 0, 0);
         }
-        for grid in &self.grids {
-            let mut para = PARAFORMAT {
-                cbSize: size_of::<PARAFORMAT>() as u32,
-                dwMask: PFM_TABSTOPS,
+        for grid in &self.rules.grids {
+            let inset = grid.inset(twips) as i32;
+            let mut para = PARAFORMAT2 {
+                Base: PARAFORMAT {
+                    cbSize: size_of::<PARAFORMAT2>() as u32,
+                    dwMask: PFM_TABSTOPS
+                        | PFM_STARTINDENT
+                        | PFM_OFFSET
+                        | PFM_SPACEBEFORE
+                        | PFM_SPACEAFTER
+                        | PFM_LINESPACING,
+                    dxStartIndent: inset,
+                    ..Default::default()
+                },
+                // 8 px above and below the single-spaced row.
+                dySpaceBefore: 120,
+                dySpaceAfter: 120,
                 ..Default::default()
             };
-            para.cTabCount = grid.tabs(twips, &mut para.rgxTabs);
-            if para.cTabCount != 0 {
-                select(self.edit, &grid.range);
-                send(self.edit, EM_SETPARAFORMAT, 0, (&raw const para) as isize);
-            }
+            para.Base.cTabCount = grid.tabs(twips, &mut para.Base.rgxTabs);
+            select(self.edit, &grid.range);
+            send(self.edit, EM_SETPARAFORMAT, 0, (&raw const para) as isize);
         }
         self.restore(top, selection);
         if visible {
@@ -669,7 +727,9 @@ fn rich_edit_renders_and_selects_read_only_unicode_without_showing_a_window() {
             fmt
         };
         let table = &md.elements.tables[0];
-        assert!(effects(&table.cells[0]).Base.dwEffects.contains(CFE_BOLD));
+        let header = effects(&table.cells[0]);
+        assert_eq!({header.Base.yHeight}, 180);
+        assert!(header.Base.dwEffects.contains(CFE_AUTOBACKCOLOR));
         let mut para = PARAFORMAT {cbSize: size_of::<PARAFORMAT>() as u32,..Default::default()};
         send(styled.edit,EM_GETPARAFORMAT,0,(&raw mut para) as isize);
         assert_eq!(para.cTabCount,2);
@@ -679,7 +739,8 @@ fn rich_edit_renders_and_selects_read_only_unicode_without_showing_a_window() {
         let strike = &table.cells[4];
         assert!(effects(&(strike.start..strike.end-1)).Base.dwEffects.contains(CFE_STRIKEOUT));
         let status = table.cells[5].start;
-        assert!(effects(&(status..status+1)).Base.dwEffects.contains(CFE_BOLD));
+        let status = effects(&(status..status+1));
+        assert!(!status.Base.dwEffects.contains(CFE_AUTOBACKCOLOR));
         assert_eq!(md.elements.figures.len(), 2);
         for figure in &md.elements.figures {
             let first = figure.range.start;

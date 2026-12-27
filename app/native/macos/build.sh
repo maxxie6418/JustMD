@@ -21,6 +21,6 @@ codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
 if [ "${1:-}" = "--check" ]; then
     compile_reader check "$out/check-native"
-    "$out/check-native"
+    JMD_TABLE_SAMPLE="$PWD/native/examples/tables.md" "$out/check-native"
 fi
 echo "$bundle"

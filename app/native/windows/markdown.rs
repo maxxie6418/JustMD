@@ -1,6 +1,6 @@
 //! RichEdit keeps one UTF-16 character per table separator and image marker.
 //! The resulting text positions are also the shared reader positions.
-use justmd_native::{Elements, Figure, Table};
+use justmd_native::{ColumnKind, Elements, Figure, Table};
 use std::ops::Range;
 
 pub enum Target<'a> {
@@ -32,10 +32,67 @@ pub fn code_at(elements: &Elements, pos: usize) -> Option<&str> {
         .map(|block| block.text.as_str())
 }
 
+// The editor hashes UTF-16 code units as signed 32-bit integers. Leave the
+// commas and surrounding spaces out of the paint ranges, not the text.
+pub fn tags(cell: &[u16], multi: bool) -> impl Iterator<Item = (Range<usize>, usize)> + '_ {
+    let mut offset = 0;
+    cell.split(move |&unit| multi && unit == b',' as u16)
+        .filter_map(move |part| {
+            let start = offset;
+            offset += part.len() + 1;
+            let visible =
+                |&unit: &u16| !char::from_u32(unit as u32).is_some_and(char::is_whitespace);
+            let left = part.iter().position(visible)?;
+            let right = part.iter().rposition(visible)? + 1;
+            let hash = part[left..right].iter().fold(0_i32, |hash, &unit| {
+                hash.wrapping_mul(31).wrapping_add(i32::from(unit))
+            });
+            Some((
+                start + left..start + right,
+                hash.unsigned_abs() as usize % 5,
+            ))
+        })
+}
+
+// Estimate the widest line in the same CSS pixels as schema widths. Bound the
+// sample so one long URL cannot consume all the room in a five-column table.
+fn cell_width(text: &[u16], kind: ColumnKind, enhanced: bool) -> u32 {
+    let mut widest = 0;
+    let mut line = 0;
+    for ch in char::decode_utf16(text.iter().copied().take(256)).flatten() {
+        if ch == '\u{b}' {
+            widest = widest.max(line);
+            line = 0;
+            continue;
+        }
+        line += match ch {
+            '\u{0300}'..='\u{036f}' | '\u{200d}' | '\u{fe0f}' => 0,
+            '\u{2e80}'.. => 12,
+            _ if kind == ColumnKind::Date => 7,
+            ',' if kind == ColumnKind::Multi => 20,
+            'i' | 'l' | '!' | ' ' | '.' | ':' | ',' | '|' => 4,
+            'M' | 'W' | 'm' | 'w' => 10,
+            _ => 7,
+        };
+    }
+    let width = widest.max(line);
+    // Use a little extra room for tags and URL columns as in the prototype.
+    let content = match kind {
+        ColumnKind::Single | ColumnKind::Multi => width + 16,
+        ColumnKind::Url => (width + 8).min(176),
+        _ if !enhanced => width * 14 / 12,
+        _ => width,
+    };
+    // The two cell insets are added once during tab layout.
+    content.clamp(24, 296)
+}
+
 pub struct Grid {
     pub range: Range<usize>,
     pub header: Range<usize>,
+    pub enhanced: bool,
     columns: Vec<(u32, u8)>,
+    separators: Vec<usize>,
 }
 
 impl Grid {
@@ -43,31 +100,37 @@ impl Grid {
         // Windows PARAFORMAT holds at most 32 explicit stops. Wider tables
         // retain the remaining cells at the control's default tab interval.
         let columns = table.columns.min(33);
-        let mut widths = vec![6; columns];
+        let enhanced = table.kinds.iter().any(|&k| k != ColumnKind::Text)
+            || table.widths.iter().any(|&w| w != 0);
+        let mut widths = vec![24; columns];
         for row in table.cells.chunks(table.columns.max(1)).take(128) {
-            for (cell, width) in row.iter().zip(&mut widths) {
-                let length: u32 = text
-                    .get(cell.start..cell.end.checked_sub(1)?)?
-                    .iter()
-                    .take(48)
-                    .map(|&unit| if unit >= 0x2e80 { 2 } else { 1 })
-                    .sum();
-                // Keep room for neighbouring columns even when a cell has
-                // unusually long content that will wrap.
-                *width = (*width).max((length + 3).min(48));
+            for ((cell, width), &kind) in row.iter().zip(&mut widths).zip(&table.kinds) {
+                let content = text.get(cell.start..cell.end.checked_sub(1)?)?;
+                *width = (*width).max(cell_width(content, kind, enhanced));
             }
         }
-        // Schema widths are CSS pixels. Compare with the measured weights
-        // at roughly 8 px per Latin character before fitting to the page.
         for (weight, &pixels) in widths.iter_mut().zip(&table.widths) {
             if pixels > 0 {
-                *weight = u32::from(pixels.clamp(72, 560)).div_ceil(8);
+                *weight = u32::from(pixels.clamp(72, 560));
             }
         }
         let end = table.cells.get(table.columns.checked_sub(1)?)?.end;
+        // A RichEdit column beyond stop 32 is entirely controlled by the
+        // default tab interval. Do not guess its boundaries.
+        let separators = if columns == table.columns && columns > 1 {
+            table
+                .cells
+                .chunks_exact(columns)
+                .flat_map(|row| row[..columns - 1].iter().map(|cell| cell.end - 1))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some(Self {
             range: table.range.clone(),
             header: table.range.start..end,
+            enhanced,
+            separators,
             columns: widths
                 .into_iter()
                 .zip(table.alignments.iter().copied())
@@ -75,7 +138,16 @@ impl Grid {
         })
     }
 
+    pub fn inset(&self, twips: u32) -> u32 {
+        // 12 px on each side at 96 dpi. Reduce this on narrow pages.
+        (twips / self.columns.len().max(1) as u32 / 4).clamp(30, 180)
+    }
+
     pub fn tabs(&self, twips: u32, stops: &mut [u32; 32]) -> i16 {
+        self.layout(twips, stops, &mut [0; 32])
+    }
+
+    fn layout(&self, twips: u32, stops: &mut [u32; 32], edges: &mut [u32; 32]) -> i16 {
         let count = self.columns.len().saturating_sub(1);
         if count == 0 {
             return 0;
@@ -83,21 +155,45 @@ impl Grid {
         let total: u32 = self.columns.iter().map(|(n, _)| n).sum();
         // Give each column a minimum gutter so a right-aligned cell
         // cannot move its stop to the left of the previous one.
-        let distributable = twips.saturating_sub((count + 1) as u32 * 240);
-        let share = |weight| 240 + weight * distributable / total;
+        let inset = self.inset(twips);
+        let distributable = twips.saturating_sub((count + 1) as u32 * 2 * inset);
+        let share = |weight| 2 * inset + weight * distributable / total;
         let mut end = share(self.columns[0].0);
-        for (&(weight, align), stop) in self.columns[1..].iter().zip(stops) {
+        for (index, (&(weight, align), stop)) in self.columns[1..].iter().zip(stops).enumerate() {
             let x = end;
+            edges[index] = x;
             end += share(weight);
             // High byte specifies RichEdit's left/center/right tab alignment.
             *stop = match align {
                 1 => ((x + end) / 2) | (1 << 24),
-                2 => end.saturating_sub(90) | (2 << 24),
-                _ => x,
+                2 => (end - inset) | (2 << 24),
+                _ => x + inset,
             };
         }
         count as i16
     }
+
+    // Return only visible separator offsets and the intended boundary in
+    // pre-zoom twips. A centered/right-aligned tab stop is NOT the boundary.
+    pub fn dividers(
+        &self,
+        visible: Range<usize>,
+        twips: u32,
+    ) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let mut edges = [0; 32];
+        let count = self.layout(twips, &mut [0; 32], &mut edges).max(1) as usize;
+        let start = self.separators.partition_point(|&pos| pos < visible.start);
+        self.separators[start..]
+            .iter()
+            .take_while(move |&&pos| pos < visible.end)
+            .enumerate()
+            .map(move |(i, &pos)| (pos, edges[(i + start) % count]))
+    }
+}
+
+/// Only paint within an actual horizontal tab gap on one visual line.
+pub fn fits_gap(before: (i32, i32), after: (i32, i32), x: i32) -> bool {
+    before.1 == after.1 && before.0.saturating_add(3) <= x && x <= after.0.saturating_sub(3)
 }
 
 #[cfg(test)]
@@ -106,6 +202,82 @@ mod tests {
     use crate::offsets::Offsets;
     use justmd_native::ReadingDocument;
     use std::fs;
+
+    #[test]
+    fn tag_paint_ranges_preserve_delimiters_and_hash_utf16_as_in_the_editor() {
+        let text = " UI, 🧭, , Notion风 ".encode_utf16().collect::<Vec<_>>();
+        assert_eq!(
+            tags(&text, true).collect::<Vec<_>>(),
+            vec![(1..3, 3), (5..7, 1), (11..18, 3)]
+        );
+        assert_eq!(tags(&text, false).next().unwrap().0, 1..18);
+        assert_eq!(tags(&[], true).count(), 0);
+    }
+
+    #[test]
+    fn content_width_respects_line_breaks_and_compact_column_types() {
+        let width = |s: &str, kind, enhanced| {
+            cell_width(&s.encode_utf16().collect::<Vec<_>>(), kind, enhanced)
+        };
+        assert_eq!(width("海水\u{b}砂砾", ColumnKind::Text, true), 24);
+        assert_eq!(width("海水🧭", ColumnKind::Text, false), 42);
+        assert_eq!(width("2026-12-03", ColumnKind::Date, true), 70);
+        assert_eq!(width(&"x".repeat(300), ColumnKind::Url, true), 176);
+    }
+
+    #[test]
+    fn prototype_columns_are_content_weighted_and_keep_order_on_resize() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("columns.md");
+        let sample = concat!(
+            "---\nlitemark_tables:\n  0:\n    columns:\n",
+            "      状态: {type: single_select}\n      特性标签: {type: multi_select}\n",
+            "      更新日期: {type: date}\n      参考链接: {type: url}\n---\n",
+            "| 模块 | 状态 | 特性标签 | 更新日期 | 参考链接 |\n",
+            "| --- | :---: | --- | :---: | --- |\n",
+            "| 表格列属性 | 拓展中 | Notion风, YAML隐藏, P0 | 2026-12-03 | https://www.notion.so |\n",
+            "| 大纲双模式 | 已就绪 | UI, 大纲双态 | 2026-12-02 | https://mermaid.js.org |\n",
+        );
+        fs::write(&path, sample).unwrap();
+        let doc = ReadingDocument::open(&path).unwrap();
+        let (_, text) = Offsets::encode(&doc, false);
+        let grid = Grid::measure(&doc.elements.tables[0], &text).unwrap();
+        assert!(grid.enhanced);
+        let visible = grid.dividers(0..usize::MAX, 760 * 15).collect::<Vec<_>>();
+        assert_eq!(visible.len(), 12);
+        for (i, &(pos, x)) in visible.iter().enumerate() {
+            assert_eq!(text[pos], 9);
+            assert_eq!(x, visible[i % 4].1);
+        }
+        assert_eq!(
+            grid.dividers(visible[5].0..visible[9].0, 760 * 15)
+                .collect::<Vec<_>>(),
+            visible[5..9]
+        );
+        assert!(fits_gap((10, 4), (30, 4), 20));
+        assert!(!fits_gap((20, 4), (30, 4), 21));
+        assert!(!fits_gap((10, 4), (30, 21), 20));
+        assert!(!fits_gap((32, 4), (20, 4), 25));
+        let mut tabs = [0; 32];
+        assert_eq!(grid.tabs(760 * 15, &mut tabs), 4);
+        // Anchor estimates from the 760 px seamless preview. The system
+        // fallback faces vary, so allow one em of proportional variation.
+        for (stop, target) in tabs.iter().zip([145u32, 202, 490, 561]) {
+            let anchor = (stop & 0xffffff) / 15;
+            assert!(
+                anchor.abs_diff(target) <= 14,
+                "{anchor} differs from {target}"
+            );
+        }
+        for px in [440, 130, 65] {
+            assert_eq!(grid.tabs(px * 15, &mut tabs), 4);
+            assert!(
+                tabs[..4]
+                    .windows(2)
+                    .all(|pair| pair[0] & 0xffffff < pair[1] & 0xffffff)
+            );
+        }
+    }
 
     #[test]
     fn source_and_reading_identify_the_same_figure_after_crlf_and_emoji() {
@@ -176,6 +348,7 @@ mod tests {
         assert_eq!(text.len(), doc.display_len() + 1);
         let elements = &doc.elements;
         let table = Grid::measure(&elements.tables[0], &text).unwrap();
+        assert!(!table.enhanced);
         let mut tabs = [0; 32];
         assert_eq!(table.tabs(9000, &mut tabs), 2);
         assert_eq!(tabs[0] >> 24, 1);

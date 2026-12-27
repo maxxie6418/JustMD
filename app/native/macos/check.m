@@ -152,6 +152,7 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
 
 @interface CheckReader : JMDReader <NSApplicationDelegate>
 @property(nonatomic) NSUInteger errors;
+@property(nonatomic) BOOL inspectingTable, hitURL;
 @end
 
 @implementation CheckReader
@@ -161,6 +162,62 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
 // Each serial load submits its UI result before this marker reaches the main queue.
 - (void)afterLoads:(dispatch_block_t)next {
     [self.loads addOperationWithBlock:^{ dispatch_async(dispatch_get_main_queue(), next); }];
+}
+
+- (BOOL)textView:(NSTextView *)view clickedOnLink:(id)link atIndex:(NSUInteger)position {
+    if (!self.inspectingTable) return [super textView:view clickedOnLink:link atIndex:position];
+    // Resolve the hit without launching a browser during the test.
+    self.hitURL = [[self.text.markup linkAt:position] isEqual:@"https://typora.io"];
+    return YES;
+}
+
+- (void)checkPrototypeTable:(dispatch_block_t)next {
+    NSString *path = NSProcessInfo.processInfo.environment[@"JMD_TABLE_SAMPLE"];
+    if (!path) { next(); return; }
+    [self openURL:[NSURL fileURLWithPath:path]];
+    [self afterLoads:^{
+        JMDTextView *view = self.text;
+        JMDTable *table = view.markup.tables.firstObject;
+        check(table.enhanced && table.columns == 5 && table.cells.count == 20, "prototype table");
+        check(fabs(view.textContainer.containerSize.width-760)<2, "prototype text width");
+        NSLayoutManager *layout = view.layoutManager;
+        [layout ensureLayoutForTextContainer:view.textContainer];
+        const CGFloat expected[] = {100,90,242,117,208};
+        check(table.dividers.count == table.columns-1, "only interior table dividers");
+        for (NSUInteger i=0;i<20;i++) {
+            NSUInteger start = table.cells[i].rangeValue.location;
+            NSParagraphStyle *paragraph = [view.textStorage attribute:NSParagraphStyleAttributeName atIndex:start effectiveRange:NULL];
+            NSUInteger glyph = [layout glyphIndexForCharacterAtIndex:start];
+            NSRect bounds = [layout boundsRectForTextBlock:paragraph.textBlocks.firstObject atIndex:glyph effectiveRange:NULL];
+            check(fabs(NSWidth(bounds)-expected[i%5]) < 14 && NSHeight(bounds) < 41, "prototype column widths and single-line rows");
+            if (i%5) {
+                CGFloat x = table.dividers[i%5-1].doubleValue * view.textContainer.containerSize.width;
+                check(fabs(x-NSMinX(bounds)) < 4, "header and body share column boundaries");
+            }
+            if (i < 5) check([view.textStorage attribute:JMDTableIcon atIndex:start effectiveRange:NULL] != nil, "type icon");
+        }
+        NSUInteger url = table.cells[9].rangeValue.location;
+        NSRect line = [layout lineFragmentRectForGlyphAtIndex:[layout glyphIndexForCharacterAtIndex:url] effectiveRange:NULL];
+        NSPoint point = [view convertPoint:NSMakePoint(view.textContainerOrigin.x+NSMinX(line)-16,
+            view.textContainerOrigin.y+NSMidY(line)) toView:nil];
+        self.inspectingTable = YES;
+        [view mouseDown:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0
+            timestamp:0 windowNumber:self.window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:.5]];
+        check(self.hitURL, "table URL icon uses reader delegate");
+        self.inspectingTable = NO;
+        NSRange tags = [view.string rangeOfString:@"Notion风, YAML隐藏, P0"];
+        check(tags.location != NSNotFound, "tag separators stay searchable");
+        view.selectedRange = tags;
+        [self.window setContentSize:NSMakeSize(400,650)];
+        [layout ensureLayoutForTextContainer:view.textContainer];
+        [self.window setContentSize:NSMakeSize(1160,760)];
+        check(NSEqualRanges(view.selectedRange,tags), "table resize preserves selection");
+        [self toggleSource:nil];
+        check([[view.string substringWithRange:view.selectedRange] isEqual:@"Notion风, YAML隐藏, P0"], "source excludes tag padding");
+        [self toggleSource:nil];
+        check(NSEqualRanges(view.selectedRange,tags), "tag selection restores");
+        next();
+    }];
 }
 
 - (void)checkMarkdown:(NSURL *)first second:(NSURL *)second html:(NSURL *)html {
@@ -328,7 +385,7 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
                 check(!self.status.hidden && NSMaxY(self.status.frame) <= NSMinY(self.text.enclosingScrollView.frame),
                       "narrow counter clears text");
                 [self.window setContentSize:NSMakeSize(1160, 760)];
-                [self checkMarkdown:first second:second html:html];
+                [self checkPrototypeTable:^{ [self checkMarkdown:first second:second html:html]; }];
             }];
         }];
     };

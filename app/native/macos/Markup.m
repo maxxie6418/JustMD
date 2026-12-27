@@ -135,7 +135,7 @@ static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
 - (void)styleBody:(NSMutableAttributedString *)body style:(JMDStyle *)style width:(CGFloat)width {
     _style = style;
     [body beginEditing];
-    for (JMDTable *grid in _grids) [grid applyTo:body style:style];
+    for (JMDTable *grid in _grids) [grid applyTo:body style:style width:width];
     for (JMDFigure *fig in _drawings) [fig applyTo:body style:style width:width];
     for (JMDCodeBlock *b in _code) {
         if (!b.range.length) continue;
@@ -158,8 +158,11 @@ static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
         NSString *hint = ref.title.length ? [NSString stringWithFormat:@"%@\n%@",ref.title,ref.target] : ref.target;
         // A view click is resolved by the current Rust session. Never attach an
         // arbitrary scheme to a system control that might open it by default.
-        [body addAttributes:@{NSLinkAttributeName:@(index++),NSToolTipAttributeName:hint}
-                      range:ref.range];
+        BOOL tableURL = ref.range.length && [[body attribute:JMDTableIcon atIndex:ref.range.location
+            effectiveRange:NULL] isEqual:@"link"];
+        [body addAttributes:@{NSLinkAttributeName:@(index++),NSToolTipAttributeName:hint,
+            NSForegroundColorAttributeName:tableURL ? style.secondary : style.accent,
+            NSUnderlineStyleAttributeName:@(tableURL ? NSUnderlineStyleNone : NSUnderlineStyleSingle)} range:ref.range];
     }
     for (JMDPicture *pic in _pictures) {
         NSUInteger offset = pic.range.location;
@@ -201,6 +204,7 @@ static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
     pic.width = width;
 }
 - (void)resizeImages:(NSMutableAttributedString *)body width:(CGFloat)width view:(NSTextStorage *)storage {
+    for (JMDTable *grid in _grids) [grid resizeIn:body width:width storage:storage];
     for (JMDFigure *fig in _drawings) {
         [fig applyTo:body style:_style width:width];
         [storage setAttributes:[body attributesAtIndex:fig.range.location effectiveRange:NULL] range:fig.range];
@@ -303,11 +307,15 @@ static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
     for (JMDReference *ref in _links) if (NSLocationInRange(position,ref.range)) return ref.target;
     return nil;
 }
-- (BOOL)showImageAt:(NSUInteger)position inView:(NSTextView *)view {
+- (BOOL)showImageAt:(NSUInteger)position inView:(NSTextView *)view anchor:(NSRect)rect {
+    // Anchor to the clicked cell, even if the pointer has since moved.
+    NSRect anchor = NSIntersectionRect(rect,view.visibleRect);
+    if (NSIsEmptyRect(anchor)) return NO;
     JMDFigure *fig = [self figureAt:position];
     NSSize screen = view.window.screen.visibleFrame.size;
     if (fig) {
-        [self showPreview:[fig previewWithStyle:_style limit:NSMakeSize(screen.width*.75,screen.height*.7)] inView:view];
+        [self showPreview:[fig previewWithStyle:_style limit:NSMakeSize(screen.width*.75,screen.height*.7)]
+                   inView:view anchor:anchor];
         return YES;
     }
     for (JMDPicture *pic in _pictures) {
@@ -317,20 +325,19 @@ static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
         NSImageView *preview = [NSImageView imageViewWithImage:pic.image];
         preview.imageScaling = NSImageScaleProportionallyUpOrDown;
         preview.frame = NSMakeRect(0,0,size.width*scale,size.height*scale);
-        [self showPreview:preview inView:view];
+        [self showPreview:preview inView:view anchor:anchor];
         return YES;
     }
     return NO;
 }
-- (void)showPreview:(NSView *)preview inView:(NSTextView *)view {
+- (void)showPreview:(NSView *)preview inView:(NSTextView *)view anchor:(NSRect)anchor {
     [_viewer close];
     _viewer = [NSPopover new];
     _viewer.behavior = NSPopoverBehaviorTransient;
     _viewer.animates = NO;
     _viewer.contentViewController = [NSViewController new];
     _viewer.contentViewController.view = preview;
-    NSPoint point = [view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil];
-    [_viewer showRelativeToRect:NSMakeRect(point.x,point.y,1,1) ofView:view preferredEdge:NSRectEdgeMaxY];
+    [_viewer showRelativeToRect:NSMakeRect(NSMidX(anchor),NSMidY(anchor),1,1) ofView:view preferredEdge:NSRectEdgeMaxY];
 }
 @end
 

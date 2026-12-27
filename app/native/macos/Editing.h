@@ -5,7 +5,7 @@
 @interface JMDSourceSession : NSObject
 @property(nonatomic, readonly) NSUndoManager *undo;
 @property(nonatomic, copy) NSString *text;
-@property(nonatomic, readonly) NSString *lineBreak;
+@property(nonatomic, readonly) NSString *lineBreak, *baseline;
 @property(nonatomic, readonly) BOOL dirty;
 @property(nonatomic) BOOL needsPreview;
 

@@ -1,4 +1,5 @@
 #import "Reader.h"
+#import "Recovery.h"
 #import "Markup.h"
 #import "Welcome.h"
 #import "AppearancePanel.h"
@@ -7,6 +8,7 @@ static NSURL *directory;
 static NSString *suite;
 
 static void finish(const char *failure) {
+    [JMDCheckpoint flush];
     if (directory) [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
     if (suite) [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
     fprintf(stderr, "AppKit reader: %s\n", failure ?: "PASS");
@@ -239,6 +241,10 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
     });
 }
 
+@interface JMDReader (SavePanelResult)
+- (void)writeToCopy:(NSURL *)copy expected:(uint64_t)expected;
+@end
+
 @interface CheckReader : JMDReader <NSApplicationDelegate>
 @property(nonatomic) NSUInteger errors;
 @property(nonatomic) BOOL inspectingTable, hitURL;
@@ -282,11 +288,189 @@ static void typeEnd(NSTextView *text, NSString *value) {
     [text breakUndoCoalescing];
 }
 
+
+// Use the same completion path as the system save panel, without asking
+// the person running the tests to type into a Finder extension process.
+static void revisionError(void *context, const uint8_t *bytes, size_t length) {
+    finish("unable to read recovery test revision");
+}
+static NSUInteger recordCount(void) {
+    NSURL *root = [directory URLByAppendingPathComponent:@"Recovery"];
+    NSUInteger count = 0;
+    for (NSURL *item in [NSFileManager.defaultManager enumeratorAtURL:root
+            includingPropertiesForKeys:nil options:0 errorHandler:nil]) {
+        if ([item.pathExtension isEqualToString:@"jmdr"]) count++;
+    }
+    return count;
+}
+
+- (void)checkDrafts:(dispatch_block_t)next {
+    check(!self.autosaveMode && !self.hasChanges, "manual save by default");
+    [self setPreference:@"multiTab" value:1];
+    [self showHome:nil];
+    NSArray *recent = [self.defaults stringArrayForKey:@"recent"];
+    JMDWelcome *home = (JMDWelcome *)self.window.firstResponder;
+    home.onNew();
+    check(!self.home && self.showingSource && self.text.editable && !self.sourceText.length &&
+          !self.window.representedURL && !self.workspace.currentURL && !self.dirty &&
+          [recent isEqual:[self.defaults stringArrayForKey:@"recent"]], "new untitled inline");
+    typeEnd(self.text,@"# 海边 🧭");
+    until(^BOOL{ return recordCount() == 1; }, ^{
+        [JMDRecoveryEntry list:^(NSArray *entries, NSString *error) {
+            check(!error && !entries.count, "do not offer a live draft for recovery");
+            [self.text.undoManager undo];
+            until(^BOOL{ return !recordCount(); }, ^{
+                check(!self.dirty, "undo to blank clears checkpoint");
+                [self.text.undoManager redo];
+                NSURL *existing = fixture(@"已有.md",@"原文件");
+                [self writeToCopy:existing expected:0];
+                until(^BOOL{ return self.window.attachedSheet != nil; }, ^{
+                    check(self.dirty && !self.window.representedURL && diskEquals(existing,@"原文件"),
+                          "first save refuses an existing destination");
+                    [self.window endSheet:self.window.attachedSheet returnCode:NSAlertFirstButtonReturn];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        NSURL *url = [directory URLByAppendingPathComponent:@"海边.md"];
+                        [self writeToCopy:url expected:0];
+                        typeEnd(self.text,@" 后续");
+                        until(^BOOL{ return !self.saving; }, ^{
+                            check([self.window.representedURL.path isEqual:url.path] && self.dirty &&
+                                  diskEquals(url,@"# 海边 🧭") && [self.sourceText hasSuffix:@" 后续"],
+                                  "promote draft and keep concurrent typing");
+                            [self.text.undoManager undo];
+                            check(!self.dirty && self.text.undoManager.canUndo, "first save keeps undo history");
+                            [self checkAutosave:url next:next];
+                        });
+                    });
+                });
+            });
+        }];
+    });
+}
+
+- (void)checkAutosave:(NSURL *)url next:(dispatch_block_t)next {
+    [self setPreference:@"autoSaveMode" value:2];
+    typeEnd(self.text,@" 潮汐");
+    NSString *edited = self.sourceText;
+    NSUInteger index = self.currentIndex;
+    [self selectTab:0];
+    until(^BOOL{ return recordCount() == 1; }, ^{
+        check(diskEquals(url,@"# 海边 🧭"), "interval mode keeps a separate checkpoint");
+        [self setPreference:@"autoSaveMode" value:1];
+        until(^BOOL{ return !self.saving && diskEquals(url,edited) && !recordCount(); }, ^{
+            check(!self.hasChanges && self.currentIndex == 0, "autosave in background keeps focus");
+            [self selectTab:index];
+            fixture(url.lastPathComponent,@"# 外部版本");
+            until(^BOOL{ return !self.notice.hidden; }, ^{
+                self.notice.onIgnore();
+                typeEnd(self.text,@" 本地");
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,550*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                    check(!self.window.attachedSheet && self.dirty && diskEquals(url,@"# 外部版本") &&
+                          recordCount() == 1, "ignore does not allow automatic overwrite");
+                    [self closeTab:index];
+                    [self.window endSheet:self.window.attachedSheet returnCode:NSAlertThirdButtonReturn];
+                    until(^BOOL{ return self.tabURLs.count == 1 && !recordCount(); }, ^{
+                        [self checkRecovery:next];
+                    });
+                });
+            });
+        });
+    });
+}
+
+- (void)checkRecovery:(dispatch_block_t)next {
+    NSString *base = @"\uFEFF# 原始\r\n";
+    NSString *edited = [base stringByAppendingString:@"待恢复 🧭"];
+    NSURL *url = fixture(@"恢复.md", [@"\uFEFF" stringByAppendingString:base]);
+    uint64_t revision = jmd_file_revision(url.fileSystemRepresentation,NULL,revisionError);
+    // Releasing this lease without clearing it simulates a previous owner.
+    [[JMDCheckpoint new] writeURL:url original:base text:edited bom:YES revision:revision completion:^(NSString *error) {
+        check(!error && recordCount() == 1, "named recovery seed");
+        fixture(url.lastPathComponent,@"外部更新");
+        [self showHome:nil];
+        until(^BOOL{ return self.recoveryCount == 1; }, ^{
+            JMDWelcome *home = (JMDWelcome *)self.window.firstResponder;
+            check(home.recoveryCount == 1, "startup recovery action");
+            home.onRecover();
+            until(^BOOL{ return self.window.attachedSheet != nil; }, ^{
+                [self.window endSheet:self.window.attachedSheet returnCode:NSAlertFirstButtonReturn];
+                until(^BOOL{ return !self.home && !self.notice.hidden; }, ^{
+                    check(self.dirty && [self.sourceText isEqual:edited] && self.text.editable &&
+                          diskEquals(url,@"外部更新"), "recovery respects BOM, CRLF and external changes");
+                    [self saveDocument:nil];
+                    until(^BOOL{ return self.comparison.ready; }, ^{
+                        check(self.comparison.conflict, "manual save after recovery rechecks disk");
+                        self.comparison.onIgnore();
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [self closeTab:self.currentIndex];
+                            [self.window endSheet:self.window.attachedSheet returnCode:NSAlertThirdButtonReturn];
+                            until(^BOOL{ return self.tabURLs.count == 1 && !recordCount(); }, ^{
+                                check(!self.hasChanges && self.currentIndex == 0, "closed tab is no longer active");
+                                [self checkRestoredUndo:next];
+                            });
+                        });
+                    });
+                });
+            });
+        });
+    }];
+}
+
+- (void)checkRestoredUndo:(dispatch_block_t)next {
+    NSURL *url = fixture(@"空文件.md",@"");
+    uint64_t revision = jmd_file_revision(url.fileSystemRepresentation,NULL,revisionError);
+    [[JMDCheckpoint new] writeURL:url original:@"" text:@"恢复内容" bom:NO revision:revision completion:^(NSString *error) {
+        check(!error, "checkpoint for an empty document");
+        [self recoverDocuments:nil];
+        until(^BOOL{ return self.window.attachedSheet != nil; }, ^{
+            [self.window endSheet:self.window.attachedSheet returnCode:NSAlertFirstButtonReturn];
+            until(^BOOL{ return self.dirty; }, ^{
+                [self.text insertText:@"" replacementRange:NSMakeRange(0,self.text.string.length)];
+                [self.text breakUndoCoalescing];
+                check(!self.dirty, "temporarily back to original");
+                [self.text.undoManager undo];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,550*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                    check(self.dirty && [self.sourceText isEqual:@"恢复内容"] && diskEquals(url,@"") &&
+                          recordCount()==1, "undo cannot grant permission to autosave a restored version");
+                    [self saveDocument:nil];
+                    until(^BOOL{ return !self.saving && !self.dirty && !recordCount(); }, ^{
+                        check(diskEquals(url,@"恢复内容"), "manual save authorizes restored content");
+                        [self setPreference:@"multiTab" value:0];
+                        [self checkReviewTimers:url next:next];
+                    });
+                });
+            });
+        });
+    }];
+}
+
+- (void)checkReviewTimers:(NSURL *)file next:(dispatch_block_t)next {
+    JMDReader *other = [[JMDReader alloc] initWithDefaults:self.defaults];
+    [other newDocument:nil];
+    typeEnd(other.text,@"第二份");
+    typeEnd(self.text,@"不写入");
+    [JMDReader reviewReaders:@[self,other] keepingCurrent:NO completion:^(BOOL ok) {
+        check(!ok && self.dirty && other.dirty, "cancel in another window keeps both drafts");
+        [self setPreference:@"autoSaveMode" value:0];
+        [other.window close];
+        [self.text.undoManager undo];
+        until(^BOOL{ return !self.dirty && !recordCount(); }, next);
+    }];
+    [self.window endSheet:self.window.attachedSheet returnCode:NSAlertThirdButtonReturn];
+    until(^BOOL{ return other.window.attachedSheet != nil; }, ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,550*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            check(self.dirty && diskEquals(file,@"恢复内容") && recordCount()==2,
+                  "no automatic writes between discard confirmations");
+            [other.window endSheet:other.window.attachedSheet returnCode:NSAlertSecondButtonReturn];
+        });
+    });
+}
+
 - (void)checkEditing:(dispatch_block_t)next {
     NSString *start = @"# 标题\r\n\r\n第一段 🧭";
     NSString *bom = @"\uFEFF";
     NSURL *url = fixture(@"编辑.md",[bom stringByAppendingString:start]);
     [self openURL:url];
+    [self selectTab:0]; // Cycling a single tab must not suppress the replacement's display.
     [self afterLoads:^{
         [self toggleSource:nil];
         JMDTextView *text = self.text;
@@ -754,7 +938,9 @@ static void typeEnd(NSTextView *text, NSString *value) {
                 [self.window setContentSize:NSMakeSize(1160, 760)];
                 [self checkPrototypeTable:^{
                     [self checkReadingTools:^{
-                        [self checkEditing:^{ [self checkMarkdown:first second:second html:html]; }];
+                        [self checkDrafts:^{
+                            [self checkEditing:^{ [self checkMarkdown:first second:second html:html]; }];
+                        }];
                     }];
                 }];
             }];
@@ -807,6 +993,7 @@ int main(void) {
         NSURL *dir = [files.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
         check([files createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:NULL], "temp directory");
         directory = dir;
+        [JMDCheckpoint setDirectoryForTesting:[directory URLByAppendingPathComponent:@"Recovery"]];
         [NSApplication sharedApplication];
         suite = [@"app.justmd.test." stringByAppendingString:NSUUID.UUID.UUIDString];
         NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];

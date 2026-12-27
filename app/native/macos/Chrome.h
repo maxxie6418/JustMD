@@ -22,7 +22,9 @@ typedef NS_ENUM(NSInteger, JMDCommand) {
 @property(nonatomic, copy) void (^onSelectTab)(NSUInteger index);
 @property(nonatomic, copy) void (^onCloseTab)(NSUInteger index);
 - (void)setDirtyTabs:(NSIndexSet *)indexes saving:(BOOL)saving dirty:(BOOL)dirty;
+- (void)setSaveLabel:(NSString *)label hint:(NSString *)hint;
 - (void)setTabs:(NSArray<NSURL *> *)urls current:(NSUInteger)index;
+- (void)setUntitledTabs:(NSIndexSet *)indexes;
 @property(nonatomic, copy) void (^onCommand)(NSButton *);
 - (NSButton *)button:(JMDCommand)command;
 - (void)updateStyle:(JMDStyle *)style source:(BOOL)source focused:(BOOL)focus tree:(BOOL)tree;

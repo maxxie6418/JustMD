@@ -17,10 +17,12 @@ int main(void) {
         [app addItemWithTitle:@"主题风格…" action:@selector(toggleAppearance:) keyEquivalent:@","].target = reader;
         [app addItemWithTitle:@"退出 JustMD Native" action:@selector(terminate:) keyEquivalent:@"q"];
         NSMenu *file = section(bar, @"文件");
+        [file addItemWithTitle:@"新建文档" action:@selector(newDocument:) keyEquivalent:@"n"].target = reader;
         [file addItemWithTitle:@"首页" action:@selector(showHome:) keyEquivalent:@"H"].target = reader;
         [file addItemWithTitle:@"打开…" action:@selector(choose:) keyEquivalent:@"o"].target = reader;
         [file addItemWithTitle:@"在新窗口打开…" action:@selector(openInNewWindow:) keyEquivalent:@"O"].target = reader;
         [file addItemWithTitle:@"打开文件夹…" action:@selector(chooseFolder:) keyEquivalent:@""].target = reader;
+        [file addItemWithTitle:@"恢复未保存的文档…" action:@selector(recoverDocuments:) keyEquivalent:@""].target = reader;
         [file addItem:NSMenuItem.separatorItem];
         [file addItemWithTitle:@"保存" action:@selector(saveDocument:) keyEquivalent:@"s"].target = reader;
         [file addItemWithTitle:@"另存为副本…" action:@selector(saveDocumentAs:) keyEquivalent:@"S"].target = reader;

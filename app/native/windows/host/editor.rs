@@ -2,9 +2,9 @@
 //! No polling result or menu command can bypass the shared checked write.
 use super::*;
 
-fn choose_copy(owner: HWND, source: &std::path::Path) -> Result<Option<PathBuf>> {
+fn choose_copy(owner: HWND, source: &std::path::Path, publish: bool) -> Result<Option<PathBuf>> {
     let mut name = source.file_stem().unwrap_or_default().to_owned();
-    name.push(" - 副本.md");
+    name.push(if publish { ".md" } else { " - 副本.md" });
     let mut path = vec![0u16; 32768];
     for (slot, c) in path.iter_mut().zip(name.encode_wide()) {
         *slot = c;
@@ -14,7 +14,11 @@ fn choose_copy(owner: HWND, source: &std::path::Path) -> Result<Option<PathBuf>>
         hwndOwner: owner,
         lpstrFilter: w!("Markdown (*.md, *.markdown)\0*.md;*.markdown\0"),
         lpstrDefExt: w!("md"),
-        lpstrTitle: w!("另存为 Markdown 副本（请选择新文件名）"),
+        lpstrTitle: if publish {
+            w!("保存 Markdown 文档（请选择新文件名）")
+        } else {
+            w!("另存为 Markdown 副本（请选择新文件名）")
+        },
         lpstrFile: PWSTR(path.as_mut_ptr()),
         nMaxFile: path.len() as u32,
         Flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR,
@@ -48,6 +52,10 @@ impl Host {
         }
         let previous = view.dirty;
         if control.is_some() {
+            self.tabs[self.current]
+                .protection
+                .schedule
+                .changed(std::time::Instant::now());
             view.dirty = true;
             let had_search = self.dock.invalidate_search();
             if previous && !had_search && !self.dock.comparing && !self.dock.busy {
@@ -95,7 +103,14 @@ impl Host {
             }
         }
         view.dirty = draft.dirty();
+        if view.dirty {
+            self.tabs[self.current]
+                .protection
+                .schedule
+                .ensure_started(std::time::Instant::now());
+        }
         view.title(self.window, self.reader.current().unwrap());
+        self.arm();
         self.menus();
         Ok(())
     }
@@ -116,6 +131,7 @@ impl Host {
         };
         view.inherit(old, doc);
         view.dirty = tab.draft.dirty();
+        view.protection_status = tab.protection.status();
         if old.source() {
             old.hide_source();
             tab.editor = self.view.take();
@@ -162,6 +178,7 @@ impl Host {
     /// Always show the exact local source being saved. If a new write was
     /// observed, preserve the frozen comparison until the user refreshes it.
     fn conflict(&mut self) -> Result<bool> {
+        self.pause_current(Paused::Conflict);
         let doc = self.reader.current().unwrap();
         let tab = &mut self.tabs[self.current];
         tab.notice.ignored = None;
@@ -210,9 +227,15 @@ impl Host {
             return Ok(false);
         };
         let tab = &self.tabs[self.current];
+        if tab.protection.untitled {
+            let Some(path) = choose_copy(self.window, &tab.path, true)? else {
+                return Ok(false);
+            };
+            return self.publish(path);
+        }
         let baseline = tab.draft.baseline(doc);
         let copy = if cmd == SAVE_COPY || cmd == dock::SAVE_AS {
-            let Some(path) = choose_copy(self.window, &tab.path)? else {
+            let Some(path) = choose_copy(self.window, &tab.path, false)? else {
                 return Ok(false);
             };
             Some(path)
@@ -236,6 +259,8 @@ impl Host {
         } else {
             if copy.is_none() && !tab.draft.dirty() {
                 if file_revision(&tab.path).ok() == Some(baseline) {
+                    self.saved(self.current);
+                    self.watch(Some(self.tabs[self.current].path.clone()))?;
                     return Ok(true);
                 }
                 return self.conflict();
@@ -257,18 +282,20 @@ impl Host {
                 Ok(false)
             }
             Ok(()) => {
-                let view = self.view.as_mut().unwrap();
-                view.dirty = false;
-                view.title(self.window, doc);
-                tab.notice = Notice::default();
                 // Ignore any pre-save poll already in flight.
                 let path = tab.path.clone();
+                self.saved(self.current);
                 self.menus();
                 self.watch(Some(path))?;
                 Ok(true)
             }
             Err(SaveError::Conflict) => self.conflict(),
-            Err(SaveError::Failed(message)) => Err(Error::new(E_FAIL, message)),
+            Err(SaveError::Failed(message)) => {
+                if copy.is_none() {
+                    self.pause_current(Paused::Error);
+                }
+                Err(Error::new(E_FAIL, message))
+            }
         }
     }
 
@@ -277,12 +304,21 @@ impl Host {
             return Ok(false);
         }
         if let Err(error) = self.sync() {
-            return Ok(self.confirm(&format!("{error}\n确定放弃无法保存的修改并关闭文档？")));
+            let accepted = self.confirm(&format!("{error}\n确定放弃无法保存的修改并关闭文档？"));
+            if accepted {
+                self.tabs[self.current].protection.decline_save();
+            }
+            return Ok(accepted);
         }
         if self.view.is_none() || !self.tabs[self.current].draft.dirty() {
             return Ok(true);
         }
-        let path = &self.tabs[self.current].path;
+        let tab = &self.tabs[self.current];
+        let path = if tab.protection.untitled {
+            std::path::Path::new(tab.path.file_name().unwrap())
+        } else {
+            tab.path.as_path()
+        };
         let question = format!(
             "是否保存对「{}」的修改？\n选择“否”会放弃当前修改。",
             path.display()
@@ -297,7 +333,10 @@ impl Host {
         };
         match action {
             IDYES => self.save(SAVE),
-            IDNO => Ok(true),
+            IDNO => {
+                self.tabs[self.current].protection.decline_save();
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }
@@ -325,6 +364,7 @@ impl Host {
 
     pub(super) fn close_window(&mut self) -> Result<()> {
         if self.confirm_tabs(None)? {
+            self.retire_except(None);
             unsafe {
                 DestroyWindow(self.window)?;
             }
@@ -349,6 +389,7 @@ pub(crate) fn check_editor(window: HWND, path: &std::path::Path) -> Result<()> {
         notice: Notice::default(),
         editor: None,
         draft: Draft::default(),
+        protection: Protection::default(),
     });
     let ticket = host.reader.begin_open();
     host.reader.accept(ticket, doc);
@@ -403,5 +444,58 @@ pub(crate) fn check_editor(window: HWND, path: &std::path::Path) -> Result<()> {
     assert!(host.dock.comparing && host.dock.conflict);
     assert_eq!(host.tabs[0].notice.pending, Some(Revision::Missing));
     assert!(!path.exists());
+
+    // Drive the real Ctrl+N and publication paths without a modal picker.
+    host.multiple = true;
+    host.automatic = Mode::OnChange;
+    host.command(NEW, 0)?;
+    assert_eq!(host.current, 1);
+    assert!(host.tabs[1].protection.untitled);
+    let synthetic = host.tabs[1].path.clone();
+    let editor = host.view.as_ref().unwrap();
+    assert!(editor.editable && editor.content()?.is_empty());
+    let handle = editor.handle();
+    replace(&host, "第一份草稿");
+    host.sync()?;
+    assert!(host.tabs[1].protection.autosave(Mode::OnChange).is_none());
+    let target = path.with_file_name("正式.md");
+    std::fs::write(&target, "不可覆盖").unwrap();
+    assert!(host.publish(target.clone()).is_err());
+    assert!(host.tabs[1].protection.untitled && host.tabs[1].draft.dirty());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "不可覆盖");
+    std::fs::remove_file(&target).unwrap();
+    assert!(host.publish(target.clone())?);
+    assert!(!synthetic.exists());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "第一份草稿");
+    assert_eq!(host.tabs[1].path, target);
+    assert!(!host.tabs[1].protection.untitled && !host.tabs[1].draft.dirty());
+    assert_eq!(host.view.as_ref().unwrap().handle(), handle);
+    host.command(UNDO, 0)?;
+    host.sync()?;
+    assert!(host.tabs[1].draft.dirty());
+    assert!(host.view.as_ref().unwrap().content()?.is_empty());
+
+    // The timer is shared, but a deadline only affects its own document.
+    host.command(NEW, 0)?;
+    let expired = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    host.tabs[1].protection.schedule.changed(expired);
+    host.protect_due();
+    assert_eq!(host.current, 2);
+    assert!(host.tabs[2].protection.untitled);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
+    assert!(!host.tabs[1].draft.dirty());
+    host.switch(1)?;
+    host.command(REDO, 0)?;
+    host.sync()?;
+    assert_eq!(host.view.as_ref().unwrap().content()?, "第一份草稿");
+    std::fs::write(&target, "外部编辑").unwrap();
+    host.tabs[1].protection.schedule.changed(expired);
+    host.protect_due();
+    assert_eq!(
+        host.tabs[1].protection.schedule.paused,
+        Some(Paused::Conflict)
+    );
+    assert!(host.tabs[1].draft.dirty());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "外部编辑");
     Ok(())
 }

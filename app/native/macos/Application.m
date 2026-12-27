@@ -1,4 +1,5 @@
 #import "Reader.h"
+#import "Recovery.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 @implementation JMDApplication {
@@ -80,6 +81,8 @@
     } else if (!_windows.count) [NSApp terminate:nil];
 }
 
+- (void)newDocument:(id)sender { [(self.current ?: self.newReader) newDocument:sender]; }
+- (void)recoverDocuments:(id)sender { [(self.current ?: self.newReader) recoverDocuments:sender]; }
 - (void)choose:(id)sender { [self pickReplacing:self.current]; }
 - (void)showHome:(id)sender { [self.current showHome:nil]; }
 - (void)toggleAppearance:(id)sender { [self.current toggleAppearance:nil]; }
@@ -132,6 +135,12 @@
         }];
     });
     return NSTerminateCancel;
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note {
+    // "Don't Save" is provisional until all windows have approved quitting.
+    if (_approvedQuit) for (JMDReader *reader in self.readers) [reader clearApprovedDrafts];
+    [JMDCheckpoint flush];
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {

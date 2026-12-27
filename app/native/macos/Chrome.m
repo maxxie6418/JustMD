@@ -83,11 +83,13 @@
 @implementation JMDHeader {
     NSMutableArray<JMDButton *> *_buttons;
     NSTextField *_status;
+    NSString *_saveLabel;
+    BOOL _dirty, _saving;
     NSView *_mode;
     JMDButton *_leave;
     JMDStyle *_style;
     NSArray<NSURL *> *_tabs;
-    NSIndexSet *_dirtyTabs;
+    NSIndexSet *_dirtyTabs, *_untitledTabs;
     NSUInteger _currentTab;
     NSButton *_switcher;
     NSMutableArray<NSView *> *_chips;
@@ -165,10 +167,39 @@
     _home = home;
     self.needsLayout = YES;
 }
+- (void)styleSaveLabel {
+    if (!_saveLabel) return;
+    NSColor *dot = _dirty ? NSColor.systemOrangeColor : NSColor.systemGreenColor;
+    if ([_saveLabel containsString:@"失败"]) dot = NSColor.systemRedColor;
+    else if ([_saveLabel containsString:@"暂停"]) dot = NSColor.systemOrangeColor;
+    else if (_saving || [_saveLabel containsString:@"缓存"] || [_saveLabel isEqual:@"未命名"])
+        dot = _style.accent ?: NSColor.controlAccentColor;
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:[@"●  " stringByAppendingString:_saveLabel]
+        attributes:@{NSFontAttributeName:_status.font, NSForegroundColorAttributeName:_style.secondary ?: NSColor.secondaryLabelColor}];
+    [text addAttributes:@{NSForegroundColorAttributeName:dot, NSFontAttributeName:[NSFont systemFontOfSize:9],
+        NSBaselineOffsetAttributeName:@1} range:NSMakeRange(0,1)];
+    _status.attributedStringValue = text;
+    self.needsLayout = YES;
+}
+- (void)setSaveLabel:(NSString *)label hint:(NSString *)hint {
+    if (!label.length) label = _saving ? @"保存中…" : _dirty ? @"未保存" : @"已保存";
+    if (!hint.length) hint = _saving ? @"正在写入文件" :
+        _dirty ? @"当前文档有未保存的更改，按 ⌘S 保存" : @"当前文档没有未保存的更改";
+    if (![_status.toolTip isEqual:hint]) {
+        _status.toolTip = hint;
+        [_status setAccessibilityHelp:hint];
+    }
+    if ([_saveLabel isEqual:label]) return;
+    _saveLabel = label.copy;
+    [_status setAccessibilityLabel:label];
+    [self styleSaveLabel];
+}
 - (void)setDirtyTabs:(NSIndexSet *)indexes saving:(BOOL)saving dirty:(BOOL)dirty {
-    _status.stringValue = saving ? @"●  保存中…" : dirty ? @"●  未保存" : @"●  已保存";
-    _status.textColor = dirty && !saving ? NSColor.systemOrangeColor : _style.secondary;
-    _status.toolTip = dirty ? @"当前文档有未保存的更改，按 ⌘S 保存" : @"当前文档没有未保存的更改";
+    if (_saving != saving || _dirty != dirty || !_saveLabel) {
+        _saving = saving;
+        _dirty = dirty;
+        [self setSaveLabel:nil hint:nil];
+    }
     if (_tabs.count) _switcher.title = [NSString stringWithFormat:@"%@%lu ▾",dirty ? @"● " : @"",_tabs.count];
     if ([_dirtyTabs isEqual:indexes]) return;
     _dirtyTabs = indexes.copy;
@@ -189,6 +220,7 @@
     if ([_tabs isEqualToArray:urls]) return;
     _tabs = urls.copy;
     _dirtyTabs = nil;
+    _untitledTabs = nil;
     for (NSView *chip in _chips) [chip removeFromSuperview];
     [_chips removeAllObjects];
     for (NSUInteger i=0;i<_tabs.count;i++) {
@@ -225,6 +257,14 @@
         [_chips addObject:chip];
     }
 }
+- (NSString *)tabHint:(NSUInteger)index {
+    return [_untitledTabs containsIndex:index] ? @"按 ⌘S 选择保存位置" : _tabs[index].path;
+}
+- (void)setUntitledTabs:(NSIndexSet *)indexes {
+    if ([_untitledTabs isEqual:indexes]) return;
+    _untitledTabs = indexes.copy;
+    for (NSUInteger i=0; i<_chips.count; ++i) _chips[i].subviews.firstObject.toolTip = [self tabHint:i];
+}
 - (void)selectTab:(id)sender { if (_onSelectTab) _onSelectTab([sender tag]); }
 - (void)closeTab:(id)sender { if (_onCloseTab) _onCloseTab([sender tag]); }
 - (void)switcher:(NSButton *)sender {
@@ -232,13 +272,14 @@
     NSCountedSet *names = [[NSCountedSet alloc] initWithArray:[_tabs valueForKey:@"lastPathComponent"]];
     for (NSUInteger i=0;i<_tabs.count;i++) {
         NSString *name = _tabs[i].lastPathComponent;
-        if ([names countForObject:name] > 1) name = _tabs[i].path.stringByAbbreviatingWithTildeInPath;
+        if ([names countForObject:name] > 1 && ![_untitledTabs containsIndex:i])
+            name = _tabs[i].path.stringByAbbreviatingWithTildeInPath;
         if ([_dirtyTabs containsIndex:i]) name = [@"● " stringByAppendingString:name];
         NSMenuItem *entry = [menu addItemWithTitle:name action:@selector(selectTab:) keyEquivalent:@""];
         entry.tag = i;
         entry.state = i == _currentTab;
         entry.target = self;
-        entry.toolTip = _tabs[i].path;
+        entry.toolTip = [self tabHint:i];
     }
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *close = [menu addItemWithTitle:@"关闭当前标签" action:@selector(closeTab:) keyEquivalent:@"w"];
@@ -283,7 +324,7 @@
     self.layer.backgroundColor = style.background.CGColor;
     _mode.layer.backgroundColor = style.separator.CGColor;
     _filename.textColor = style.secondary;
-    _status.textColor = style.secondary;
+    [self styleSaveLabel];
     _exitPill.layer.backgroundColor = [style.chrome colorWithAlphaComponent:.92].CGColor;
     _exitPill.layer.borderColor = style.separator.CGColor;
     for (JMDButton *b in _buttons) {
@@ -316,9 +357,12 @@
     _buttons[JMDSource].frame = NSMakeRect(34,1,33,26);
     _buttons[JMDFocus].frame = NSMakeRect(w-180,y,32,28);
     _mode.hidden = _buttons[JMDFind].hidden = _buttons[JMDFocus].hidden = _buttons[JMDMore].hidden = _home;
+    // Reserve the actual label width before computing the number of tabs.
+    // A long pause or failure message must not run under the focus button.
+    CGFloat statusWidth = ceil(_status.attributedStringValue.size.width)+6;
     _status.hidden = _home || w < 744;
-    _status.frame = NSMakeRect(w-252,y+5,70,19);
-    CGFloat room = MAX(0,w-(_status.hidden ? 194 : 266)-x);
+    _status.frame = NSMakeRect(w-184-statusWidth,y+5,statusWidth,19);
+    CGFloat room = MAX(0,w-194-x-(_status.hidden ? 0 : statusWidth+4));
     _filename.frame = NSMakeRect(x+9,y+5,room,19);
     [self layoutTabs:NSMakeRect(x+4,y+1,room+4,25)];
 }

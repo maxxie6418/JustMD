@@ -1,6 +1,7 @@
 //! AppKit owns one Reader per window, accessed only on the main thread.
 //! jmd_load runs on a worker. Its result is consumed once by jmd_accept.
 //! All callbacks synchronously copy the borrowed UTF-8 bytes.
+mod recovery;
 use crate::{Reader, ReadingDocument};
 use std::{
     ffi::{CStr, OsStr, c_char, c_void},

@@ -411,6 +411,7 @@ pub struct View {
     pub editable: bool,
     pub dirty: bool,
     pub characters: usize,
+    pub protection_status: &'static str,
     colors: (u32, u32),
 }
 
@@ -492,6 +493,7 @@ impl View {
                     editable: false,
                     dirty: false,
                     characters: doc.characters(),
+                    protection_status: "",
                     colors: (
                         prefs.theme.palette(system_dark).foreground,
                         prefs.theme.palette(system_dark).background,
@@ -533,13 +535,16 @@ impl View {
         } else {
             "预览"
         };
-        let status = if self.dirty {
-            "● 未保存"
+        let status = if !self.protection_status.is_empty() {
+            self.protection_status
+        } else if self.dirty {
+            "未保存"
         } else {
             "已保存"
         };
+        let marker = if self.dirty { "● " } else { "" };
         name.push(format!(
-            "  —  {mode} · {status} · {} 字 · 约 {} 分钟",
+            "  —  {mode} · {marker}{status} · {} 字 · 约 {} 分钟",
             self.characters,
             self.characters.div_ceil(350).max(1)
         ));
@@ -761,6 +766,7 @@ impl View {
     ) -> Result<Self> {
         let mut view = Self::prepare(parent, doc, self.offsets.source(), prefs)?;
         view.dirty = self.dirty;
+        view.protection_status = self.protection_status;
         view.restore(self.first_char(), self.selection());
         view.show(parent, doc);
         Ok(view)

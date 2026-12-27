@@ -1,7 +1,7 @@
 //! The welcome page uses real BUTTON children so keyboard input and
 //! accessibility keep working with the same palette as the reader.
 use crate::{
-    host::{COMMAND, OPEN},
+    host::{COMMAND, NEW, OPEN},
     preferences::Preferences,
     recent::Recent,
     text::bgr,
@@ -31,7 +31,8 @@ use windows::{
 
 pub const FIRST_RECENT: u16 = 70;
 const DISCLOSE: u16 = FIRST_RECENT - 1;
-const FIRST_ROW: usize = 2;
+const RECENT_TOGGLE: usize = 2;
+const FIRST_ROW: usize = RECENT_TOGGLE + 1;
 
 thread_local! {
     static PAGE: RefCell<Option<Rc<Home>>> = const { RefCell::new(None) };
@@ -97,7 +98,7 @@ fn install(window: HWND, prefs: Preferences, recent: &Recent) -> Result<Rc<Home>
         expanded: Cell::new(false),
         pinned: Cell::new(false),
     };
-    let mut items = vec![(OPEN, "打开文件".to_owned())];
+    let mut items = vec![(OPEN, "打开文件".to_owned()), (NEW, "新建文档".to_owned())];
     if !recent.hidden {
         items.push((DISCLOSE, "最近打开".into()));
         for (index, path) in recent.paths.iter().enumerate() {
@@ -185,12 +186,15 @@ impl Home {
         let mut y = top + self.px(if small { 88 } else { 130 });
         for (index, (button, _)) in self.buttons.iter().enumerate() {
             let h = self.px(match (index, small) {
-                (0, _) => 40,
+                (0 | 1, _) => 40,
                 (_, true) => 28,
                 _ => 34,
             });
             unsafe {
-                let _ = MoveWindow(*button, x, y, width, h, false);
+                let half = (width - self.px(10)).max(2) / 2;
+                let left = if index == 1 { x + width - half } else { x };
+                let w = if index < RECENT_TOGGLE { half } else { width };
+                let _ = MoveWindow(*button, left, y, w, h, false);
                 let _ = ShowWindow(
                     *button,
                     if index < FIRST_ROW || self.expanded.get() {
@@ -201,7 +205,10 @@ impl Home {
                 );
                 let _ = InvalidateRect(Some(*button), None, false);
             }
-            y += h + if index == 0 {
+            if index == 0 {
+                continue;
+            }
+            y += h + if index == 1 {
                 self.px(if small { 8 } else { 22 })
             } else {
                 0
@@ -222,7 +229,7 @@ impl Home {
                     .any(|b| b.0 == unsafe { GetFocus() })
             {
                 unsafe {
-                    let _ = SetFocus(Some(self.buttons[1].0));
+                    let _ = SetFocus(Some(self.buttons[RECENT_TOGGLE].0));
                 }
             }
             self.layout();
@@ -239,10 +246,10 @@ impl Home {
                 let _ = InvalidateRect(Some(self.buttons[i].0), None, false);
             }
         }
-        if index == Some(1) {
+        if index == Some(RECENT_TOGGLE) {
             self.expand(true);
         }
-        if index.unwrap_or(0) == 0 && !self.pinned.get() {
+        if index.unwrap_or(0) < RECENT_TOGGLE && !self.pinned.get() {
             self.expand(false);
         }
     }
@@ -266,7 +273,7 @@ impl Home {
             VK_DOWN | VK_UP | VK_TAB => {
                 let back = key == VK_UP
                     || (key == VK_TAB && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
-                if key == VK_DOWN && index == 1 {
+                if key == VK_DOWN && index == RECENT_TOGGLE {
                     self.pinned.set(true);
                     self.expand(true);
                 }
@@ -475,10 +482,10 @@ impl Home {
         let p = self.colors;
         let selected = self.hot.get() == Some(index)
             || item.itemState.0 & (ODS_FOCUS.0 | ODS_SELECTED.0) != 0
-            || (index == 1 && self.expanded.get());
+            || (index == RECENT_TOGGLE && self.expanded.get());
         let mix = if selected {
             7
-        } else if index == 0 {
+        } else if index < RECENT_TOGGLE {
             3
         } else {
             0
@@ -509,8 +516,8 @@ impl Home {
                 p.secondary
             };
             // Reserve a small glyph gutter for the open action and documents.
-            if index != 1 {
-                let x = if index == 0 {
+            if index != RECENT_TOGGLE {
+                let x = if index < RECENT_TOGGLE {
                     r.right / 2 - self.px(34)
                 } else {
                     r.left + self.px(2)
@@ -530,6 +537,8 @@ impl Home {
                         (15, 5),
                         (13, 5),
                     ]
+                } else if index == 1 {
+                    &[(1, 6), (13, 6), (7, 6), (7, 0), (7, 12)]
                 } else {
                     &[(1, 0), (8, 0), (11, 3), (11, 12), (1, 12), (1, 0)]
                 };
@@ -544,21 +553,21 @@ impl Home {
                 dc,
                 &self.buttons[index].1,
                 r,
-                if index == 1 {
+                if index == RECENT_TOGGLE {
                     14
-                } else if index == 0 {
+                } else if index < RECENT_TOGGLE {
                     13
                 } else {
                     12
                 },
                 color,
-                if index == 0 {
+                if index < RECENT_TOGGLE {
                     DT_CENTER
                 } else {
                     DT_PATH_ELLIPSIS | DT_END_ELLIPSIS
                 },
             );
-            if index == 1 {
+            if index == RECENT_TOGGLE {
                 let x = r.right - self.px(6);
                 let y = r.bottom / 2;
                 let h = if self.expanded.get() {
@@ -583,16 +592,17 @@ pub fn check_hidden(window: HWND) -> Result<()> {
         hidden: false,
     };
     let page = install(window, Preferences::default(), &recent)?;
-    assert_eq!(page.buttons.len(), 4);
+    assert_eq!(page.buttons.len(), 5);
+    assert_eq!(unsafe { GetDlgCtrlID(page.buttons[1].0) }, NEW as i32);
     assert!(!page.expanded.get());
-    page.set_hot(Some(1));
+    page.set_hot(Some(RECENT_TOGGLE));
     assert!(page.expanded.get());
     let toggle = || unsafe {
         SendMessageW(
             window,
             WM_COMMAND,
             Some(WPARAM(DISCLOSE.into())),
-            Some(LPARAM(page.buttons[1].0.0 as isize)),
+            Some(LPARAM(page.buttons[RECENT_TOGGLE].0.0 as isize)),
         );
     };
     toggle();

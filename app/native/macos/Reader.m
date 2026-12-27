@@ -1,6 +1,7 @@
 #import "Reader.h"
 #import "Core.h"
 #import "Editing.h"
+#import "Recovery.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Markup.h"
 #import "Welcome.h"
@@ -41,42 +42,29 @@ static void apply(void *ctx, size_t start, size_t length, uint32_t flags) {
     [doc.body setAttributes:attributes(doc, flags) range:NSMakeRange(start, length)];
 }
 
-static NSString *string(const uint8_t *bytes, size_t len) {
-    // The Rust decoder has already removed a file BOM. A second U+FEFF
-    // belongs to the user's text, even at the beginning of a callback.
-    if (len >= 3 && bytes[0]==0xef && bytes[1]==0xbb && bytes[2]==0xbf) {
-        NSUInteger start = 3;
-        while (len-start >= 3 && bytes[start]==0xef && bytes[start+1]==0xbb && bytes[start+2]==0xbf) start+=3;
-        NSString *prefix = [@"" stringByPaddingToLength:start/3 withString:@"\uFEFF" startingAtIndex:0];
-        return [prefix stringByAppendingString:[[NSString alloc] initWithBytes:bytes+start length:len-start
-            encoding:NSUTF8StringEncoding]];
-    }
-    return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
-}
-
 static void property(void *ctx, JMDBytes key, JMDBytes value, uint8_t kind) {
     JMDDocument *doc = (__bridge JMDDocument *)ctx;
-    [doc.fields addObject:@{@"key":string(key.data,key.length), @"value":string(value.data,value.length), @"kind":@(kind)}];
+    [doc.fields addObject:@{@"key":JMDString(key.data,key.length), @"value":JMDString(value.data,value.length), @"kind":@(kind)}];
 }
 
 static void append(void *ctx, const uint8_t *bytes, size_t len, uint32_t flags) {
     JMDDocument *doc = (__bridge JMDDocument *)ctx;
-    [doc.body appendAttributedString:[[NSAttributedString alloc] initWithString:string(bytes, len)
+    [doc.body appendAttributedString:[[NSAttributedString alloc] initWithString:JMDString(bytes, len)
         attributes:attributes(doc, flags)]];
 }
 
 static void fail(void *ctx, const uint8_t *bytes, size_t len) {
-    ((__bridge JMDDocument *)ctx).error = string(bytes, len);
+    ((__bridge JMDDocument *)ctx).error = JMDString(bytes, len);
 }
 
 static void copyText(void *ctx, const uint8_t *bytes, size_t len) {
-    [(__bridge NSMutableString *)ctx appendString:string(bytes, len)];
+    [(__bridge NSMutableString *)ctx appendString:JMDString(bytes, len)];
 }
 
 static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
                     size_t display, size_t source) {
     JMDHeading *item = [JMDHeading new];
-    item.title = string(bytes, len);
+    item.title = JMDString(bytes, len);
     item.level = level;
     item.display = display;
     item.source = source;
@@ -123,14 +111,24 @@ static JMDLoad *prepare(JMDDocument *doc, NSURL *url, NSString *edited) {
 @property(nonatomic) uint64_t ticket;
 @property(nonatomic) NSUInteger anchor;
 @property(nonatomic) NSRange selection;
-@property(nonatomic) BOOL source;
+@property(nonatomic) BOOL source, untitled, recovered, automatic;
+@property(nonatomic) JMDCheckpoint *checkpoint;
+@property(nonatomic) NSTimer *cacheTimer, *saveTimer;
+@property(nonatomic) NSString *cacheError, *saveError;
+@property(nonatomic) NSUInteger generation;
+@property(nonatomic) BOOL cached, checkpointing;
+@property(nonatomic) NSTimeInterval firstEdit, lastEdit;
 @end
 @implementation JMDTab
 - (instancetype)init {
     if ((self = [super init])) _state = jmd_create();
     return self;
 }
-- (void)dealloc { jmd_destroy(_state); }
+- (void)dealloc {
+    [_cacheTimer invalidate];
+    [_saveTimer invalidate];
+    jmd_destroy(_state);
+}
 @end
 
 static NSURL *fileKey(NSURL *url) {
@@ -156,7 +154,8 @@ static NSURL *fileKey(NSURL *url) {
     NSString *_format;
     NSOperationQueue *_writes;
     NSUInteger _projection, _edits;
-    BOOL _installing, _reviewing;
+    BOOL _installing, _reviewing, _groupReview;
+    __weak JMDTab *_writingTab;
     void (^_resolution)(BOOL);
 }
 
@@ -205,6 +204,7 @@ static NSURL *fileKey(NSURL *url) {
         if ([task.pendingKey isEqual:key]) return YES;
     }
     for (JMDTab *tab in _tabs) {
+        if (tab.untitled) continue;
         if (!tab.key) tab.key = fileKey(tab.url);
         if (![tab.key isEqual:key]) continue;
         if (_saving || _reviewing || _window.attachedSheet || _text.hasMarkedText) return YES;
@@ -255,8 +255,9 @@ static NSURL *fileKey(NSURL *url) {
                 JMDTab *tab = weakTab;
                 BOOL current = reader && tab && tab.ticket == ticket && tab.pending;
                 BOOL composing = current && reader->_tab == tab && reader.text.hasMarkedText;
-                if (current && (composing || (expected && (reader->_tab != tab || reader.home ||
-                        doc.revision != expected)))) {
+                BOOL replacing = current && tab == reader->_tab && !expected;
+                if (current && (composing || (replacing && reader.window.attachedSheet) ||
+                        (expected && (reader->_tab != tab || reader.home || doc.revision != expected)))) {
                     if (loaded) jmd_accept(NULL,ticket,loaded,0);
                     jmd_fail(tab.state,ticket);
                     [reader->_pending removeObjectIdenticalTo:tab];
@@ -276,6 +277,7 @@ static NSURL *fileKey(NSURL *url) {
                     if (jmd_fail(tab.state,ticket)) [reader showError:doc.error];
                     return;
                 }
+                [reader forgetDraft:tab];
                 tab.url = url;
                 tab.key = tab.pendingKey;
                 if (expected) doc.collapsed = tab.document.collapsed;
@@ -289,7 +291,7 @@ static NSURL *fileKey(NSURL *url) {
                 // Show the first usable window promptly. For a batch, avoid
                 // laying out intermediate tabs, or stealing focus after the
                 // user has selected a different document.
-                if (expected || !reader->_active || (reader->_activatePending && !reader->_pending.count &&
+                if (expected || replacing || !reader->_active || (reader->_activatePending && !reader->_pending.count &&
                         !reader.text.hasMarkedText && !reader.window.attachedSheet)) {
                     [reader displayTab:tab];
                     if (expected) [reader finishResolution:YES];
@@ -297,6 +299,138 @@ static NSURL *fileKey(NSURL *url) {
                     [reader rememberRecent:url];
                     [reader refreshTabs];
                 }
+            });
+        }
+    }];
+}
+
+
+// Untitled URLs are unique parsing anchors only. They never enter recents,
+// Finder, the folder tree, or a save operation as an overwrite target.
+static NSURL *draftURL(void) {
+    static NSUInteger counter;
+    NSString *name = ++counter == 1 ? @"未命名.md" : [NSString stringWithFormat:@"未命名 %lu.md",counter];
+    NSURL *root = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    return [root URLByAppendingPathComponent:name];
+}
+
+- (JMDReader *)draftWindow {
+    if (_window.attachedSheet || _text.hasMarkedText || _saving || _reviewing) { NSBeep(); return nil; }
+    if (!self.multiple && (_tab || _pending.count)) {
+        if ([NSApp.delegate isKindOfClass:JMDApplication.class])
+            return [(JMDApplication *)NSApp.delegate newReader];
+        NSBeep();
+        return nil;
+    }
+    return self;
+}
+- (void)newDocument:(id)sender {
+    JMDReader *target = self.draftWindow;
+    if (!target) return;
+    JMDTab *tab = [JMDTab new];
+    tab.url = draftURL();
+    tab.source = tab.untitled = YES;
+    tab.document = [JMDDocument new];
+    if (!target->_style) target->_style = [[JMDStyle alloc] initWithDefaults:target.defaults];
+    tab.document.style = target.style;
+    JMDLoad *loaded = prepare(tab.document,tab.url,@"");
+    if (!loaded || !jmd_accept(tab.state,jmd_begin(tab.state),loaded,0)) {
+        [target showError:tab.document.error ?: @"无法新建文档。"];
+        return;
+    }
+    target->_activatePending = NO;
+    [target->_tabs addObject:tab];
+    [target displayTab:tab];
+}
+
+- (void)scanRecovery:(NSNotification *)note {
+    __weak JMDReader *weak = self;
+    [JMDRecoveryEntry list:^(NSArray *entries, NSString *error) {
+        JMDReader *reader = weak;
+        if (!reader.window) return;
+        reader->_recoveryCount = entries.count;
+        reader->_welcome.recoveryCount = entries.count;
+    }];
+}
+- (void)recoverDocuments:(id)sender {
+    if (_window.attachedSheet || _saving || _reviewing || _text.hasMarkedText) return;
+    if (!_window) [self showHome:nil];
+    [JMDRecoveryEntry list:^(NSArray *entries, NSString *error) {
+        if (!self.window || self.window.attachedSheet) return;
+        self->_recoveryCount = self->_welcome.recoveryCount = entries.count;
+        if (!entries.count) {
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = error ?: @"没有待恢复的文档";
+            [alert beginSheetModalForWindow:self.window completionHandler:nil];
+            return;
+        }
+        [JMDRecoveryEntry choose:entries inWindow:self.window completion:^(JMDRecoveryEntry *entry, BOOL discard) {
+            [entry claim:^(JMDCheckpoint *lease, NSString *failure) {
+                if (!self.window || self.window.attachedSheet) return;
+                if (!lease) {
+                    [self scanRecovery:nil];
+                    [self editingError:failure];
+                    return;
+                }
+                if (discard) {
+                    [lease clear:^(NSString *message) {
+                        if (message && self.window) [self editingError:message];
+                        [NSNotificationCenter.defaultCenter postNotificationName:@"JMDRecoveryChanged" object:nil];
+                    }];
+                } else [self restoreEntry:entry lease:lease];
+            }];
+        }];
+    }];
+}
+- (BOOL)alreadyOpen:(NSURL *)url {
+    NSArray *readers = [NSApp.delegate isKindOfClass:JMDApplication.class]
+        ? [(JMDApplication *)NSApp.delegate readers] : @[self];
+    NSURL *key = fileKey(url);
+    for (JMDReader *reader in readers) {
+        for (JMDTab *tab in reader->_tabs) if (!tab.untitled && [fileKey(tab.url) isEqual:key]) return YES;
+        for (JMDTab *tab in reader->_pending) if ([fileKey(tab.pending) isEqual:key]) return YES;
+    }
+    return NO;
+}
+- (void)restoreEntry:(JMDRecoveryEntry *)entry lease:(JMDCheckpoint *)lease {
+    // Decode and project in memory. Never replace an existing file owner.
+    NSURL *url = entry.url ?: draftURL();
+    JMDDocument *doc = [JMDDocument new];
+    doc.style = _style;
+    doc.revision = entry.revision;
+    doc.bom = entry.bom;
+    [_loads addOperationWithBlock:^{
+        @autoreleasepool {
+            if (entry.url) doc.watch = [[JMDFileWatch alloc] initWithURL:url];
+            JMDLoad *loaded = prepare(doc,url,entry.edited);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                JMDTab *tab = [JMDTab new];
+                if (!loaded || !jmd_accept(tab.state,jmd_begin(tab.state),loaded,0)) {
+                    if (self.window) [self showError:doc.error ?: @"无法恢复文档，副本已保留。"];
+                    return;
+                }
+                if (!self.window) return;
+                BOOL detached = entry.url && [self alreadyOpen:entry.url];
+                JMDReader *target = self.draftWindow;
+                if (!target) return;
+                if (!target->_style) target->_style = doc.style;
+                tab.url = detached ? draftURL() : url;
+                tab.untitled = !entry.url || detached;
+                if (detached) {
+                    doc.watch = nil;
+                    doc.revision = 0;
+                }
+                tab.document = doc;
+                tab.editor = [[JMDSourceSession alloc] initWithOriginal:entry.original];
+                tab.editor.text = entry.edited;
+                [tab.editor changed:entry.edited];
+                tab.editor.needsPreview = detached;
+                tab.checkpoint = lease;
+                tab.cached = tab.recovered = tab.source = YES;
+                [target->_tabs addObject:tab];
+                target->_activatePending = NO;
+                [target displayTab:tab];
+                [NSNotificationCenter.defaultCenter postNotificationName:@"JMDRecoveryChanged" object:nil];
             });
         }
     }];
@@ -414,6 +548,7 @@ static NSURL *fileKey(NSURL *url) {
     [events addObserver:self selector:@selector(updateInset:) name:NSViewFrameDidChangeNotification object:_scroll.contentView];
     _scroll.contentView.postsFrameChangedNotifications = YES;
     _scroll.contentView.postsBoundsChangedNotifications = YES;
+    [events addObserver:self selector:@selector(scanRecovery:) name:@"JMDRecoveryChanged" object:nil];
     [events addObserver:self selector:@selector(updateWelcome:) name:@"JMDRecentChanged" object:_defaults];
     [events addObserver:self selector:@selector(settingsChanged:) name:JMDPreferencesChanged object:_defaults];
     [self applyColors];
@@ -422,6 +557,9 @@ static NSURL *fileKey(NSURL *url) {
 
 - (void)showHome:(id)sender {
     if (_text.hasMarkedText || _window.attachedSheet || _saving || _reviewing) { NSBeep(); return; }
+    [self presentHome];
+}
+- (void)presentHome {
     [self cancelLoads];
     if (!_window) {
         _style = [[JMDStyle alloc] initWithDefaults:_defaults];
@@ -430,6 +568,8 @@ static NSURL *fileKey(NSURL *url) {
     if (!_welcome) {
         _welcome = [JMDWelcome new];
         __weak JMDReader *weak = self;
+        _welcome.onNew = ^{ [weak newDocument:nil]; };
+        _welcome.onRecover = ^{ [weak recoverDocuments:nil]; };
         _welcome.onFile = ^{ [NSApp sendAction:@selector(choose:) to:NSApp.delegate from:weak]; };
         _welcome.onFolder = ^{ [weak chooseFolder:nil]; };
         _welcome.onRecent = ^(NSURL *url) { [weak openRelated:url]; };
@@ -446,6 +586,7 @@ static NSURL *fileKey(NSURL *url) {
     _workspace.currentURL = nil;
     [self updateWelcome:nil];
     [self layout];
+    [self scanRecovery:nil];
     [_window makeFirstResponder:_welcome];
     [_window makeKeyAndOrderFront:nil];
 }
@@ -523,6 +664,9 @@ static NSURL *fileKey(NSURL *url) {
 
 - (void)refreshTabs {
     [_header setTabs:self.multiple ? self.tabURLs : @[] current:self.currentIndex];
+    NSMutableIndexSet *untitled = [NSMutableIndexSet indexSet];
+    for (NSUInteger i=0; i<_tabs.count; i++) if (_tabs[i].untitled) [untitled addIndex:i];
+    [_header setUntitledTabs:untitled];
     [self updateSaveIndicator];
 }
 - (void)selectTab:(NSUInteger)index {
@@ -547,9 +691,13 @@ static NSURL *fileKey(NSURL *url) {
     NSUInteger index = [_tabs indexOfObjectIdenticalTo:tab];
     if (index == NSNotFound) return;
     BOOL active = _tab == tab;
+    [self forgetDraft:tab];
     [_tabs removeObjectAtIndex:index];
     if (!active) { [self refreshTabs]; return; }
-    if (_tabs.count) { [self selectTab:MIN(index,_tabs.count-1)]; return; }
+    // The closing sheet can still be attached during its completion.
+    // This approved transition must not go through selectTab's user guards.
+    _activatePending = NO;
+    if (_tabs.count) { [self displayTab:_tabs[MIN(index,_tabs.count-1)]]; return; }
     [self endReadingTools];
     _active = nil;
     _tab = nil;
@@ -558,7 +706,7 @@ static NSURL *fileKey(NSURL *url) {
     _text.editable = NO;
     _text.string = @"";
     [_outline setTitles:@[] levels:@[]];
-    [self showHome:nil];
+    [self presentHome];
 }
 - (void)rememberTab {
     if (!_tab || _home) return;
@@ -571,7 +719,10 @@ static NSURL *fileKey(NSURL *url) {
     _tab.source = _showingSource;
 }
 - (void)displayTab:(JMDTab *)tab {
-    if (!_window) [self createWindow];
+    if (!_window) {
+        [self createWindow];
+        [self scanRecovery:nil];
+    }
     if (_tab != tab) [self rememberTab];
     [_text breakUndoCoalescing];
     [self endReadingTools];
@@ -591,10 +742,10 @@ static NSURL *fileKey(NSURL *url) {
     __weak JMDDocument *owner = doc;
     doc.markup.imageReady = ^(NSRange range) { [weak pictureLoaded:range document:owner]; };
     _window.title = url.lastPathComponent;
-    _window.representedURL = url;
+    _window.representedURL = tab.untitled ? nil : url;
     _header.filename.stringValue = url.lastPathComponent;
-    _header.filename.toolTip = url.path;
-    _workspace.currentURL = url;
+    _header.filename.toolTip = tab.untitled ? @"选择「保存」指定文件位置" : url.path;
+    _workspace.currentURL = _window.representedURL;
     if (NSWidth(_canvas.bounds)<768) _treeVisible = NO;
     [_outline setTitles:[doc.headings valueForKey:@"title"] levels:[doc.headings valueForKey:@"level"]];
     [self installText];
@@ -606,9 +757,10 @@ static NSURL *fileKey(NSURL *url) {
     _text.selectedRange = tab.selection;
     [self scrollTo:tab.anchor];
     [self scrolled:nil];
-    [self rememberRecent:url];
-    doc.watch.onChange = ^{ [weak updateNotice]; };
+    if (!tab.untitled && !tab.recovered) [self rememberRecent:url];
+    doc.watch.onChange = ^{ [weak diskChanged]; };
     [doc.watch start:doc.revision];
+    if (tab.recovered) [doc.watch recheck];
     if (tab.editor.needsPreview) [self scheduleProjection];
 }
 - (void)rememberRecent:(NSURL *)url {
@@ -673,9 +825,15 @@ static NSURL *fileKey(NSURL *url) {
 
 - (void)settingsChanged:(NSNotification *)note {
     NSString *key = note.userInfo[@"key"];
+    if ([key isEqual:@"autoSaveMode"]) {
+        for (JMDTab *tab in _tabs) [self scheduleAutosave:tab];
+        [self updateSaveIndicator];
+        return;
+    }
     if ([key isEqual:@"multiTab"]) {
         [self cancelLoads];
         if (!self.multiple) {
+            for (JMDTab *tab in _tabs) if (tab != _tab) [self forgetDraft:tab];
             [_tabs removeAllObjects];
             if (_tab) [_tabs addObject:_tab];
         }
@@ -952,7 +1110,15 @@ static NSURL *fileKey(NSURL *url) {
         if (result == NSAlertFirstButtonReturn) {
             self->_resolution = next;
             [self writeToCopy:nil expected:tab.document.revision];
-        } else next(result == NSAlertThirdButtonReturn);
+        } else {
+            if (result == NSAlertThirdButtonReturn) {
+                // Another sheet can still cancel the batch. Keep a recovery
+                // copy, but never write declined edits to the original.
+                tab.saveError = @"上次关闭时已选择不保存，请手动保存以恢复自动写入。";
+                [self updateSaveIndicator];
+            }
+            next(result == NSAlertThirdButtonReturn);
+        }
     }];
 }
 + (void)reviewReaders:(NSArray<JMDReader *> *)readers keepingCurrent:(BOOL)keep completion:(void (^)(BOOL))done {
@@ -969,8 +1135,16 @@ static NSURL *fileKey(NSURL *url) {
                 (!keep || retained == reader->_tab);
         } copy]];
     }
+    // A discard in one window is provisional while a different window
+    // shows its sheet. Never autosave those edits between the two answers.
+    for (JMDReader *reader in readers) if (reader->_groupReview) { done(NO); return; }
+    for (JMDReader *reader in readers) reader->_groupReview = YES;
     [self reviewWindow:0 readers:readers keep:keep completion:^(BOOL ok) {
-        for (BOOL (^valid)(void) in validate) if (!valid()) { done(NO); return; }
+        for (BOOL (^valid)(void) in validate) if (!valid()) ok = NO;
+        for (JMDReader *reader in readers) {
+            reader->_groupReview = NO;
+            for (JMDTab *tab in reader->_tabs) [reader scheduleAutosave:tab];
+        }
         done(ok);
     }];
 }
@@ -1008,6 +1182,7 @@ static NSURL *fileKey(NSURL *url) {
     _notice = nil;
     _properties = nil;
     _findBar = nil;
+    [self clearApprovedDrafts];
     [_tabs removeAllObjects];
     _tab = nil;
     _panel = nil;
@@ -1076,7 +1251,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     JMDResolved *result = context;
     result->kind = kind;
     result->heading = index;
-    result->value = string(value.data,value.length);
+    result->value = JMDString(value.data,value.length);
 }
 
 - (BOOL)textView:(NSTextView *)view clickedOnLink:(id)link atIndex:(NSUInteger)charIndex {
@@ -1139,6 +1314,135 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     }
     _installing = NO;
 }
+
+- (NSInteger)autosaveMode {
+    NSInteger mode = [_defaults integerForKey:@"autoSaveMode"];
+    return mode >= 1 && mode <= 3 ? mode : 0;
+}
+- (NSString *)liveText:(JMDTab *)tab {
+    return _tab == tab && _showingSource && !_home ? _text.string.copy : tab.editor.text;
+}
+
+- (void)clearCheckpoint:(JMDTab *)tab {
+    [tab.cacheTimer invalidate];
+    tab.cacheTimer = nil;
+    tab.cached = NO;
+    tab.cacheError = nil;
+    JMDCheckpoint *lease = tab.checkpoint;
+    if (!lease) return;
+    NSUInteger generation = ++tab.generation;
+    __weak JMDReader *weak = self;
+    __weak JMDTab *weakTab = tab;
+    [lease clear:^(NSString *error) {
+        JMDTab *owner = weakTab;
+        if (owner && owner.generation == generation) {
+            owner.cacheError = error;
+            if (!error && owner.checkpoint == lease) owner.checkpoint = nil;
+            [weak updateSaveIndicator];
+        }
+        if (error) NSLog(@"JustMD: %@",error);
+    }];
+}
+- (void)forgetDraft:(JMDTab *)tab {
+    [tab.saveTimer invalidate];
+    tab.saveTimer = nil;
+    tab.firstEdit = tab.lastEdit = 0;
+    tab.untitled = tab.automatic = tab.recovered = NO;
+    tab.saveError = nil;
+    [self clearCheckpoint:tab];
+    tab.checkpoint = nil;
+}
+- (void)clearApprovedDrafts {
+    for (JMDTab *tab in _tabs) [self forgetDraft:tab];
+}
+
+// A bounded cadence also checkpoints continuous typing. A separate timer
+// below implements the user-selected policy for writing the actual file.
+- (void)scheduleCheckpoint:(JMDTab *)tab {
+    if (tab.cacheTimer || tab.checkpointing || !tab.editor.dirty) return;
+    __weak JMDReader *weak = self;
+    __weak JMDTab *weakTab = tab;
+    tab.cacheTimer = [NSTimer scheduledTimerWithTimeInterval:0.20 repeats:NO block:^(NSTimer *timer) {
+        JMDReader *reader = weak;
+        JMDTab *owner = weakTab;
+        if (!reader || !owner || timer != owner.cacheTimer) return;
+        owner.cacheTimer = nil;
+        if (reader->_tab == owner && reader.text.hasMarkedText) {
+            [reader scheduleCheckpoint:owner];
+            return;
+        }
+        if (!owner.editor.dirty) return;
+        if (!owner.checkpoint) owner.checkpoint = [JMDCheckpoint new];
+        NSUInteger generation = owner.generation;
+        owner.checkpointing = YES;
+        [owner.checkpoint writeURL:owner.untitled ? nil : owner.url
+            original:owner.untitled ? @"" : owner.editor.baseline text:[reader liveText:owner]
+            bom:owner.document.bom revision:owner.document.revision completion:^(NSString *error) {
+                JMDTab *current = weakTab;
+                if (!current) return;
+                current.checkpointing = NO;
+                if (generation != current.generation) {
+                    // Coalesce edits during slow I/O instead of queueing
+                    // a full copy of the document on every timer tick.
+                    if (current.checkpoint) [weak scheduleCheckpoint:current];
+                    return;
+                }
+                current.cached = !error;
+                current.cacheError = error;
+                [weak updateSaveIndicator];
+            }];
+    }];
+}
+- (BOOL)canAutosave:(JMDTab *)tab {
+    return self.autosaveMode && tab.editor.dirty && !tab.untitled && !tab.recovered && !tab.saveError &&
+        tab.document.watch && tab.document.watch.revision == tab.document.revision;
+}
+- (void)scheduleAutosave:(JMDTab *)tab {
+    [tab.saveTimer invalidate];
+    tab.saveTimer = nil;
+    if (_groupReview || ![self canAutosave:tab]) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    uint64_t delay = jmd_autosave_delay(self.autosaveMode,(now-tab.firstEdit)*1000,(now-tab.lastEdit)*1000);
+    if (delay == UINT64_MAX) return;
+    __weak JMDReader *weak = self;
+    __weak JMDTab *weakTab = tab;
+    tab.saveTimer = [NSTimer scheduledTimerWithTimeInterval:MAX(0.05,delay/1000.0) repeats:NO block:^(NSTimer *timer) {
+        JMDReader *reader = weak;
+        JMDTab *owner = weakTab;
+        if (!reader || !owner || timer != owner.saveTimer) return;
+        owner.saveTimer = nil;
+        if (reader->_groupReview || ![reader canAutosave:owner]) return;
+        if (reader.saving || reader->_reviewing || reader.window.attachedSheet || reader->_pending.count ||
+                (reader->_tab == owner && reader.text.hasMarkedText)) {
+            [reader scheduleAutosave:owner];
+            return;
+        }
+        [reader writeTab:owner copy:nil expected:owner.document.revision automatic:YES];
+    }];
+}
+- (void)trackChanges:(JMDTab *)tab {
+    BOOL timed = tab.firstEdit && tab.saveTimer && self.autosaveMode >= 2;
+    tab.generation++;
+    tab.automatic = tab.cached = NO;
+    if (tab.editor.dirty) {
+        tab.lastEdit = NSProcessInfo.processInfo.systemUptime;
+        if (!tab.firstEdit) tab.firstEdit = tab.lastEdit;
+        [self scheduleCheckpoint:tab];
+    } else {
+        tab.firstEdit = tab.lastEdit = 0;
+        tab.saveError = nil;
+        // Undo during a write can make the old baseline dirty again as
+        // soon as that snapshot commits. Let the completion decide.
+        if (_writingTab != tab) [self clearCheckpoint:tab];
+    }
+    if (!timed || !tab.editor.dirty) [self scheduleAutosave:tab];
+}
+- (void)diskChanged {
+    [self scheduleAutosave:_tab];
+    [self updateSaveIndicator];
+    [self updateNotice];
+}
+
 - (void)updateSaveIndicator {
     _window.documentEdited = self.hasChanges;
     if (!_home && _tab.url) {
@@ -1148,7 +1452,32 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     }
     NSMutableIndexSet *dirty = [NSMutableIndexSet indexSet];
     for (NSUInteger i=0;i<_tabs.count;i++) if (_tabs[i].editor.dirty) [dirty addIndex:i];
-    [_header setDirtyTabs:dirty saving:_saving dirty:self.dirty];
+    BOOL writing = _saving && _tab == _writingTab;
+    [_header setDirtyTabs:dirty saving:writing dirty:self.dirty];
+    NSString *label = nil, *hint = nil;
+    if (!writing) {
+        if (_tab.cacheError) {
+            label = @"缓存失败";
+            hint = _tab.cacheError;
+        } else if (_tab.recovered) {
+            label = @"恢复副本";
+            hint = @"请核对并手动保存，恢复的内容不会自动写入原文件。";
+        } else if (_tab.untitled) {
+            label = _tab.cached ? @"已缓存" : self.dirty ? @"未保存" : @"未命名";
+            hint = @"按 ⌘S 选择保存位置。草稿仅保存在本机恢复目录中。";
+        } else if (self.dirty && self.autosaveMode && ![self canAutosave:_tab]) {
+            label = @"自动保存已暂停";
+            hint = _tab.saveError ?: @"源文件已变化，请先核对后手动保存。";
+        } else if (self.dirty && self.autosaveMode) {
+            label = @"等待保存";
+            hint = @[@"",@"停笔后自动保存",@"首次修改后 3 分钟保存",@"首次修改后 5 分钟保存"][self.autosaveMode];
+        } else if (_tab.automatic) {
+            label = @"已自动保存";
+        } else if (_tab.cached) {
+            hint = @"恢复副本已缓存，按 ⌘S 保存到原文件。";
+        }
+    }
+    [_header setSaveLabel:label hint:hint];
 }
 - (void)updateStatistics {
     NSMutableString *format = [NSMutableString new];
@@ -1163,6 +1492,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     if (_tab.pending) [self cancelLoads];
     _edits++;
     [_tab.editor changed:_text.string];
+    [self trackChanges:_tab];
     [self updateSaveIndicator];
     [self updateNotice];
     if (!_text.hasMarkedText) [_findBar refresh];
@@ -1182,7 +1512,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 // Work on an immutable string without touching the typing storage or its
 // undo stack. Only the latest projection for the visible tab may publish.
 - (void)projectSource:(BOOL)switchToPreview {
-    if (_tab.pending || !_showingSource || _home || _text.hasMarkedText) return;
+    if (_tab.pending || _home || _text.hasMarkedText) return;
     NSUInteger request = ++_projection;
     NSString *snapshot = self.sourceText;
     NSURL *url = _tab.url;
@@ -1218,7 +1548,10 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
                 [owner updateStatistics];
                 [owner updateControls];
                 [owner scrolled:nil];
-                if (switchToPreview) [owner toggleSource:nil];
+                if (!owner.showingSource) {
+                    [owner rememberTab];
+                    [owner displayTab:tab];
+                } else if (switchToPreview) [owner toggleSource:nil];
             });
         }
     }];
@@ -1362,12 +1695,18 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 }
 - (void)chooseCopy {
     NSSavePanel *panel = [NSSavePanel savePanel];
-    panel.title = @"另存 Markdown 副本";
-    panel.message = @"请选择新文件名。当前窗口会继续编辑原文件，已有文件不会被覆盖。";
-    panel.directoryURL = _tab.url.URLByDeletingLastPathComponent;
-    NSString *name = _tab.url.lastPathComponent;
-    panel.nameFieldStringValue = [[name.stringByDeletingPathExtension stringByAppendingString:@" - 副本"]
-        stringByAppendingPathExtension:name.pathExtension];
+    if (_tab.untitled) {
+        panel.title = @"保存 Markdown 文档";
+        panel.message = @"请选择新文件名，已有文件不会被覆盖。";
+        panel.nameFieldStringValue = _tab.url.lastPathComponent;
+    } else {
+        panel.title = @"另存 Markdown 副本";
+        panel.message = @"请选择新文件名。当前窗口会继续编辑原文件，已有文件不会被覆盖。";
+        panel.directoryURL = _tab.url.URLByDeletingLastPathComponent;
+        NSString *name = _tab.url.lastPathComponent;
+        panel.nameFieldStringValue = [[name.stringByDeletingPathExtension stringByAppendingString:@" - 副本"]
+            stringByAppendingPathExtension:name.pathExtension];
+    }
     panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:@"md"],[UTType typeWithFilenameExtension:@"markdown"]];
     [panel beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
         if (response == NSModalResponseOK && panel.URL) [self writeToCopy:panel.URL expected:0];
@@ -1380,6 +1719,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
         [self finishResolution:NO];
         return;
     }
+    if (!copy && _tab.untitled) { [self chooseCopy]; return; }
     if (!copy && !self.dirty && expected == _active.revision) {
         // A clean tab may still have an ignored external revision. Check
         // explicitly without rewriting an unchanged file or its timestamp.
@@ -1389,42 +1729,84 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
             if (self->_active.watch != watch || self.home || self->_edits != serial ||
                 self.saving || self.window.attachedSheet || self.text.hasMarkedText) return;
             if (watch.revision != expected) [self showComparison:YES];
-            else [self finishResolution:YES];
+            else {
+                if (self->_tab.recovered) {
+                    self->_tab.recovered = NO;
+                    [self clearCheckpoint:self->_tab];
+                    [self updateSaveIndicator];
+                }
+                [self finishResolution:YES];
+            }
         }];
         return;
     }
-    [_text breakUndoCoalescing];
-    NSString *snapshot = self.sourceText;
+    [self writeTab:_tab copy:copy expected:expected automatic:NO];
+}
+- (void)writeTab:(JMDTab *)tab copy:(NSURL *)copy expected:(uint64_t)expected automatic:(BOOL)automatic {
+    if (!automatic) [_text breakUndoCoalescing];
+    NSString *snapshot = [self liveText:tab];
     _saving = YES;
+    _writingTab = tab;
     [self updateSaveIndicator];
     if (!_writes) {
         _writes = [NSOperationQueue new];
         _writes.maxConcurrentOperationCount = 1;
         _writes.qualityOfService = NSQualityOfServiceUserInitiated;
     }
-    JMDTab *tab = _tab;
-    JMDWriteSource(_writes,tab.url,snapshot,_active.bom,expected,copy,^(uint64_t revision, NSString *error) {
+    JMDWriteSource(_writes,tab.url,snapshot,tab.document.bom,expected,copy,^(uint64_t revision, NSString *error) {
         self->_saving = NO;
-        [self updateSaveIndicator];
-        if (!self.window || tab != self->_tab) { [self finishResolution:NO]; return; }
-        if (error) {
-            [self editingError:error];
-            [self finishResolution:NO];
-        } else if (copy) {
-            [self showCopyFeedback:copy];
-            [self finishResolution:NO];
-        } else if (!revision) {
-            [self showComparison:YES];
-        } else {
-            // More typing may have arrived after the snapshot was taken.
-            NSString *live = self.showingSource ? self.text.string : tab.editor.text;
-            [tab.editor saved:snapshot live:live];
-            if (self.showingSource) self.text.sourceLineBreak = tab.editor.lineBreak;
-            tab.document.revision = revision;
-            [tab.document.watch resetBaseline:revision];
+        self->_writingTab = nil;
+        if (!self.window || ![self->_tabs containsObject:tab]) { [self finishResolution:NO]; return; }
+        if (!tab.editor.dirty && (!revision || (copy && !tab.untitled))) [self clearCheckpoint:tab];
+        if (automatic && !revision) {
+            tab.saveError = error ?: @"源文件已变化，请核对后手动保存。";
+            [tab.document.watch recheck];
             [self updateSaveIndicator];
-            [self finishResolution:!tab.editor.dirty];
+            return;
         }
+        if (error || !revision || (copy && !tab.untitled)) {
+            [self updateSaveIndicator];
+            if (error) [self editingError:error];
+            else if (!revision) { [self showComparison:YES]; return; }
+            else [self showCopyFeedback:copy];
+            [self finishResolution:NO];
+            return;
+        }
+        // A successful first save promotes the same tab, including its
+        // live selection, IME and undo stack. No reload of the file.
+        BOOL firstSave = tab.untitled;
+        BOOL restored = tab.recovered;
+        if (firstSave) {
+            tab.url = copy;
+            tab.key = nil;
+            tab.untitled = NO;
+            self.window.title = copy.lastPathComponent;
+            self.window.representedURL = self.workspace.currentURL = copy;
+            self.header.filename.toolTip = copy.path;
+            tab.document.watch = [[JMDFileWatch alloc] initWithURL:copy];
+            __weak JMDReader *weak = self;
+            tab.document.watch.onChange = ^{ [weak diskChanged]; };
+            [tab.document.watch start:revision];
+        }
+        if (firstSave || restored) [self rememberRecent:tab.url];
+        // The snapshot can differ from the live editor by the time the
+        // disk worker completes, even if the user has just undone an edit.
+        [tab.editor saved:snapshot live:[self liveText:tab]];
+        if (tab == self->_tab && self.showingSource) self.text.sourceLineBreak = tab.editor.lineBreak;
+        tab.document.revision = revision;
+        tab.recovered = NO;
+        tab.saveError = nil;
+        tab.firstEdit = 0;
+        [self trackChanges:tab];
+        tab.automatic = automatic && !tab.editor.dirty;
+        [tab.document.watch resetBaseline:revision];
+        if (firstSave) {
+            [self refreshTabs];
+            tab.editor.needsPreview = YES;
+            [self projectSource:NO];
+        }
+        [self updateSaveIndicator];
+        if (!automatic) [self finishResolution:!tab.editor.dirty];
     });
 }
 - (void)showCopyFeedback:(NSURL *)url {

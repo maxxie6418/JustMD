@@ -1,9 +1,7 @@
 #import "Editing.h"
 #import "Core.h"
 
-@implementation JMDSourceSession {
-    NSString *_baseline;
-}
+@implementation JMDSourceSession
 - (instancetype)initWithOriginal:(NSString *)original {
     if ((self = [super init])) {
         _undo = [NSUndoManager new];

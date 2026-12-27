@@ -59,6 +59,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
         if ([key isEqual:@"palette"]) entry.image = [JMDStyle swatch:i];
     }
 }
+- (void)autosaveOptions:(NSMenu *)menu {
+    [self options:submenu(menu,@"自动保存") key:@"autoSaveMode"
+        labels:@[@"关闭",@"修改即存",@"每 3 分钟",@"每 5 分钟"] values:nil current:self.autosaveMode];
+}
 - (void)themeOptions:(NSMenu *)menu {
     [self options:submenu(menu,@"主题配色") key:@"palette" labels:JMDStyle.names values:nil current:self.style.theme];
     [self options:submenu(menu,@"文档字体") key:@"family" labels:@[@"跟随主题",@"系统字体",@"宋体",@"等宽"]
@@ -78,6 +82,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
 - (NSMenu *)menuForCommand:(JMDCommand)command {
     NSMenu *menu = [NSMenu new];
     if (command == JMDFiles) {
+        item(menu,@"新建文档",self,@selector(newDocument:),@"n");
         if (!self.home) item(menu,@"首页",self,@selector(showHome:),@"H");
         else if (self.tabURLs.count) item(menu,@"返回文档",self,@selector(resumeDocument:),nil);
         item(menu,@"打开文件…",NSApp.delegate,@selector(choose:),@"o");
@@ -93,10 +98,13 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
             item(recent,@"清除最近记录",self,@selector(clearRecent:),nil);
         } else item(recent,@"暂无最近文档",nil,nil,nil);
         item(menu,@"打开文件夹…",self,@selector(chooseFolder:),nil);
+        NSUInteger count = self.recoveryCount;
+        NSString *recover = count ? [NSString stringWithFormat:@"恢复未保存的文档（%lu）",count] : @"恢复未保存的文档…";
+        item(menu,recover,self,@selector(recoverDocuments:),nil);
         [menu addItem:NSMenuItem.separatorItem];
         if (!self.home) {
             item(menu,@"保存",self,@selector(saveDocument:),@"s");
-            item(menu,@"另存为副本…",self,@selector(saveDocumentAs:),@"S");
+            item(menu,self.window.representedURL ? @"另存为副本…" : @"保存到…",self,@selector(saveDocumentAs:),@"S");
             item(menu,@"拷贝 Markdown 源码",self,@selector(copySource:),@"C");
             [menu addItem:NSMenuItem.separatorItem];
         }
@@ -111,6 +119,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
     } else if (command == JMDPreferences) {
         [self options:submenu(menu,@"文档打开方式") key:@"multiTab" labels:@[@"单文档",@"多标签"]
                 values:nil current:self.multiple];
+        [self autosaveOptions:menu];
         [self toggle:menu title:@"首页显示最近文档" key:@"hideRecent" inverted:YES];
         [menu addItem:NSMenuItem.separatorItem];
         item(menu,@"主题风格…",self,@selector(toggleAppearance:),@",").state = self.appearanceOpen;
@@ -120,6 +129,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
         if (command == JMDMore) {
             [self options:submenu(menu,@"文档打开方式") key:@"multiTab" labels:@[@"单文档",@"多标签"]
                     values:nil current:self.multiple];
+            [self autosaveOptions:menu];
         }
         if (self.home) {
             item(menu,@"文档树",self,@selector(toggleTree:),@"b").state = !self.workspace.hidden;

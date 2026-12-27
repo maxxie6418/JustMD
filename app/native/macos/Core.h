@@ -43,6 +43,21 @@ JMDLoad *jmd_edited(const char *path, JMDBytes edited, bool bom,
 // A non-null copy destination is create-only and leaves the source untouched.
 uint64_t jmd_save_source(const char *path, JMDBytes edited, bool bom,
     uint64_t expected, const char *copy_or_null, void *context, TextCallback error);
+// Owned recovery lease. New records use a null id, unnamed drafts a null
+// path, empty original and zero revision. Release never discards a snapshot.
+typedef struct JMDRecovery JMDRecovery;
+// Elapsed times in ms. Returns UINT64_MAX when disabled, 0 when due.
+uint64_t jmd_autosave_delay(uint8_t mode, uint64_t first_ms, uint64_t last_ms);
+JMDRecovery *jmd_recovery_claim(const char *directory, const char *id_or_null, void *, TextCallback error);
+void jmd_recovery_release(JMDRecovery *);
+bool jmd_recovery_put(const JMDRecovery *, const char *path_or_null, JMDBytes original,
+    JMDBytes edited, bool bom, uint64_t revision, void *, TextCallback error);
+bool jmd_recovery_clear(const JMDRecovery *, void *, TextCallback error);
+bool jmd_recovery_list(const char *directory, void *,
+    void (*entry)(void *, JMDBytes id, JMDBytes path), TextCallback error);
+bool jmd_recovery_read(const JMDRecovery *, void *,
+    void (*data)(void *, JMDBytes path, JMDBytes original, JMDBytes edited, bool bom,
+        uint64_t revision), TextCallback error);
 // Read before jmd_accept consumes the snapshot. Tags (kind 1) are newline-separated.
 uint64_t jmd_metadata(const JMDLoad *, void *, void (*)(void *, JMDBytes, JMDBytes, uint8_t));
 // Worker-safe. A zero revision signals an error. Pass the original Markdown to compare.

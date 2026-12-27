@@ -24,6 +24,17 @@ pub struct Draft {
 }
 
 impl Draft {
+    pub fn recovered(original: String) -> Self {
+        Self {
+            original: Some(original),
+            revision: None,
+        }
+    }
+
+    pub fn original(&self, doc: &ReadingDocument) -> String {
+        self.original.clone().unwrap_or_else(|| doc.source())
+    }
+
     pub fn dirty(&self) -> bool {
         self.original.is_some()
     }
@@ -123,6 +134,115 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             format!("\u{feff}{}", doc.source())
         );
+    }
+
+    #[test]
+    fn recovered_then_reset_then_undone_requires_a_manual_save() {
+        use crate::safety::{Mode, Protection};
+        use justmd_native::Recovery;
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("初稿.md");
+        fs::write(&path, "").unwrap();
+        let rev = file_revision(&path).unwrap();
+        let lease = Recovery::claim(&dir.path().join("cache"), None).unwrap();
+        lease.put(Some(&path), "", "未保存", false, rev).unwrap();
+        let restored = ReadingDocument::edited(&path, "", "未保存", false, rev).unwrap();
+        let mut draft = Draft::recovered(String::new());
+        let mut p = Protection::recovered(false, lease);
+        let clean = draft.project(&restored, "").unwrap().unwrap();
+        assert!(!draft.dirty());
+        p.clear().unwrap();
+        let dirty = draft.project(&clean, "未保存").unwrap().unwrap();
+        assert!(draft.dirty());
+        p.schedule.changed(Instant::now());
+        assert!(p.autosave(Mode::OnChange).is_none());
+        assert!(p.schedule.backup().is_some());
+        draft.write(&dirty, rev, None).unwrap();
+        p.saved();
+        p.schedule.changed(Instant::now());
+        assert!(p.autosave(Mode::OnChange).is_some());
+    }
+
+    #[test]
+    fn recovered_document_keeps_the_previous_disk_baseline_even_after_deletion() {
+        use crate::safety::{Cache, Mode, Protection};
+        use justmd_native::{Recovery, RecoveryData};
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = dir.path().join("恢复");
+        let path = dir.path().join("提案.md");
+        fs::write(&path, "\u{feff}旧文\r\n第二行\n").unwrap();
+        let doc = ReadingDocument::open(&path).unwrap();
+        let original = doc.source();
+        let checkpoint = RecoveryData {
+            path: Some(path.clone()),
+            edited: "草案\r第二行\r".into(),
+            original: Draft::default().original(&doc),
+            bom: doc.bom(),
+            revision: doc.revision,
+        };
+        let cache = Cache::start(Some(cache_dir.clone()), || {});
+        let mut p = Protection::default();
+        cache.queue(&mut p, checkpoint);
+        assert!(
+            !cache
+                .reports
+                .recv_timeout(Duration::from_secs(4))
+                .unwrap()
+                .failed
+        );
+        drop(p);
+        fs::remove_file(&path).unwrap();
+
+        let next = Cache::start(Some(cache_dir.clone()), || {});
+        let entry = next
+            .startup
+            .recv_timeout(Duration::from_secs(4))
+            .unwrap()
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(entry.path.as_deref(), Some(path.as_path()));
+        let lease = Recovery::claim(&cache_dir, Some(&entry.id)).unwrap();
+        let data = lease.read().unwrap();
+        assert!(data.bom);
+        assert_eq!(data.revision, doc.revision);
+        assert_eq!(data.original, original);
+        assert_eq!(data.edited, "草案\r\n第二行\n");
+        let restored =
+            ReadingDocument::edited(&path, &data.edited, &data.edited, data.bom, data.revision)
+                .unwrap();
+        let mut draft = Draft::recovered(data.original);
+        assert_eq!(draft.original(&restored), original);
+        let mut p = Protection::recovered(false, lease);
+        p.schedule.ensure_started(Instant::now());
+        assert!(p.autosave(Mode::OnChange).is_none());
+        assert!(p.schedule.backup().is_some());
+        assert!(matches!(
+            draft.write(&restored, draft.baseline(&restored), None),
+            Err(SaveError::Conflict)
+        ));
+        assert!(!path.exists());
+        fs::write(&path, "其他修改").unwrap();
+        assert!(matches!(
+            draft.write(&restored, draft.baseline(&restored), None),
+            Err(SaveError::Conflict)
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "其他修改");
+        assert!(draft.dirty());
+        let copy = dir.path().join("副本.md");
+        draft
+            .write(&restored, draft.baseline(&restored), Some(&copy))
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&copy).unwrap(),
+            "\u{feff}草案\r\n第二行\n"
+        );
+        assert!(draft.dirty());
+        p.clear().unwrap();
+        assert!(Recovery::list(&cache_dir).unwrap().is_empty());
     }
 
     #[test]

@@ -27,12 +27,17 @@
 @property(nonatomic, readonly) JMDStyle *style;
 @property(nonatomic, readonly) NSUserDefaults *defaults;
 @property(nonatomic, copy) void (^didClose)(JMDReader *);
+@property(nonatomic, readonly) NSUInteger recoveryCount;
+@property(nonatomic, readonly) NSInteger autosaveMode;
+- (void)clearApprovedDrafts;
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults;
 - (void)openURL:(NSURL *)url;
 - (void)openRelated:(NSURL *)url;
 - (BOOL)activateURL:(NSURL *)url;
 - (void)selectTab:(NSUInteger)index;
 - (void)closeTab:(NSUInteger)index;
+- (void)newDocument:(id)sender;
+- (void)recoverDocuments:(id)sender;
 - (void)showHome:(id)sender;
 - (void)resumeDocument:(id)sender;
 - (void)toggleAppearance:(id)sender;
@@ -61,10 +66,13 @@
 @interface JMDApplication : NSObject <NSApplicationDelegate>
 @property(nonatomic, readonly) NSArray<JMDReader *> *readers;
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults;
+- (JMDReader *)newReader;
 - (void)open:(NSURL *)url replacing:(JMDReader *)target;
 - (void)choose:(id)sender;
 - (void)openInNewWindow:(id)sender;
 - (void)openFiles:(NSArray<NSURL *> *)files from:(JMDReader *)target;
+- (void)newDocument:(id)sender;
+- (void)recoverDocuments:(id)sender;
 - (void)showHome:(id)sender;
 - (void)closeCurrent:(id)sender;
 - (void)cycleTabs:(id)sender;

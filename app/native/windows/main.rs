@@ -21,6 +21,9 @@ mod offsets;
 mod preferences;
 #[cfg(any(windows, test))]
 mod recent;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod safety;
 #[cfg(windows)]
 mod text;
 #[cfg(windows)]

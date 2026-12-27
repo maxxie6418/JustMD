@@ -138,7 +138,8 @@ fn lines(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-fn restore_endings(original: &str, edited: &str) -> Result<String, String> {
+/// Restore disk line endings before checkpointing RichEdit's normalized text.
+pub fn restore_endings(original: &str, edited: &str) -> Result<String, String> {
     if original.len() as u64 > FILE_LIMIT || edited.len() as u64 > FILE_LIMIT {
         return Err(TOO_LARGE.into());
     }

@@ -32,7 +32,7 @@ npm run package:mac
 
 构建使用本机架构。应用位于 `target/release/bundle/macos/JustMD.app`，安装镜像位于 `target/release/bundle/dmg/`。默认使用本地临时签名。对外分发前请配置 Developer ID 签名和 Apple 公证。
 
-支持从 Finder 打开 `.md` 和 `.markdown` 文件。当前 Mac 版可以导出 HTML，尚未接入离线 HTML 阅读和 PDF 导出。
+支持从 Finder 打开 `.md` 和 `.markdown` 文件。Mac 版保留 Markdown 导出 HTML，PDF 导出目前仅在 Windows 提供。
 
 请先把应用拖到「应用程序」再运行。打包版启动时检查 GitHub Releases，发现新版本后「关于」会变为「有更新」。也可以在「关于」中手动检查。下载并验签后，点击「安装并重启」。所有窗口都需要先保存修改并处理外部冲突。
 

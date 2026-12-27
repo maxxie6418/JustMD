@@ -27,13 +27,6 @@ export interface OpenedDocument extends DocumentInfo {
   watchError: string | null;
 }
 
-export interface HtmlDocument {
-  kind: "html";
-  id: number;
-  name: string;
-  path: string;
-}
-
 export interface DocumentTab {
   id: number;
   name: string;
@@ -42,7 +35,7 @@ export interface DocumentTab {
 }
 
 export interface DocumentSelection {
-  document: OpenedDocument | HtmlDocument | null;
+  document: OpenedDocument | null;
   tabs: DocumentTab[];
   focusedExisting?: boolean;
   errors?: string[];

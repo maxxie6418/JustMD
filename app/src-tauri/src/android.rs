@@ -14,20 +14,13 @@ use tauri::{AppHandle, Emitter, Manager, Url};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
 
+use crate::android_attachment::{Format, first_supported};
 use crate::android_reading_memory::{self, ReadingMemory};
 
 const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Default)]
-struct PendingAttachment(Mutex<Option<Url>>);
-
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Format {
-    Markdown,
-    Text,
-    Html,
-}
+struct PendingAttachment(Mutex<Vec<Url>>);
 
 #[derive(Serialize)]
 struct Attachment {
@@ -43,12 +36,9 @@ async fn pick_attachment(app: AppHandle) -> Result<Option<Attachment>, String> {
         app.dialog()
             .file()
             .set_title("打开文件")
-            .add_filter(
-                "Markdown、TXT、HTML",
-                &["md", "markdown", "txt", "html", "htm"],
-            )
+            .add_filter("Markdown、TXT", &["md", "markdown", "txt"])
             .blocking_pick_file()
-            .map(|file| read_attachment(&app, file))
+            .map(|file| read_attachment(&app, [file]))
             .transpose()
     })
     .await
@@ -57,45 +47,40 @@ async fn pick_attachment(app: AppHandle) -> Result<Option<Attachment>, String> {
 
 #[tauri::command]
 async fn receive_attachment(app: AppHandle) -> Result<Option<Attachment>, String> {
-    let uri = app
-        .state::<PendingAttachment>()
-        .0
-        .lock()
-        .map_err(|_| "无法取得附件。")?
-        .take();
-    let Some(uri) = uri else { return Ok(None) };
-    tauri::async_runtime::spawn_blocking(move || read_attachment(&app, FilePath::Url(uri)))
-        .await
-        .map(Some)
-        .map_err(|_| "无法打开附件。")?
-        .transpose()
+    let urls = {
+        let state = app.state::<PendingAttachment>();
+        let mut pending = state.0.lock().map_err(|_| "无法取得附件。")?;
+        std::mem::take(&mut *pending)
+    };
+    if urls.is_empty() {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        read_attachment(&app, urls.into_iter().map(FilePath::Url))
+    })
+    .await
+    .map(Some)
+    .map_err(|_| "无法打开附件。")?
+    .transpose()
 }
 
-fn read_attachment(app: &AppHandle, file: FilePath) -> Result<Attachment, String> {
-    let (name, mime) = match &file {
-        FilePath::Path(path) => (file_name(path), None),
-        FilePath::Url(uri) if uri.scheme() == "content" => {
-            let (name, mime) = content_metadata(uri).unwrap_or_default();
-            (name.or_else(|| file_name(Path::new(uri.path()))), mime)
-        }
-        FilePath::Url(_) => return Err("请选择本地附件。".into()),
-    };
-    let extension = name
-        .as_deref()
-        .and_then(|name| Path::new(name).extension())
-        .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase);
-    let (format, fallback_name) = match (extension.as_deref(), mime.as_deref()) {
-        (Some("md" | "markdown"), _) | (None, Some("text/markdown" | "text/x-markdown")) => {
-            (Format::Markdown, "附件.md")
-        }
-        (Some("txt"), _) | (None, Some("text/plain")) => (Format::Text, "附件.txt"),
-        (Some("html" | "htm"), _) | (None, Some("text/html")) => (Format::Html, "附件.html"),
-        _ => return Err("请选择 Markdown、TXT 或 HTML 附件。".into()),
-    };
-    let name = name
-        .filter(|_| extension.is_some())
-        .unwrap_or_else(|| fallback_name.into());
+fn read_attachment(
+    app: &AppHandle,
+    files: impl IntoIterator<Item = FilePath>,
+) -> Result<Attachment, String> {
+    let candidates = files.into_iter().filter_map(|file| {
+        let (name, mime) = match &file {
+            FilePath::Path(path) => (file_name(path), None),
+            FilePath::Url(uri) if uri.scheme() == "content" => {
+                let (name, mime) = content_metadata(uri).unwrap_or_default();
+                (name.or_else(|| file_name(Path::new(uri.path()))), mime)
+            }
+            FilePath::Url(_) => return None,
+        };
+        Some((file, name, mime))
+    });
+    let (file, name, format) =
+        first_supported(candidates).ok_or("请选择本地 Markdown 或 TXT 附件。")?;
     let mut options = OpenOptions::new();
     options.read(true);
     let mut bytes = Vec::new();
@@ -113,7 +98,7 @@ fn read_attachment(app: &AppHandle, file: FilePath) -> Result<Attachment, String
         Format::Markdown => {
             DocumentSession::new(PathBuf::from(&name), decode_markdown(bytes)?).render_search_html()
         }
-        Format::Text | Format::Html => decode_attachment_text(&bytes)?,
+        Format::Text => decode_attachment_text(&bytes)?,
     };
     Ok(Attachment {
         id,
@@ -286,10 +271,10 @@ pub fn run() {
         .expect("failed to start JustMD")
         .run(|app, event| {
             if let tauri::RunEvent::Opened { urls } = event
-                && let Some(uri) = urls.into_iter().next()
+                && !urls.is_empty()
                 && let Ok(mut pending) = app.state::<PendingAttachment>().0.lock()
             {
-                *pending = Some(uri);
+                *pending = urls;
                 drop(pending);
                 let _ = app.emit("attachment-opened", ());
             }

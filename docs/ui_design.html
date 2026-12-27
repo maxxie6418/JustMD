@@ -1443,13 +1443,6 @@
                       <a href="ms-settings:defaultapps" aria-label="打开 Windows 默认应用以设置 .md">打开 Windows 默认应用</a>
                     </div>
                   </details>
-                  <details class="prototype-association" name="default-file-type">
-                    <summary class="preference-row"><span>HTML（.html）</span><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 6 4 4 4-4"/></svg></summary>
-                    <div class="prototype-association-body">
-                      <p>在 Windows 的「设置 → 应用 → 默认应用」中搜索 .html，再选择默认应用。</p>
-                      <a href="ms-settings:defaultapps" aria-label="打开 Windows 默认应用以设置 .html">打开 Windows 默认应用</a>
-                    </div>
-                  </details>
                 </section>
                 <section class="preference-group" aria-labelledby="pref-extensions">
                   <h3 id="pref-extensions">扩展</h3>
@@ -6481,8 +6474,17 @@
     const singlePicker = document.getElementById('single-file-picker');
     try { state.multiTab = localStorage.getItem(documentOpenModeKey) === 'tabs'; } catch {}
     syncDocumentOpenMode();
-    async function openLocalFiles(files) {
-      if (!files.length) return;
+    async function openLocalFiles(selectedFiles) {
+      if (!selectedFiles.length) return;
+      const files = selectedFiles.filter(file => /\.(md|markdown|txt)$/i.test(file.name));
+      if (!files.length) {
+        showToast('请选择 Markdown 或 TXT 文档', '', 'attention');
+        return;
+      }
+      if (!state.multiTab && files.length > 1) {
+        showToast('单文档模式请一次打开一个文件', '', 'attention');
+        return;
+      }
       try {
         const ids = await Promise.all(files.map(readLocalDocument));
         if (state.multiTab) {
@@ -6525,12 +6527,7 @@
       if (!hasDraggedFiles(event)) return;
       event.preventDefault();
       clearFileDrop();
-      const files = Array.from(event.dataTransfer.files);
-      if (!files.every(file => /\.(md|markdown|txt)$/i.test(file.name))) {
-        showToast('请选择 Markdown 文档', '', 'attention');
-      } else if (!state.multiTab && files.length > 1) {
-        showToast('单文档模式请一次拖入一个文件', '', 'attention');
-      } else void openLocalFiles(files);
+      void openLocalFiles(Array.from(event.dataTransfer.files));
     });
     window.addEventListener('blur', clearFileDrop);
     function openPrototypeFile() {

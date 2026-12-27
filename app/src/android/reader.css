@@ -89,10 +89,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 #match-count { padding-inline: 4px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 ::highlight(justmd-matches) { background: #fbe4a5; color: #35280b; }
 ::highlight(justmd-current) { background: #f5bf5f; color: #35280b; }
-.reading-area { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; }
-.reading-scroll, .html-frame { width: 100%; min-height: 0; border: 0; }
-.reading-scroll { overflow: auto; overscroll-behavior: contain; scrollbar-width: none; overflow-anchor: none; }
-.html-frame { position: absolute; inset: 0 auto auto 0; height: 100%; transform-origin: top left; }
+.reading-area { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.reading-scroll { width: 100%; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; overflow-anchor: none; }
 .document {
   max-width: 72ch;
   margin-inline: auto;
@@ -151,9 +149,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   font-size: 14px;
   font-weight: 650;
 }
-.html-modes { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--tint); }
-.html-modes button { min-width: 48px; min-height: 38px; padding: 0 7px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 14px; }
-.html-modes button[aria-pressed="true"] { background: var(--paper); color: var(--accent); box-shadow: 0 1px 3px #28463720; font-weight: 650; }
 .notice {
   position: fixed;
   inset: auto auto calc(70px + env(safe-area-inset-bottom)) 50%;

@@ -4,7 +4,6 @@ mod disk_state;
 mod documents;
 #[cfg(windows)]
 mod export_pdf;
-mod offline_html;
 #[cfg(all(windows, target_arch = "x86_64", feature = "portable"))]
 pub mod portable_update;
 mod recent_documents;
@@ -14,7 +13,6 @@ mod workspace;
 #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
 pub use app_update::*;
 pub use documents::*;
-pub use offline_html::*;
 pub use recent_documents::*;
 pub use window_sessions::{WindowSessions, release_window_session};
 pub use workspace::*;

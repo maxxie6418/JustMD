@@ -28,8 +28,7 @@
     "active": true,
     "icon": ["icons/icon.ico", "icons/icon.png"],
     "fileAssociations": [
-      { "ext": ["md", "markdown"], "name": "JustMD Markdown", "role": "Editor" },
-      { "ext": ["html", "htm"], "name": "JustMD HTML", "role": "Viewer" }
+      { "ext": ["md", "markdown"], "name": "JustMD Markdown", "role": "Editor" }
     ]
   }
 }

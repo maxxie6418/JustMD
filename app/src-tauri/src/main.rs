@@ -26,9 +26,6 @@ fn main() {
         commands::document_resources::read_wiki_note,
         commands::document_resources::open_wiki_note,
         commands::open_workspace_document,
-        commands::show_offline_html,
-        commands::position_offline_html,
-        commands::hide_offline_html,
         commands::set_document_tab_mode,
         commands::activate_document_tab,
         commands::close_document_tab,
@@ -71,7 +68,8 @@ fn main() {
         .manage(sessions)
         .setup(|_app| {
             #[cfg(windows)]
-            if let Some(window) = _app.get_window("main") {
+            if let Some(main) = _app.get_webview_window("main") {
+                let window = main.as_ref().window();
                 placement::restore(&window);
                 window.show()?;
             }

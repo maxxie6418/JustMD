@@ -18,7 +18,6 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use super::disk_state::{ActiveWatch, ConflictStatus, DiskState, DocumentStatus};
-use super::offline_html::{canonical_html, is_html};
 use super::recent_documents::{RecentDocument, RecentDocuments, RecentPath};
 use super::window_sessions::{WindowSessions, window_session};
 
@@ -28,8 +27,12 @@ pub mod document_storage;
 #[path = "document_resources.rs"]
 pub mod document_resources;
 
-pub(super) fn supports_readable_path(path: &Path) -> bool {
-    supports_markdown_path(path) || (cfg!(windows) && is_html(path))
+pub(super) fn is_startup_file(path: &Path) -> bool {
+    supports_markdown_path(path) && path.is_file()
+}
+
+fn markdown_paths(paths: &[PathBuf]) -> impl Iterator<Item = &PathBuf> {
+    paths.iter().filter(|path| supports_markdown_path(path))
 }
 
 #[derive(Default)]
@@ -52,7 +55,7 @@ impl DocumentsState {
     pub(super) fn draft_id(&self, key: &Path) -> Result<Option<u64>, String> {
         let documents = self.documents.lock().map_err(|_| "文档会话暂不可用。")?;
         Ok(match documents.document_at(key) {
-            Some(ActiveDocument::Markdown(doc)) if doc.draft => Some(doc.id),
+            Some(doc) if doc.draft => Some(doc.id),
             _ => None,
         })
     }
@@ -71,10 +74,10 @@ impl DroppedDocument {
         if paths.is_empty() {
             return Ok(None);
         }
-        if !paths.iter().all(|path| supports_readable_path(path)) {
-            return Err("请选择受支持的文档文件。");
+        self.paths.extend(markdown_paths(paths).cloned());
+        if self.paths.is_empty() {
+            return Err("请选择 .md 或 .markdown 文件。");
         }
-        self.paths.extend_from_slice(paths);
         Ok(Some(self.sequence))
     }
 
@@ -92,14 +95,17 @@ impl DroppedDocument {
 #[derive(Default)]
 struct OpenDocuments {
     next_id: u64,
-    active: Option<ActiveDocument>,
-    inactive: HashMap<PathBuf, ActiveDocument>,
+    active: Option<Box<MarkdownDocument>>,
+    inactive: HashMap<PathBuf, Box<MarkdownDocument>>,
     tabs: Option<Vec<PathBuf>>,
 }
 
 impl OpenDocuments {
-    fn sessions(&self) -> impl Iterator<Item = &ActiveDocument> {
-        self.active.iter().chain(self.inactive.values())
+    fn sessions(&self) -> impl Iterator<Item = &MarkdownDocument> {
+        self.active
+            .iter()
+            .chain(self.inactive.values())
+            .map(Box::as_ref)
     }
 }
 
@@ -116,14 +122,14 @@ impl DocumentsState {
         if documents
             .iter()
             .flat_map(|window| window.sessions())
-            .any(ActiveDocument::has_conflict)
+            .any(MarkdownDocument::has_conflict)
         {
             return Err("仍有文档存在外部修改冲突。请先处理冲突，再安装更新。".into());
         }
         if documents
             .iter()
             .flat_map(|window| window.sessions())
-            .any(ActiveDocument::dirty)
+            .any(MarkdownDocument::dirty)
         {
             return Err("仍有文档包含未保存的修改。请先保存文档，再安装更新。".into());
         }
@@ -136,15 +142,6 @@ enum TabClose {
     Closed { active_changed: bool },
 }
 
-enum ActiveDocument {
-    Markdown(Box<MarkdownDocument>),
-    Html {
-        id: u64,
-        key: PathBuf,
-        path: PathBuf,
-    },
-}
-
 struct MarkdownDocument {
     id: u64,
     key: PathBuf,
@@ -154,31 +151,17 @@ struct MarkdownDocument {
 }
 
 #[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(tag = "kind", rename = "markdown", rename_all = "camelCase")]
 pub struct OpenedDocument {
     id: u64,
     name: String,
     path: String,
-    #[serde(flatten)]
-    content: OpenedContent,
-}
-
-#[derive(serde::Serialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
-enum OpenedContent {
-    Markdown {
-        version: u64,
-        draft: bool,
-        format: DocumentFormat,
-        status: DocumentStatus,
-        preview: PreviewLayout,
-        watch_error: Option<String>,
-    },
-    Html,
+    version: u64,
+    draft: bool,
+    format: DocumentFormat,
+    status: DocumentStatus,
+    preview: PreviewLayout,
+    watch_error: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -202,29 +185,24 @@ pub struct DocumentSelection {
 }
 
 impl OpenDocuments {
-    fn activate(&mut self, document: ActiveDocument) {
+    fn activate(&mut self, document: Box<MarkdownDocument>) {
         if let Some(tabs) = &mut self.tabs
-            && !tabs.iter().any(|key| key == document.key())
+            && !tabs.contains(&document.key)
         {
-            tabs.push(document.key().to_owned());
+            tabs.push(document.key.clone());
         }
         if let Some(previous) = self.active.replace(document)
             && (self.tabs.is_some() || previous.dirty() || previous.has_conflict())
         {
-            self.inactive.insert(previous.key().to_owned(), previous);
+            self.inactive.insert(previous.key.clone(), previous);
         }
     }
 
     fn active(&mut self, id: u64) -> Result<&mut MarkdownDocument, String> {
-        let document = self
-            .active
-            .as_mut()
-            .filter(|document| document.id() == id)
-            .ok_or("当前文件已切换。")?;
-        match document {
-            ActiveDocument::Markdown(document) => Ok(document),
-            ActiveDocument::Html { .. } => Err("HTML 文件只读。".into()),
-        }
+        self.active
+            .as_deref_mut()
+            .filter(|document| document.id == id)
+            .ok_or_else(|| "当前文件已切换。".into())
     }
 
     fn document_for_save(
@@ -232,20 +210,21 @@ impl OpenDocuments {
         id: u64,
         background: bool,
     ) -> Result<&mut MarkdownDocument, String> {
-        if !background || self.active.as_ref().is_some_and(|doc| doc.id() == id) {
+        if !background || self.active.as_ref().is_some_and(|doc| doc.id == id) {
             return self.active(id);
         }
-        match self.inactive.values_mut().find(|doc| doc.id() == id) {
-            Some(ActiveDocument::Markdown(document)) => Ok(document),
-            _ => Err("原文档已关闭。".into()),
-        }
+        self.inactive
+            .values_mut()
+            .find(|doc| doc.id == id)
+            .map(Box::as_mut)
+            .ok_or_else(|| "原文档已关闭。".into())
     }
 
-    fn document_at(&self, key: &Path) -> Option<&ActiveDocument> {
+    fn document_at(&self, key: &Path) -> Option<&MarkdownDocument> {
         self.active
-            .as_ref()
-            .filter(|document| document.key() == key)
-            .or_else(|| self.inactive.get(key))
+            .as_deref()
+            .filter(|document| document.key == key)
+            .or_else(|| self.inactive.get(key).map(Box::as_ref))
     }
 
     fn tab_keys(&self) -> &[PathBuf] {
@@ -257,7 +236,7 @@ impl OpenDocuments {
             .iter()
             .position(|key| {
                 self.document_at(key)
-                    .is_some_and(|document| document.id() == id)
+                    .is_some_and(|document| document.id == id)
             })
             .ok_or_else(|| "文档标签已关闭。".into())
     }
@@ -267,9 +246,9 @@ impl OpenDocuments {
             .iter()
             .filter_map(|key| self.document_at(key))
             .map(|document| DocumentTab {
-                id: document.id(),
+                id: document.id,
                 name: document.display_name(),
-                path: document.path().to_string_lossy().into_owned(),
+                path: document.session.path.to_string_lossy().into_owned(),
                 dirty: document.dirty(),
             })
             .collect()
@@ -281,14 +260,14 @@ impl OpenDocuments {
                 self.tabs = Some(
                     self.active
                         .iter()
-                        .map(|document| document.key().to_owned())
+                        .map(|document| document.key.clone())
                         .collect(),
                 );
             }
             (Some(keys), false) => {
                 if keys
                     .iter()
-                    .any(|key| self.inactive.get(key).is_some_and(ActiveDocument::dirty))
+                    .any(|key| self.inactive.get(key).is_some_and(|doc| doc.dirty()))
                 {
                     return Err("请先保存或关闭其他标签中有未保存修改的文档。".into());
                 }
@@ -310,10 +289,10 @@ impl OpenDocuments {
     fn close_tab(&mut self, id: u64, discard: bool) -> Result<TabClose, String> {
         let index = self.tab_index(id)?;
         let key = self.tab_keys()[index].clone();
-        if !discard && self.document_at(&key).is_some_and(ActiveDocument::dirty) {
+        if !discard && self.document_at(&key).is_some_and(MarkdownDocument::dirty) {
             return Ok(TabClose::NeedsConfirmation);
         }
-        if let Some(ActiveDocument::Markdown(doc)) = self.document_at(&key)
+        if let Some(doc) = self.document_at(&key)
             && doc.draft
         {
             remove_draft(&doc.key)?;
@@ -321,7 +300,7 @@ impl OpenDocuments {
         let active_changed = self
             .active
             .as_ref()
-            .is_some_and(|document| document.id() == id);
+            .is_some_and(|document| document.id == id);
         if let Some(tabs) = &mut self.tabs {
             tabs.remove(index);
             if active_changed {
@@ -334,63 +313,6 @@ impl OpenDocuments {
     }
 }
 
-impl ActiveDocument {
-    fn id(&self) -> u64 {
-        match self {
-            Self::Markdown(document) => document.id,
-            Self::Html { id, .. } => *id,
-        }
-    }
-
-    fn key(&self) -> &Path {
-        match self {
-            Self::Markdown(document) => &document.key,
-            Self::Html { key, .. } => key,
-        }
-    }
-
-    fn path(&self) -> &Path {
-        match self {
-            Self::Markdown(document) => &document.session.path,
-            Self::Html { path, .. } => path,
-        }
-    }
-
-    fn display_name(&self) -> String {
-        match self {
-            Self::Markdown(doc) => doc.display_name(),
-            _ => file_name(self.path()),
-        }
-    }
-
-    fn dirty(&self) -> bool {
-        matches!(self, Self::Markdown(document) if document.draft || document.session.version() != document.disk.saved_version)
-    }
-
-    fn has_conflict(&self) -> bool {
-        matches!(self, Self::Markdown(document) if document.disk.external.is_some())
-    }
-
-    fn opened(&self) -> OpenedDocument {
-        match self {
-            Self::Markdown(document) => document.opened(),
-            Self::Html { id, path, .. } => OpenedDocument {
-                id: *id,
-                name: file_name(path),
-                path: path.to_string_lossy().into_owned(),
-                content: OpenedContent::Html,
-            },
-        }
-    }
-
-    fn refresh_disk(&mut self) -> Result<(), String> {
-        if let Self::Markdown(document) = self {
-            document.refresh_disk()?;
-        }
-        Ok(())
-    }
-}
-
 fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -399,6 +321,14 @@ fn file_name(path: &Path) -> String {
 }
 
 impl MarkdownDocument {
+    fn dirty(&self) -> bool {
+        self.draft || self.session.version() != self.disk.saved_version
+    }
+
+    fn has_conflict(&self) -> bool {
+        self.disk.external.is_some()
+    }
+
     fn display_name(&self) -> String {
         if self.draft {
             if self.id == 1 {
@@ -417,14 +347,12 @@ impl MarkdownDocument {
             id: self.id,
             name: self.display_name(),
             path: path.to_string_lossy().into_owned(),
-            content: OpenedContent::Markdown {
-                version: self.session.version(),
-                draft: self.draft,
-                format: self.session.format,
-                status: self.status(),
-                preview: self.session.preview_layout(),
-                watch_error: None,
-            },
+            version: self.session.version(),
+            draft: self.draft,
+            format: self.session.format,
+            status: self.status(),
+            preview: self.session.preview_layout(),
+            watch_error: None,
         }
     }
 
@@ -445,19 +373,6 @@ impl MarkdownDocument {
         let snapshot = read_disk(&self.key)?;
         self.disk.observe(snapshot);
         Ok(())
-    }
-}
-
-#[cfg(windows)]
-pub(super) fn active_html_file(window: &Window, id: u64) -> Result<PathBuf, String> {
-    let session = window_session(window)?;
-    let state = &session.documents;
-    let documents = state.documents.lock().map_err(|_| "文档会话暂不可用。")?;
-    match &documents.active {
-        Some(ActiveDocument::Html {
-            id: current, key, ..
-        }) if *current == id => Ok(key.clone()),
-        _ => Err("当前 HTML 文件已切换。".into()),
     }
 }
 
@@ -482,15 +397,13 @@ pub async fn complete_window_close(window: Window, discard: bool) -> Result<(), 
             let documents = state.documents.lock().map_err(|_| "文档会话暂不可用。")?;
             if discard {
                 let recent = window.state::<RecentDocuments>();
-                for document in documents.sessions() {
-                    if let ActiveDocument::Markdown(doc) = document
-                        && doc.draft
-                    {
+                for doc in documents.sessions() {
+                    if doc.draft {
                         remove_draft(&doc.key)?;
                         recent.forget(&window, &doc.session.path);
                     }
                 }
-            } else if documents.sessions().any(ActiveDocument::dirty) {
+            } else if documents.sessions().any(MarkdownDocument::dirty) {
                 return Err("仍有未保存的内容，请重新确认关闭。".into());
             }
         }
@@ -521,12 +434,7 @@ fn handle_document_drop(window: &Window, event: &DragDropEvent) {
     let target = EventTarget::webview(window.label());
     match event {
         DragDropEvent::Enter { paths, .. } => {
-            let supported = paths.iter().all(|path| supports_readable_path(path));
-            let _ = window.emit_to(
-                target,
-                "document-drop-hover",
-                if supported { paths.len() } else { 0 },
-            );
+            let _ = window.emit_to(target, "document-drop-hover", markdown_paths(paths).count());
         }
         DragDropEvent::Leave => {
             let _ = window.emit_to(target.clone(), "document-drop-hover", 0);
@@ -586,7 +494,7 @@ pub async fn open_dropped_document(
 pub fn open_finder_files(app: &AppHandle, urls: Vec<tauri::Url>) -> Result<(), String> {
     let sessions = app.state::<WindowSessions>();
     for path in urls.into_iter().filter_map(|url| url.to_file_path().ok()) {
-        if supports_readable_path(&path) && path.is_file() && !sessions.queue_startup_file(&path)? {
+        if is_startup_file(&path) && !sessions.queue_startup_file(&path)? {
             open_drop_window(app, vec![path])?;
         }
     }
@@ -674,13 +582,73 @@ mod drop_tests {
         assert!(state.take(stale).is_err());
         assert_eq!(state.take(batch).unwrap(), paths);
         assert!(state.stage(&[PathBuf::from("图片.png")]).is_err());
-        #[cfg(windows)]
+        let old = state.stage(&paths).unwrap().unwrap();
         assert!(
             state
-                .stage(&[PathBuf::from("页面.HTML")])
-                .unwrap()
-                .is_some()
+                .stage(&[PathBuf::from("页面.HTML"), PathBuf::from("old.htm")])
+                .is_err()
         );
+        assert!(state.take(old).is_err());
+    }
+
+    #[test]
+    fn mixed_drops_only_count_and_stage_markdown_in_order() {
+        let paths = ["index.html", "a.MD", "old.HTM", "b.markdown", "note.txt"].map(PathBuf::from);
+        assert_eq!(markdown_paths(&paths).count(), 2);
+        let mut state = DroppedDocument::default();
+        let ticket = state.stage(&paths).unwrap().unwrap();
+        assert_eq!(
+            state.take(ticket).unwrap(),
+            [paths[1].clone(), paths[3].clone()]
+        );
+    }
+
+    #[test]
+    fn startup_and_dialog_resolution_ignore_legacy_pages_but_keep_markdown_export() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("笔记.MARKDOWN");
+        let raw = "\u{feff}# JustMD\r\n\r\n**正文**\r\n";
+        std::fs::write(&file, raw).unwrap();
+        assert!(is_startup_file(&file));
+        assert!(!is_startup_file(&root.path().join("missing.md")));
+        for name in ["old.HTM", "index.html", "note.txt"] {
+            let page = root.path().join(name);
+            std::fs::write(&page, "<p>original</p>").unwrap();
+            assert!(!is_startup_file(&page));
+            assert!(resolve_path(&page, None).is_err());
+            assert_eq!(std::fs::read_to_string(page).unwrap(), "<p>original</p>");
+        }
+        let key = resolve_path(&file, None).unwrap();
+        let state = DocumentsState::default();
+        open_selected(&state, file.clone(), key, false).unwrap();
+        let documents = state.documents.lock().unwrap();
+        let doc = documents.active.as_ref().unwrap();
+        let wire = serde_json::to_value(doc.opened()).unwrap();
+        assert_eq!(wire["kind"], "markdown");
+        assert!(
+            wire["preview"]["firstHtml"]
+                .as_str()
+                .unwrap()
+                .contains("JustMD")
+        );
+        assert!(wire.get("watchError").is_some());
+        let body = doc.session.save_buffer().render_html(|_| None);
+        let exported = export_html("A&B", &body);
+        assert!(exported.contains("<title>A&amp;B</title>"));
+        assert!(exported.contains("<strong>正文</strong>"));
+        assert_eq!(std::fs::read(&file).unwrap(), raw.as_bytes());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn markdown_alias_cannot_make_a_legacy_page_editable() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("page.HTML");
+        let alias = root.path().join("note.md");
+        std::fs::write(&target, "<p>original</p>").unwrap();
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        assert!(resolve_path(&alias, None).is_err());
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "<p>original</p>");
     }
 }
 
@@ -698,12 +666,8 @@ pub async fn open_document(window: Window) -> Result<Option<DocumentSelection>, 
             .dialog()
             .file()
             .set_parent(&window)
-            .set_title("打开文档");
-        let dialog = if cfg!(windows) {
-            dialog.add_filter("Markdown / HTML", &["md", "markdown", "html", "htm"])
-        } else {
-            dialog.add_filter("Markdown", &["md", "markdown"])
-        };
+            .set_title("打开文档")
+            .add_filter("Markdown", &["md", "markdown"]);
         let selected = if multiple {
             dialog.blocking_pick_files()
         } else {
@@ -778,18 +742,15 @@ pub fn unsaved_documents(window: Window) -> Result<Vec<UnsavedDocument>, String>
     let session = window_session(&window)?;
     let state = &session.documents;
     let documents = state.documents.lock().map_err(|_| "文档会话暂不可用。")?;
-    let active = documents.active.as_ref().map(ActiveDocument::id);
+    let active = documents.active.as_ref().map(|doc| doc.id);
     let mut pending: Vec<_> = documents
         .sessions()
         .filter(|doc| doc.dirty())
-        .filter_map(|item| match item {
-            ActiveDocument::Markdown(doc) => Some(UnsavedDocument {
-                id: doc.id,
-                version: doc.session.version(),
-                draft: doc.draft,
-                name: doc.display_name(),
-            }),
-            _ => None,
+        .map(|doc| UnsavedDocument {
+            id: doc.id,
+            version: doc.session.version(),
+            draft: doc.draft,
+            name: doc.display_name(),
         })
         .collect();
     pending.sort_by_key(|doc| (Some(doc.id) != active, doc.id));
@@ -951,14 +912,18 @@ fn tab_mode(state: &DocumentsState) -> Result<bool, String> {
 }
 
 fn resolve_path(path: &Path, workspace_root: Option<&Path>) -> Result<PathBuf, String> {
-    let key = if is_html(path) {
-        canonical_html(path)?
-    } else if supports_markdown_path(path) {
-        std::fs::canonicalize(path).map_err(|error| format!("无法访问所选文件（{error}）。"))?
-    } else {
-        return Err("请选择受支持的文档文件。".into());
-    };
-    if workspace_root.is_some_and(|root| !key.starts_with(root)) || !key.is_file() {
+    if !supports_markdown_path(path) {
+        return Err("请选择 .md 或 .markdown 文件。".into());
+    }
+    let key =
+        std::fs::canonicalize(path).map_err(|error| format!("无法访问所选文件（{error}）。"))?;
+    // A .md alias must not grant write access to a former read-only HTML file.
+    if key
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+        || workspace_root.is_some_and(|root| !key.starts_with(root))
+        || !key.is_file()
+    {
         return Err("无法打开此文件。".into());
     }
     Ok(key)
@@ -1044,17 +1009,13 @@ fn finish_selection(
             documents
                 .active
                 .as_ref()
-                .map(|document| (document.key().to_owned(), document.opened())),
+                .map(|document| (document.key.clone(), document.opened())),
             documents.tab_list(),
         )
     };
     let document = if let Some((key, mut opened)) = active {
         if rebind {
-            if let OpenedContent::Markdown { watch_error, .. } = &mut opened.content {
-                *watch_error = state.watcher.bind(window.clone(), &key).err();
-            } else {
-                state.watcher.clear();
-            }
+            opened.watch_error = state.watcher.bind(window.clone(), &key).err();
             let _ = window.set_title(&format!("{} — JustMD", opened.name));
         }
         Some(opened)
@@ -1082,7 +1043,7 @@ fn open_selected(
         let mut documents = state.documents.lock().map_err(|_| "文档会话暂不可用。")?;
         if let Some(active) = &mut documents.active {
             let refresh = active.refresh_disk();
-            if active.key() == key {
+            if active.key == key {
                 refresh?;
                 return Ok(());
             }
@@ -1094,29 +1055,20 @@ fn open_selected(
         }
     }
 
-    let markdown = if is_html(&path) {
-        None
-    } else {
-        let snapshot = read_disk(&key)?;
-        Some((
-            DocumentSession::new(path.clone(), snapshot.markdown()?),
-            snapshot.stamp,
-        ))
-    };
+    let snapshot = read_disk(&key)?;
+    let session = DocumentSession::new(path, snapshot.markdown()?);
+    let stamp = snapshot.stamp;
+    drop(snapshot);
     let mut documents = state.documents.lock().map_err(|_| "文档会话暂不可用。")?;
     documents.next_id += 1;
     let id = documents.next_id;
-    let document = match markdown {
-        Some((session, stamp)) => ActiveDocument::Markdown(Box::new(MarkdownDocument {
-            id,
-            key,
-            draft,
-            session,
-            disk: DiskState::new(stamp),
-        })),
-        None => ActiveDocument::Html { id, key, path },
-    };
-    documents.activate(document);
+    documents.activate(Box::new(MarkdownDocument {
+        id,
+        key,
+        draft,
+        session,
+        disk: DiskState::new(stamp),
+    }));
     Ok(())
 }
 
@@ -1155,12 +1107,8 @@ pub async fn activate_document_tab(window: Window, id: u64) -> Result<DocumentSe
                 Ok(index) => documents.tab_keys()[index].clone(),
                 Err(error) => documents
                     .sessions()
-                    .find_map(|document| match document {
-                        ActiveDocument::Markdown(doc) if doc.draft && doc.id == id => {
-                            Some(doc.key.clone())
-                        }
-                        _ => None,
-                    })
+                    .find(|doc| doc.draft && doc.id == id)
+                    .map(|doc| doc.key.clone())
                     .ok_or(error)?,
             }
         };
@@ -1191,12 +1139,10 @@ pub async fn close_document_tab(
         let (active_changed, forgotten) = {
             let _disk = state.disk_io.lock().map_err(|_| "磁盘操作暂不可用。")?;
             let mut documents = state.documents.lock().map_err(|_| "文档会话暂不可用。")?;
-            let forgotten = documents.sessions().find_map(|doc| match doc {
-                ActiveDocument::Markdown(doc) if doc.id == id && doc.draft => {
-                    Some(doc.session.path.clone())
-                }
-                _ => None,
-            });
+            let forgotten = documents
+                .sessions()
+                .find(|doc| doc.id == id && doc.draft)
+                .map(|doc| doc.session.path.clone());
             let TabClose::Closed { active_changed } = documents.close_tab(id, discard)? else {
                 return Ok(None);
             };

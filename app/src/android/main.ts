@@ -6,19 +6,17 @@ import "./reader.css";
 type Attachment = {
   id: string;
   name: string;
-  format: "markdown" | "text" | "html";
+  format: "markdown" | "text";
   content: string;
 };
 
-type HtmlMode = "desktop" | "mobile";
-type Position = { block: number; fraction: number; ratio: number; htmlMode?: HtmlMode };
+type Position = { block: number; fraction: number; ratio: number };
 type Theme = "system" | "light" | "dark";
 type View = {
   content: HTMLElement;
   scroll: HTMLElement;
   blocks: HTMLElement[];
   events: AbortController;
-  frame?: HTMLIFrameElement;
 };
 
 function element<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -38,9 +36,6 @@ const progressFill = element("progress-fill");
 const progressValue = element("progress-value");
 const openFile = element<HTMLButtonElement>("open-file");
 const outline = element<HTMLButtonElement>("outline");
-const htmlModes = element("html-modes");
-const desktopMode = element<HTMLButtonElement>("html-desktop");
-const mobileMode = element<HTMLButtonElement>("html-mobile");
 const find = element<HTMLButtonElement>("find");
 const searchRow = element("search-row");
 const search = element<HTMLInputElement>("search");
@@ -57,11 +52,10 @@ const themeKey = "justmd.android.theme";
 const fontKey = "justmd.android.font-size";
 const defaultPosition: Position = { block: 0, fraction: 0, ratio: 0 };
 const positionLimit = 250;
-const desktopViewportWidth = 1024;
 const imageDataUrl = /^data:image\/(png|gif|jpe?g|webp|avif|svg\+xml)[;,]/i;
-const offlineHtml = DOMPurify(window);
+const markdownSanitizer = DOMPurify(window);
 
-offlineHtml.addHook("uponSanitizeAttribute", (_node, attribute) => {
+markdownSanitizer.addHook("uponSanitizeAttribute", (_node, attribute) => {
   if (attribute.attrName === "src") attribute.keepAttr = imageDataUrl.test(attribute.attrValue);
   if (attribute.attrName === "href" || attribute.attrName === "xlink:href") {
     attribute.keepAttr = attribute.attrValue.startsWith("#") || imageDataUrl.test(attribute.attrValue);
@@ -72,9 +66,8 @@ const positions = new Map<string, Position>();
 const storedTheme = localStorage.getItem(themeKey);
 let theme: Theme = storedTheme === "light" || storedTheme === "dark" ? storedTheme : "system";
 let fontSize = Math.max(15, Math.min(22, Number(localStorage.getItem(fontKey)) || 17));
-let current: { key: string; attachment: Attachment; position: Position } | undefined;
+let current: { key: string; position: Position } | undefined;
 let view: View | undefined;
-let htmlFrame: HTMLIFrameElement | undefined;
 let saveTimer: number | undefined;
 let pendingPosition: { key: string; position: Position } | undefined;
 let savingPosition = Promise.resolve();
@@ -114,7 +107,7 @@ function setProgress(percentage: number): void {
 }
 
 function topOf(active: View): number {
-  return active.frame ? 0 : active.scroll.getBoundingClientRect().top;
+  return active.scroll.getBoundingClientRect().top;
 }
 
 function blockSpan(active: View, index: number, bounds: DOMRect): number {
@@ -142,10 +135,7 @@ function readPosition(active: View): Position {
 function syncPosition(save = true): void {
   if (!current || !view) return;
   const range = scrollRange(view.scroll);
-  const htmlMode = current.position.htmlMode;
-  const position = view.frame && range === 0
-    ? current.position
-    : { ...readPosition(view), htmlMode };
+  const position = readPosition(view);
   setProgress(range === 0 || range - view.scroll.scrollTop <= 1 ? 100 : Math.min(99, Math.floor(position.ratio * 100)));
   if (!save) return;
   current.position = position;
@@ -178,20 +168,17 @@ function restorePosition(position: Position): void {
 function clearView(): void {
   view?.events.abort();
   view = undefined;
-  htmlFrame?.remove();
-  htmlFrame = undefined;
   article.replaceChildren();
 }
 
-function activateView(content: HTMLElement, scroll: HTMLElement, frame?: HTMLIFrameElement): void {
+function activateView(content: HTMLElement, scroll: HTMLElement): void {
   if (!current) return;
   const events = new AbortController();
-  const eventTarget = frame ? content.ownerDocument : scroll;
   const blocks = Array.from(content.children)
-    .filter((child): child is HTMLElement => child instanceof content.ownerDocument.defaultView!.HTMLElement);
-  view = { content, scroll, blocks, events, frame };
-  eventTarget.addEventListener("scroll", () => syncPosition(), { signal: events.signal, passive: true });
-  eventTarget.addEventListener("scrollend", persistPositions, { signal: events.signal });
+    .filter((child): child is HTMLElement => child instanceof HTMLElement);
+  view = { content, scroll, blocks, events };
+  scroll.addEventListener("scroll", () => syncPosition(), { signal: events.signal, passive: true });
+  scroll.addEventListener("scrollend", persistPositions, { signal: events.signal });
   content.addEventListener("toggle", () => syncPosition(), { signal: events.signal, capture: true });
   content.addEventListener("click", followInternalLink, { signal: events.signal });
   restorePosition(current.position);
@@ -216,80 +203,13 @@ function appendText(text: string): void {
 }
 
 function renderMarkdown(html: string): void {
-  article.innerHTML = offlineHtml.sanitize(html, { FORBID_TAGS: ["style", "form", "iframe"] });
+  article.innerHTML = markdownSanitizer.sanitize(html, { FORBID_TAGS: ["style", "form", "iframe"] });
   for (const table of article.querySelectorAll("table")) {
     const wrapper = document.createElement("div");
     wrapper.className = "table-scroll";
     table.before(wrapper);
     wrapper.append(table);
   }
-}
-
-function sizeHtmlFrame(): void {
-  if (!htmlFrame || !current) return;
-  const { clientWidth: width, clientHeight: height } = readingArea;
-  if (!width || !height) return;
-  const viewportWidth = current.position.htmlMode === "desktop" ? Math.max(desktopViewportWidth, width) : width;
-  const scale = width / viewportWidth;
-  htmlFrame.style.width = viewportWidth + "px";
-  htmlFrame.style.height = height / scale + "px";
-  htmlFrame.style.transform = scale < 1 ? "scale(" + scale + ")" : "";
-}
-
-function showHtmlMode(mode: HtmlMode): void {
-  desktopMode.setAttribute("aria-pressed", String(mode === "desktop"));
-  mobileMode.setAttribute("aria-pressed", String(mode === "mobile"));
-}
-
-function switchHtmlMode(mode: HtmlMode): void {
-  if (!current || current.attachment.format !== "html" || current.position.htmlMode === mode) return;
-  const position = view && scrollRange(view.scroll) > 0 ? readPosition(view) : current.position;
-  current.position = { ...position, htmlMode: mode };
-  showHtmlMode(mode);
-  sizeHtmlFrame();
-  restorePosition(current.position);
-  syncPosition();
-  persistPositions();
-}
-
-function renderHtml(html: string): void {
-  const safe = offlineHtml.sanitize(html, {
-    WHOLE_DOCUMENT: true,
-    FORBID_TAGS: ["base", "meta", "link", "script", "form", "iframe", "object", "embed", "video", "audio"],
-    FORBID_ATTR: ["srcset", "ping", "target", "download", "autofocus", "action", "formaction", "poster", "background"],
-  });
-  const parsed = new DOMParser().parseFromString(safe, "text/html");
-  const csp = parsed.createElement("meta");
-  csp.httpEquiv = "Content-Security-Policy";
-  csp.content = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
-  parsed.head.prepend(csp);
-  const viewport = parsed.createElement("meta");
-  viewport.name = "viewport";
-  viewport.content = "width=device-width, initial-scale=1";
-  parsed.head.append(viewport);
-  const style = parsed.createElement("style");
-  style.textContent = "html { scrollbar-width: none; overflow-anchor: none; } body { overflow-wrap: anywhere; } img { max-width: 100%; }"
-    + "::highlight(justmd-matches) { background: #fbe4a5; color: #35280b; }"
-    + "::highlight(justmd-current) { background: #f5bf5f; color: #35280b; }";
-  parsed.head.append(style);
-  const frame = document.createElement("iframe");
-  frame.className = "html-frame";
-  frame.title = "离线 HTML 附件";
-  frame.setAttribute("sandbox", "allow-same-origin");
-  frame.addEventListener("load", () => {
-    if (htmlFrame !== frame) return;
-    const frameDocument = frame.contentDocument;
-    if (!frameDocument?.body || !frameDocument.scrollingElement) {
-      showNotice("无法显示 HTML 附件。");
-      return;
-    }
-    updateAppearance();
-    activateView(frameDocument.body, frameDocument.scrollingElement as HTMLElement, frame);
-  }, { once: true });
-  frame.srcdoc = "<!doctype html>" + parsed.documentElement.outerHTML;
-  htmlFrame = frame;
-  readingArea.append(frame);
-  sizeHtmlFrame();
 }
 
 function showAttachment(attachment: Attachment): void {
@@ -300,26 +220,17 @@ function showAttachment(attachment: Attachment): void {
   clearView();
   const key = attachment.name + ":" + attachment.id;
   const position = positions.get(key) ?? defaultPosition;
-  const isHtml = attachment.format === "html";
-  const htmlMode = isHtml ? position.htmlMode ?? "desktop" : undefined;
-  current = { key, attachment, position: { ...position, htmlMode } };
+  current = { key, position };
   filename.textContent = attachment.name;
   home.hidden = true;
   reader.hidden = false;
   notice.hidden = true;
-  outline.hidden = true;
-  htmlModes.hidden = !isHtml;
-  if (htmlMode) showHtmlMode(htmlMode);
   setProgress(0);
-  textScroll.hidden = isHtml;
   article.dataset.format = attachment.format;
-  if (isHtml) renderHtml(attachment.content);
-  else {
-    if (attachment.format === "markdown") renderMarkdown(attachment.content);
-    else appendText(attachment.content);
-    activateView(article, textScroll);
-    outline.hidden = !article.querySelector("h1, h2, h3, h4, h5, h6");
-  }
+  if (attachment.format === "markdown") renderMarkdown(attachment.content);
+  else appendText(attachment.content);
+  activateView(article, textScroll);
+  outline.hidden = !article.querySelector("h1, h2, h3, h4, h5, h6");
   filename.focus({ preventScroll: true });
 }
 
@@ -373,11 +284,6 @@ function updateAppearance(): void {
   element<HTMLButtonElement>("font-larger").disabled = fontSize >= 22;
   const input = preferences.querySelector<HTMLInputElement>('input[value="' + theme + '"]');
   if (input) input.checked = true;
-  const page = htmlFrame?.contentDocument?.documentElement;
-  if (page) {
-    page.style.colorScheme = dark ? "dark" : "light";
-    page.style.fontSize = fontSize + "px";
-  }
 }
 
 function changeFont(step: number): void {
@@ -487,8 +393,6 @@ search.addEventListener("keydown", event => {
 });
 matchPrev.addEventListener("click", () => selectMatch(selectedMatch - 1));
 matchNext.addEventListener("click", () => selectMatch(selectedMatch + 1));
-desktopMode.addEventListener("click", () => switchHtmlMode("desktop"));
-mobileMode.addEventListener("click", () => switchHtmlMode("mobile"));
 outline.addEventListener("click", () => {
   outlineList.replaceChildren();
   for (const heading of article.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
@@ -515,7 +419,6 @@ preferences.addEventListener("change", event => {
 });
 platformTheme.addEventListener("change", updateAppearance);
 new ResizeObserver(() => {
-  sizeHtmlFrame();
   if (current && view) restorePosition(current.position);
 }).observe(readingArea);
 window.addEventListener("pagehide", () => {

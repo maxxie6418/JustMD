@@ -64,7 +64,6 @@ export function bindAppearance(closeMenus: () => void, showExample: (visible: bo
   const styleGrid = panel.querySelector<HTMLElement>(".style-preview-grid")!;
   const paletteGrid = panel.querySelector<HTMLElement>(".palette-groups")!;
   const canvas = document.querySelector<HTMLElement>("#reading-canvas")!;
-  const region = document.querySelector<HTMLElement>("#reader-region")!;
   const viewTrigger = document.querySelector<HTMLButtonElement>("#view-theme-picker")!;
   const dockTrigger = document.querySelector<HTMLButtonElement>("#dock-theme-picker")!;
   const bodyTrigger = document.querySelector<HTMLButtonElement>("#dock-body-layout")!;
@@ -153,11 +152,10 @@ export function bindAppearance(closeMenus: () => void, showExample: (visible: bo
     const open = panel.matches(":popover-open");
     const onHome = open && root.dataset.home === "true";
     if (onHome !== root.hasAttribute("data-theme-example")) showExample(onHome);
-    const frame = canvas.hidden ? region : canvas;
-    const compact = frame.clientWidth < 700;
+    const compact = canvas.clientWidth < 700;
     root.toggleAttribute("data-theme-example-compact", onHome && compact);
     if (!open) return;
-    const { left, top, width } = frame.getBoundingClientRect();
+    const { left, top, width } = canvas.getBoundingClientRect();
     panel.style.setProperty("--theme-panel-left", `${Math.max(8, left + 8)}px`);
     panel.style.setProperty("--theme-panel-top", `${Math.max(8, top + 8)}px`);
     panel.style.setProperty("--theme-region-width", `${width}px`);
@@ -192,7 +190,6 @@ export function bindAppearance(closeMenus: () => void, showExample: (visible: bo
     dismiss();
   });
   const observer = new ResizeObserver(place);
-  observer.observe(region);
   observer.observe(canvas);
   new MutationObserver(place).observe(root, { attributes: true, attributeFilter: ["data-home"] });
   for (const button of viewModes) {

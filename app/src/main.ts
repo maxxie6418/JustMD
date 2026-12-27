@@ -8,7 +8,7 @@ import {
   readInstantLayout as loadInstantLayout, readInstantPage, readOutline, readPreview as loadPreview, readPreviewChunk, readSearchHtml, readSource, reloadExternal, saveConflictCopy,
   saveDraft, selectDocumentTab, setDocumentTabMode, submitEdits,
 } from "./bridge/documents";
-import type { DocumentInfo, DocumentSelection, DocumentStatus, DocumentTab, ExportFormat, HtmlDocument, InstantPage, OpenedDocument, PreviewLayout, TextEdit, TextPoint, UnsavedDocument } from "./bridge/documents";
+import type { DocumentInfo, DocumentSelection, DocumentStatus, DocumentTab, ExportFormat, InstantPage, OpenedDocument, PreviewLayout, TextEdit, TextPoint, UnsavedDocument } from "./bridge/documents";
 import { DocumentImages } from "./editor/document-images";
 import { bindMermaidRenderer } from "./editor/code-blocks";
 import { decorateCallouts, findWikiAnchor, ObsidianView } from "./editor/obsidian";
@@ -25,7 +25,6 @@ import { Workbench } from "./features/workbench";
 import { bindReadingFonts } from "./features/reading-fonts";
 import { DocumentFind, locateText, renderedFindIndex, sourceFindMatches } from "./features/document-find";
 import { DocumentTabs } from "./features/document-tabs";
-import { OfflineHtml } from "./features/offline-html";
 import { bindAppUpdates } from "./features/app-updates";
 import { RecentDocuments } from "./features/recent-documents";
 import { WorkspaceTree, chooseWorkspace, openWorkspaceFile } from "./features/workspace";
@@ -91,7 +90,6 @@ const dialog = new ConflictDialog();
 const appWindow = getCurrentWindow();
 
 let current: DocumentInfo | undefined;
-let currentHtml: HtmlDocument | undefined;
 let source: SourceEditor | undefined;
 let sourceVersion: number | undefined;
 let instant: InstantView | undefined;
@@ -156,7 +154,6 @@ const autoSave = new AutoSave(saveAutomatically);
 const outline = new OutlineRail(jumpToAnchor, (value) => workbench.setOutline(value));
 const workspace = new WorkspaceTree(chooseWorkspaceDocument, chooseFolder);
 const tabs = new DocumentTabs(switchDocumentTab, closeTab);
-const htmlReader = new OfflineHtml(reportError);
 const recent = new RecentDocuments(chooseRecent, listRecentDocuments);
 const documentModeSelect = element("document-open-mode") as HTMLSelectElement;
 const workbench = new Workbench({
@@ -669,8 +666,6 @@ async function showDocument(result: OpenedDocument, next: Mode, line = 1, atEnd 
   outline.setAnchors(layout.anchors, true);
   workspace.setActive(info.path);
   showFileName(info);
-  canvas.hidden = false;
-  element("html-state").hidden = true;
   element("welcome").hidden = true;
   element("view-modes").hidden = false;
   showMode("preview");
@@ -713,7 +708,7 @@ function clearMarkdownCanvas(): void {
   canvas.scrollTop = 0;
 }
 
-function showFileName(file: { name: string; path: string; draft?: boolean }): void {
+function showFileName(file: DocumentInfo): void {
   clearDropHighlight();
   document.documentElement.dataset.home = "false";
   element("show-home").hidden = false;
@@ -737,42 +732,17 @@ function showEmptyDocument(): void {
   filename.textContent = filename.title = "";
   document.title = "JustMD";
   element("welcome").hidden = false;
-  element("html-state").hidden = true;
-  canvas.hidden = false;
   if (document.activeElement === canvas) canvas.blur();
 }
 
-async function showHtmlDocument(file: HtmlDocument): Promise<void> {
-  clearMarkdownCanvas();
-  currentHtml = file;
-  showFileName(file);
-  workspace.setActive(file.path);
-  element("html-state").hidden = false;
-  canvas.hidden = true;
-  await htmlReader.show(file.id);
-}
-
-function activeDocumentId(): number | undefined {
-  return current?.id ?? currentHtml?.id;
-}
-
-async function activateDocument(selection: DocumentSelection, reopen = false, initialMode?: Mode): Promise<void> {
+async function activateDocument(selection: DocumentSelection, initialMode?: Mode): Promise<void> {
   if (selection.errors?.length) notices.show("部分文件无法打开", selection.errors.join("\n"), true);
   if (selection.focusedExisting) return;
   const result = selection.document;
   tabs.render(selection.tabs, result?.id);
   if (selection.recent) recent.render(selection.recent);
-  if (currentHtml && result?.id === currentHtml.id && !reopen) return;
-  if (currentHtml) {
-    await htmlReader.hide();
-    currentHtml = undefined;
-  }
   if (!result) {
     showEmptyDocument();
-    return;
-  }
-  if (result.kind === "html") {
-    await showHtmlDocument(result);
     return;
   }
   if (result.id === current?.id && result.path === current.path) {
@@ -790,11 +760,11 @@ function showDocumentOpenMode(multiple: boolean, list: DocumentTab[]): void {
   multipleDocuments = multiple;
   document.documentElement.dataset.documentMode = multiple ? "tabs" : "single";
   documentModeSelect.value = multiple ? "tabs" : "single";
-  tabs.render(list, activeDocumentId());
+  tabs.render(list, current?.id);
 }
 
 function switchDocumentTab(id: number): void {
-  if (id === activeDocumentId() || document.querySelector("dialog[open]")) return;
+  if (id === current?.id || document.querySelector("dialog[open]")) return;
   void runAction(async () => {
     await beforeDocumentSwitch();
     await activateDocument(await selectDocumentTab(id));
@@ -832,7 +802,7 @@ function chooseDocument(pick: () => Promise<DocumentSelection | null>, initialMo
       if (keepWorkspace) workbench.collapseNarrowWorkspace();
       else workbench.collapseWorkspace();
     }
-    await activateDocument(result, true, initialMode);
+    await activateDocument(result, initialMode);
   });
 }
 
@@ -861,7 +831,7 @@ function clearDropHighlight(): void {
 
 function openDroppedFile(sequence: number): void {
   clearDropHighlight();
-  if ((current || currentHtml) && !document.querySelector("dialog[open]")) {
+  if (current && !document.querySelector("dialog[open]")) {
     void openDroppedDocument(sequence, true).catch(reportError);
     return;
   }
@@ -872,7 +842,7 @@ function openDroppedFile(sequence: number): void {
   workbench.closeMenus();
   void runAction(async () => {
     const result = await openDroppedDocument(sequence, false);
-    if (result) await activateDocument(result, true);
+    if (result) await activateDocument(result);
   });
 }
 
@@ -884,8 +854,7 @@ function chooseFolder(): void {
     if (!listing) return;
     workspace.load(listing);
     workbench.setWorkspace();
-    const active = current ?? currentHtml;
-    if (active) workspace.setActive(active.path);
+    if (current) workspace.setActive(current.path);
     else if (listing.files.length) await activateDocument(await openWorkspaceFile(listing.generation, 0));
     if (!listing.files.length) notices.show("此文件夹没有可阅读的文档", listing.path, true);
     if (listing.skippedDirectories) notices.show("部分文件夹无法读取", `已跳过 ${listing.skippedDirectories} 项。`, true);
@@ -895,7 +864,7 @@ function chooseFolder(): void {
 function chooseWorkspaceDocument(generation: number, index: number): void {
   void runAction(async () => {
     await beforeDocumentSwitch();
-    await activateDocument(await openWorkspaceFile(generation, index), true);
+    await activateDocument(await openWorkspaceFile(generation, index));
     workbench.collapseNarrowWorkspace();
   });
 }
@@ -999,7 +968,7 @@ async function persistDraft(doc: Pick<DocumentInfo, "id" | "version">): Promise<
     if (selectedMode) localStorage.setItem(documentViewKey(result.document.path), selectedMode);
     if (oldPath && oldPath !== result.document.path) localStorage.removeItem(documentViewKey(oldPath));
   }
-  await activateDocument(result, true);
+  await activateDocument(result);
   notices.show("文件已保存");
   return true;
 }
@@ -1179,10 +1148,6 @@ for (const id of ["show-home", "file-home"]) element(id).addEventListener("click
   workbench.closeMenus();
   void runAction(async () => {
     await beforeDocumentSwitch();
-    if (currentHtml) {
-      await htmlReader.hide();
-      currentHtml = undefined;
-    }
     workbench.collapseWorkspace();
     showEmptyDocument();
   });
@@ -1324,7 +1289,7 @@ document.addEventListener("keydown", (event) => {
     else if (event.shiftKey) chooseFolder();
     else chooseFile();
   } else if (multipleDocuments && (key === "tab" || (key === "w" && !event.shiftKey))) {
-    const active = activeDocumentId();
+    const active = current?.id;
     if (active === undefined) return;
     if (document.querySelector("dialog[open]")) return;
     event.preventDefault();
@@ -1402,7 +1367,7 @@ function followWikiLink(link: HTMLAnchorElement): void {
       await beforeDocumentSwitch();
       const result = await invoke<DocumentSelection | null>("open_wiki_note", { id: doc.id, file, source: sourcePath });
       if (!result) { notices.show("找不到笔记", file); return; }
-      await activateDocument(result, true);
+      await activateDocument(result);
     }
     if (!current || !anchor) return;
     const section = findWikiAnchor(await readSource(current), anchor);

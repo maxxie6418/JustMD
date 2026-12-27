@@ -112,13 +112,9 @@
           </section>
           <section id="settings-default-apps" class="preference-group" aria-labelledby="settings-default-apps-title" hidden>
             <h3 id="settings-default-apps-title">默认打开应用</h3>
-            <details class="default-association" name="default-file-type">
+            <details class="default-association">
               <summary class="preference-row"><span>Markdown（.md）</span><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 6 4 4 4-4"/></svg></summary>
               <div><p>在 Windows 的「设置 → 应用 → 默认应用」中搜索 .md，再选择默认应用。</p><a href="ms-settings:defaultapps" aria-label="打开 Windows 默认应用以设置 .md">打开 Windows 默认应用</a></div>
-            </details>
-            <details class="default-association" name="default-file-type">
-              <summary class="preference-row"><span>HTML（.html）</span><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 6 4 4 4-4"/></svg></summary>
-              <div><p>在 Windows 的「设置 → 应用 → 默认应用」中搜索 .html，再选择默认应用。</p><a href="ms-settings:defaultapps" aria-label="打开 Windows 默认应用以设置 .html">打开 Windows 默认应用</a></div>
             </details>
           </section>
           <section class="preference-group" aria-labelledby="settings-extensions">
@@ -151,7 +147,6 @@
       </nav>
       <span class="title-spacer" data-tauri-drag-region></span>
       <div class="title-right">
-      <span id="html-state" class="html-state" hidden>HTML · 离线只读</span>
       <div id="save-indicator" class="save-indicator" hidden>
         <span id="save-state" class="save-state" role="status" tabindex="0" aria-describedby="save-details"></span>
         <div id="save-details" class="status-details" role="tooltip">
@@ -250,9 +245,6 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="7" y="14" width="10" height="3" rx="1" fill="currentColor" stroke="none"/></svg>
         </button>
       </div>
-      <section id="html-reader" class="html-reader" aria-label="离线 HTML 阅读区" hidden>
-        <p id="html-reader-status" role="status"></p>
-      </section>
       <main id="reading-canvas" tabindex="-1" aria-label="阅读画布">
       <div id="welcome" class="welcome">
         <div class="welcome-brand">

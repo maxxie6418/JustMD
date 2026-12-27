@@ -355,9 +355,6 @@ input[type="checkbox"] { accent-color: var(--primary); }
 }
 #save-details span { min-width: 0; overflow-wrap: anywhere; }
 .save-indicator:hover #save-details, .save-indicator:focus-within #save-details { visibility: visible; opacity: 1; transform: none; }
-.html-state { color: var(--muted-foreground); font-size: 12px; white-space: nowrap; padding-inline: 5px; }
-.html-reader { flex: 1; min-height: 0; display: grid; place-items: center; }
-.html-reader p { margin: 12px; color: var(--muted-foreground); text-align: center; }
 .save-indicator::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #438464; }
 .save-indicator:has([data-level="warning"])::before { background: #c77b11; }
 .save-indicator:has([data-level="important"])::before { background: #dc2626; }

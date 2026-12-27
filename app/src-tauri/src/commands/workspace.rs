@@ -4,10 +4,11 @@ use std::{
     sync::Mutex,
 };
 
+use justmd_core::storage::supports_markdown_path;
 use tauri::{Window, async_runtime};
 use tauri_plugin_dialog::DialogExt;
 
-use super::documents::{DocumentSelection, open_path, supports_readable_path};
+use super::documents::{DocumentSelection, open_path};
 use super::window_sessions::window_session;
 
 #[derive(Default)]
@@ -156,13 +157,35 @@ fn scan(root: &Path) -> Result<(Vec<PathBuf>, usize), String> {
                 Err(_) => skipped += 1,
             }
         } else if kind.is_file()
-            && supports_readable_path(&path)
+            && supports_markdown_path(&path)
             && let Ok(relative) = path.strip_prefix(root)
         {
             paths.push(relative.to_owned());
         }
     }
     Ok((paths, skipped))
+}
+
+#[test]
+fn workspace_only_lists_markdown_in_mixed_folders() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("nested")).unwrap();
+    for name in [
+        "a.md",
+        "index.HTML",
+        "nested/b.Markdown",
+        "nested/page.htm",
+        "readme.txt",
+    ] {
+        fs::write(root.path().join(name), "test").unwrap();
+    }
+    let (mut paths, skipped) = scan(root.path()).unwrap();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [PathBuf::from("a.md"), PathBuf::from("nested/b.Markdown")]
+    );
+    assert_eq!(skipped, 0);
 }
 
 #[cfg(windows)]

@@ -115,7 +115,7 @@ pub(super) fn publish_draft(
     let key = resolve_path(&target, None)?;
     let rebind = {
         let mut documents = state.documents.lock().map_err(|_| "文档会话暂不可用。")?;
-        let is_active = documents.active.as_ref().is_some_and(|doc| doc.id() == id);
+        let is_active = documents.active.as_ref().is_some_and(|doc| doc.id == id);
         let doc = documents.document_for_save(id, true)?;
         doc.key = key.clone();
         doc.session.path = path;

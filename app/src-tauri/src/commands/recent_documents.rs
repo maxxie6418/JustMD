@@ -4,6 +4,7 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
+use justmd_core::storage::supports_markdown_path;
 use tauri::{Manager, Window, async_runtime};
 use tempfile::NamedTempFile;
 
@@ -30,12 +31,10 @@ impl RecentDocuments {
     fn load(&self, window: &Window) -> MutexGuard<'_, Option<Vec<RecentPath>>> {
         let mut entries = self.0.lock().unwrap_or_else(|error| error.into_inner());
         entries.get_or_insert_with(|| {
-            let mut documents: Vec<RecentPath> = storage_path(window)
+            storage_path(window)
                 .and_then(|path| fs::read(path).ok())
                 .and_then(|data| serde_json::from_slice(&data).ok())
-                .unwrap_or_default();
-            documents.truncate(LIMIT);
-            documents
+                .unwrap_or_default()
         });
         entries
     }
@@ -47,19 +46,13 @@ impl RecentDocuments {
     pub(super) fn remember(&self, window: &Window, opened: Vec<RecentPath>) -> Vec<RecentDocument> {
         let mut state = self.load(window);
         let entries = state.as_mut().expect("recent documents have loaded");
-        for file in opened {
-            entries.retain(|entry| entry.key != file.key && entry.path != file.path);
-            entries.insert(0, file);
-            entries.truncate(LIMIT);
-        }
+        remember_paths(entries, opened);
         persist(window, entries);
         describe(entries)
     }
 
     pub(super) fn path(&self, window: &Window, requested: &str) -> Option<PathBuf> {
-        self.load(window)
-            .as_deref()?
-            .iter()
+        visible(self.load(window).as_deref()?)
             .find(|entry| entry.path.to_string_lossy() == requested)
             .map(|entry| entry.path.clone())
     }
@@ -69,6 +62,32 @@ impl RecentDocuments {
         let entries = state.as_mut().expect("recent documents have loaded");
         entries.retain(|entry| entry.path != path);
         persist(window, entries);
+    }
+}
+
+// Keep legacy entries in the original JSON for rollback. Only visible Markdown
+// documents consume the recent-file quota or authorize an IPC reopen request.
+fn visible(entries: &[RecentPath]) -> impl Iterator<Item = &RecentPath> {
+    entries
+        .iter()
+        .filter(|entry| supports_markdown_path(&entry.path))
+        .take(LIMIT)
+}
+
+fn remember_paths(entries: &mut Vec<RecentPath>, opened: Vec<RecentPath>) {
+    for file in opened {
+        let mut count = 0;
+        entries.retain(|entry| {
+            if !supports_markdown_path(&entry.path) {
+                return true;
+            }
+            if entry.key == file.key || entry.path == file.path {
+                return false;
+            }
+            count += 1;
+            count < LIMIT
+        });
+        entries.insert(0, file);
     }
 }
 
@@ -101,8 +120,7 @@ fn persist(window: &Window, entries: &[RecentPath]) {
 }
 
 fn describe(entries: &[RecentPath]) -> Vec<RecentDocument> {
-    entries
-        .iter()
+    visible(entries)
         .map(|entry| RecentDocument {
             name: if entry.draft {
                 "未命名草稿".into()
@@ -117,6 +135,42 @@ fn describe(entries: &[RecentPath]) -> Vec<RecentDocument> {
             path: entry.path.to_string_lossy().into_owned(),
         })
         .collect()
+}
+
+#[test]
+fn legacy_history_stays_on_disk_without_exposing_or_displacing_markdown() {
+    let original = r#"[
+        {"path":"旧网页.HTML","key":"旧网页.HTML"},
+        {"path":"legacy.htm","key":"legacy.htm"},
+        {"path":"draft.md","key":"draft.md","draft":true},
+        {"path":"note.MARKDOWN","key":"note.MARKDOWN"}
+    ]"#;
+    let mut entries: Vec<RecentPath> = serde_json::from_str(original).unwrap();
+    let listed = describe(&entries);
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].name, "未命名草稿");
+    assert_eq!(listed[1].path, "note.MARKDOWN");
+    assert!(!visible(&entries).any(|entry| entry.path == Path::new("legacy.htm")));
+    let opened = (1..=6)
+        .map(|n| {
+            let path = PathBuf::from(format!("new-{n}.md"));
+            RecentPath {
+                key: path.clone(),
+                path,
+                draft: false,
+            }
+        })
+        .collect();
+    remember_paths(&mut entries, opened);
+    let json = serde_json::to_vec(&entries).unwrap();
+    let restored: Vec<RecentPath> = serde_json::from_slice(&json).unwrap();
+    let listed = describe(&restored);
+    assert_eq!(listed.len(), LIMIT);
+    assert_eq!(listed[0].path, "new-6.md");
+    assert_eq!(listed[LIMIT - 1].path, "new-2.md");
+    assert_eq!(restored.len(), LIMIT + 2);
+    assert_eq!(restored[LIMIT].path, Path::new("旧网页.HTML"));
+    assert_eq!(restored[LIMIT + 1].path, Path::new("legacy.htm"));
 }
 
 #[tauri::command]

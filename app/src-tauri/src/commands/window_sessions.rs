@@ -22,8 +22,6 @@ pub(super) struct WindowSession {
     pub(super) documents: DocumentsState,
     pub(super) workspace: WorkspaceState,
     pub(super) initial_paths: Mutex<Option<Vec<PathBuf>>>,
-    #[cfg(windows)]
-    pub(super) offline_html: super::OfflineHtmlState,
 }
 
 impl WindowSessions {
@@ -31,7 +29,7 @@ impl WindowSessions {
         let paths = std::env::args_os()
             .skip(1)
             .map(PathBuf::from)
-            .filter(|path| super::documents::supports_readable_path(path) && path.is_file())
+            .filter(|path| super::documents::is_startup_file(path))
             .collect();
         self.register("main", paths)
     }
@@ -68,8 +66,6 @@ impl WindowSessions {
             documents: DocumentsState::with_disk_lock(self.disk_io.clone()),
             workspace: WorkspaceState::default(),
             initial_paths: Mutex::new(Some(paths)),
-            #[cfg(windows)]
-            offline_html: super::OfflineHtmlState::default(),
         };
         self.sessions
             .lock()

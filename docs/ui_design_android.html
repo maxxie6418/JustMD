@@ -194,17 +194,6 @@
     .document a { color: var(--accent); text-underline-offset: .18em; }
     .plain { white-space: pre-wrap; }
     .plain p { margin-bottom: 1.3em; }
-    .html-card div { border-bottom: 1px solid var(--line); padding: 11px 0; }
-    .html-card div strong { color: var(--accent); margin-inline-end: 13px; }
-    .document details {
-      margin: 14px 0;
-      padding: 9px 13px;
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      background: var(--tint);
-    }
-    .document summary { cursor: pointer; font-weight: 650; }
-    .document details p { margin: 9px 0 3px; }
     .reader-footer {
       display: flex;
       flex: none;
@@ -442,40 +431,6 @@
     </div>
   </template>
 
-  <template id="sample-html">
-    <div data-anchor>
-      <h1>河岸漫步路线卡</h1>
-      <p class="intro">旧车站出发，沿河往北，最后从公园北门离开。</p>
-      <p><a href="#route-weather">跳到雨天备选路线</a></p>
-    </div>
-    <section class="html-card" data-anchor>
-      <h2>路线与用时</h2>
-      <div><strong>出发</strong>旧车站南出口</div>
-      <div><strong>步行 20 分钟</strong>石桥下的河岸步道</div>
-      <div><strong>步行 25 分钟</strong>市集东入口</div>
-      <div><strong>步行 15 分钟</strong>公园北门</div>
-    </section>
-    <section data-anchor>
-      <h2>沿途停靠</h2>
-      <details>
-        <summary>车站附近的早餐</summary>
-        <p>南出口沿街有两家早点店。选择门外可以坐一会儿的那一家。</p>
-      </details>
-      <details>
-        <summary>河边的休息点</summary>
-        <p>石桥东侧有一排长椅，桥底还有一块遮阴的平台。</p>
-      </details>
-    </section>
-    <section id="route-weather" data-anchor>
-      <h2>雨天备选路线</h2>
-      <p>从车站沿内街前往市集，接着走公园外侧的人行道。经过石桥时可停在廊檐下看河。</p>
-    </section>
-    <section data-anchor>
-      <h2>回程</h2>
-      <p>公园北门有公交站。继续步行则可沿银杏道返回车站，途中经过一家旧书店。</p>
-    </section>
-  </template>
-
   <template id="appearance-template">
     <div class="settings-row">
       <span>正文字号</span>
@@ -498,7 +453,6 @@
     const samples = [
       { id: 'md', type: 'MD', name: '周末的河岸漫步.md' },
       { id: 'txt', type: 'TXT', name: '沿河手记.txt' },
-      { id: 'html', type: 'HTML', name: '河岸漫步路线卡.html' },
     ];
     const fileOptions = elements['demo-attachments'];
     const article = elements.document;
@@ -691,8 +645,6 @@
       if (!matches.length) return;
       matchIndex = (index + matches.length) % matches.length;
       const result = updateMatches();
-      const details = result.startContainer.parentElement.closest('details');
-      if (details) details.open = true;
       scrollToContent(result.getBoundingClientRect().top);
     }
 
@@ -798,9 +750,6 @@
       event.preventDefault();
       scrollToContent(destination.getBoundingClientRect().top);
     });
-    article.addEventListener('toggle', () => {
-      if (current) updateProgress();
-    }, true);
     scroller.addEventListener('scroll', () => {
       if (!current) return;
       positions[current.id] = capturePosition();

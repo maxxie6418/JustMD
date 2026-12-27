@@ -1,5 +1,6 @@
 #import "Reader.h"
 #import "Core.h"
+#import "Markup.h"
 
 @interface JMDHeading : NSObject
 @property(nonatomic, copy) NSString *title;
@@ -13,6 +14,7 @@
 @property(nonatomic, strong) JMDStyle *style;
 @property(nonatomic, strong) NSMutableDictionary *styles;
 @property(nonatomic, strong) NSMutableAttributedString *body;
+@property(nonatomic, strong) JMDMarkup *markup;
 @property(nonatomic, strong) NSString *error;
 @end
 
@@ -114,6 +116,7 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
             JMDLoad *loaded = jmd_load(url.fileSystemRepresentation, (__bridge void *)doc,
                                        append, heading, fail);
             [doc.body endEditing];
+            if (loaded) doc.markup = [[JMDMarkup alloc] initWithLoad:loaded];
             doc.styles = nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 JMDReader *reader = weakSelf;
@@ -171,6 +174,7 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     _scroll.contentInsets = NSEdgeInsetsZero;
     _scroll.drawsBackground = NO;
     _text = _scroll.documentView;
+    _text.delegate = self;
     _text.drawsBackground = NO;
     _text.editable = NO;
     _text.selectable = YES;
@@ -233,7 +237,12 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     if (!_window) [self createWindow];
     _active = doc;
     _showingSource = NO;
+    _text.markup = nil;
     if (doc.style != _style) [self restyle];
+    else [doc.markup styleBody:doc.body style:_style width:_pageWidth];
+    __weak JMDReader *weak = self;
+    __weak JMDDocument *owner = doc;
+    doc.markup.imageReady = ^(NSRange range) { [weak pictureLoaded:range document:owner]; };
     _window.title = url.lastPathComponent;
     _window.representedURL = url;
     _header.filename.stringValue = url.lastPathComponent;
@@ -242,6 +251,7 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     if (_treeVisible && NSWidth(_canvas.bounds) < 768) [self showTree:NO];
     [_outline setTitles:[doc.headings valueForKey:@"title"] levels:[doc.headings valueForKey:@"level"]];
     [_text.textStorage setAttributedString:doc.body];
+    _text.markup = doc.markup;
     NSMutableString *format = [NSMutableString new];
     jmd_status(_state, &_characters, &_minutes, (__bridge void *)format, copyText);
     _format = format.copy;
@@ -269,6 +279,9 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     [_outline setForeground:_style.foreground secondary:_style.secondary accent:_style.accent background:_style.background];
     [_workspace setForeground:_style.foreground secondary:_style.secondary accent:_style.accent background:_style.chrome];
     _text.selectedTextAttributes = @{NSBackgroundColorAttributeName:[_style.accent colorWithAlphaComponent:.28]};
+    _text.linkTextAttributes = @{NSForegroundColorAttributeName:_style.accent,
+                                 NSUnderlineStyleAttributeName:@(NSUnderlineStyleSingle),
+                                 NSCursorAttributeName:NSCursor.pointingHandCursor};
     _scroll.scrollerKnobStyle = _style.dark ? NSScrollerKnobStyleLight : NSScrollerKnobStyleDark;
 }
 
@@ -279,6 +292,7 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     jmd_restyle(_state, (__bridge void *)_active, apply);
     [_active.body endEditing];
     _active.styles = nil;
+    [_active.markup styleBody:_active.body style:_style width:_pageWidth];
 }
 
 - (void)systemAppearanceChanged {
@@ -345,6 +359,7 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     CGFloat left = narrow ? 46 : 196, right = narrow ? 46 : 64;
     CGFloat maxWidth = MIN(2200, width-left-right);
     CGFloat preferred = [_defaults integerForKey:@"customWidth"] ?: [_defaults integerForKey:@"width"] ?: 760;
+    CGFloat previous = _pageWidth;
     _pageWidth = MIN(maxWidth, MAX(460, _dragWidth ?: preferred));
     _pageLeft = floor(MAX(left,(width-_pageWidth)/2));
     CGFloat scrollLeft = MAX(0, 2*_pageLeft+_pageWidth-width);
@@ -358,6 +373,10 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
         [_scroll tile];
     }
     [self updateInset:nil];
+    if (_active && previous != _pageWidth) {
+        [_active.markup resizeImages:_active.body width:_pageWidth
+            view:_text.markup == _active.markup ? _text.textStorage : nil];
+    }
     _paper.hidden = ![_defaults boolForKey:@"paper"];
     _paper.frame = NSMakeRect(_pageLeft-20,-2,_pageWidth+40,available+3);
     _treeLimit = narrow ? MIN(460,width-44) : MIN(460,_pageLeft-16);
@@ -450,9 +469,10 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     }
 }
 - (void)scrolled:(NSNotification *)note {
-    if (!_active || _outline.mode == 2 || _updatingRail) return;
+    if (!_active || _updatingRail || !_text.string.length) return;
     _updatingRail = YES;
     NSUInteger pos = self.topOffset;
+    if (!_showingSource && _text.markup) [_active.markup loadImagesNear:pos];
     NSInteger low = 0, high = _active.headings.count;
     while (low < high) {
         NSInteger mid = (low+high)/2;
@@ -508,6 +528,58 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
     [_text scrollPoint:NSMakePoint(0, MAX(0, NSMinY(rect) + _text.textContainerOrigin.y - 3))];
 }
 
+- (void)pictureLoaded:(NSRange)range document:(JMDDocument *)owner {
+    if (!owner || owner != _active) return;
+    [owner.markup refreshPicture:range body:owner.body width:_pageWidth];
+    if (_showingSource) return;
+    NSUInteger top = self.topOffset;
+    NSRange selection = _text.selectedRange;
+    [_text.textStorage replaceCharactersInRange:range withAttributedString:
+        [owner.body attributedSubstringFromRange:range]];
+    _text.selectedRange = selection;
+    if (top > range.location) [self scrollTo:top];
+    [owner.markup loadImagesNear:top];
+}
+
+typedef struct {
+    uint8_t kind;
+    size_t heading;
+    NSString *value;
+} JMDResolved;
+
+static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) {
+    JMDResolved *result = context;
+    result->kind = kind;
+    result->heading = index;
+    result->value = string(value.data,value.length);
+}
+
+- (BOOL)textView:(NSTextView *)view clickedOnLink:(id)link atIndex:(NSUInteger)charIndex {
+    if (_showingSource || view != _text || ![link isKindOfClass:NSNumber.class]) return YES;
+    JMDResolved result = {0};
+    jmd_resolve_link(_state, [link unsignedIntegerValue], &result, resolved);
+    switch (result.kind) {
+        case 1: [self jumpToHeading:result.heading]; break;
+        case 2: [self openRelated:[NSURL fileURLWithPath:result.value]]; break;
+        case 3: {
+            NSURL *url = [NSURL URLWithString:result.value];
+            if (!url || ![NSWorkspace.sharedWorkspace openURL:url]) [self showError:@"无法打开网页。"];
+            break;
+        }
+        default: [self showError:result.value ?: @"无法打开链接。"];
+    }
+    return YES;
+}
+
+- (void)textView:(NSTextView *)view clickedOnCell:(id<NSTextAttachmentCell>)cell
+          inRect:(NSRect)rect atIndex:(NSUInteger)index {
+    if (view == _text) [_text.markup showImageAt:index inView:view];
+}
+
+- (void)copyCode:(id)sender {
+    if (![_text copyCodeAt:_text.selectedRange.location to:NSPasteboard.generalPasteboard]) NSBeep();
+}
+
 - (NSString *)sourceText {
     NSMutableString *source = [NSMutableString new];
     jmd_source(_state, (__bridge void *)source, copyText);
@@ -532,8 +604,10 @@ static void heading(void *ctx, const uint8_t *bytes, size_t len, uint8_t level,
         body = [[NSAttributedString alloc] initWithString:self.sourceText attributes:_style.sourceAttributes];
     }
     _showingSource = source;
+    _text.markup = nil;
     [self updateControls];
     [_text.textStorage setAttributedString:body];
+    if (!source) _text.markup = _active.markup;
     start = MIN(start, body.length);
     _text.selectedRange = NSMakeRange(start, MAX(start, MIN(end, body.length)) - start);
     [self scrollTo:anchor];

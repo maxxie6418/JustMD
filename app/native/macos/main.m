@@ -25,6 +25,9 @@ int main(void) {
         [edit addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];
         [edit addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
         [edit addItemWithTitle:@"拷贝 Markdown 源码" action:@selector(copySource:) keyEquivalent:@"C"].target = reader;
+        NSMenuItem *copyCode = [edit addItemWithTitle:@"拷贝当前代码块" action:@selector(copyCode:) keyEquivalent:@"c"];
+        copyCode.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+        copyCode.target = reader;
         [edit addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
         [edit addItem:NSMenuItem.separatorItem];
         [edit addItemWithTitle:@"查找…" action:@selector(performTextFinderAction:) keyEquivalent:@"f"].tag = NSTextFinderActionShowFindInterface;

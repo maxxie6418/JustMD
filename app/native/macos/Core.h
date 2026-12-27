@@ -29,3 +29,17 @@ JMDPalette jmd_palette(size_t index, bool system_dark);
 void jmd_theme_names(void *, TextCallback);
 void jmd_status(const JMDState *, size_t *characters, size_t *minutes, void *, TextCallback);
 void jmd_restyle(const JMDState *, void *, void (*)(void *, size_t, size_t, uint32_t));
+
+// Strings are borrowed until the callback returns. Locations count UTF-16 units.
+typedef struct { const uint8_t *data; size_t length; } JMDBytes;
+typedef struct { size_t start, length; } JMDSpan;
+typedef struct {
+    void (*cell)(void *, size_t columns, size_t index, JMDSpan, uint8_t alignment);
+    void (*code)(void *, JMDSpan, JMDBytes language, JMDBytes source);
+    void (*link)(void *, JMDSpan, JMDBytes target, JMDBytes title);
+    void (*image)(void *, JMDSpan, JMDBytes target, JMDBytes title, JMDBytes alt);
+} JMDCallbacks;
+void jmd_elements(const JMDLoad *, void *, const JMDCallbacks *, TextCallback root);
+bool jmd_image_data(JMDBytes root, JMDBytes target, void *, TextCallback);
+typedef void (*JMDLinkCallback)(void *, uint8_t kind, size_t heading, JMDBytes value);
+void jmd_resolve_link(const JMDState *, size_t index, void *, JMDLinkCallback);

@@ -10,6 +10,8 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 justmd-core = { path = "../crates/justmd-core" }
+percent-encoding = "2"
+url = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
@@ -35,4 +37,5 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
 ] }

@@ -36,6 +36,15 @@ impl Offsets {
             }
             prev = ch;
         }
+        if !source {
+            // A literal object-replacement character is reserved for OLE by
+            // RichEdit. Substitute just our markers, keeping every index.
+            for image in &doc.elements.images {
+                if let Some(marker) = units.get_mut(image.range.start) {
+                    *marker = '▧' as u16;
+                }
+            }
+        }
         let len = units.len();
         units.push(0);
         (Self { len, breaks }, units)

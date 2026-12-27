@@ -5,6 +5,8 @@ mod find;
 #[cfg(windows)]
 mod host;
 #[cfg(any(windows, test))]
+mod markdown;
+#[cfg(any(windows, test))]
 mod offsets;
 #[cfg(any(windows, test))]
 mod preferences;

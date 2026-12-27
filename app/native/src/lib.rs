@@ -1,22 +1,29 @@
 pub mod appearance;
+mod elements;
 #[cfg(target_os = "macos")]
 mod macos;
 mod projection;
 mod reader;
+mod resources;
+pub use resources::LinkTarget;
 
 use std::{fs::File, io::Read, path::Path};
 
+pub use elements::*;
 use justmd_core::{
     document::DocumentSession,
     storage::{decode_markdown, supports_markdown_path},
 };
-pub use projection::{CODE, EMPHASIS, LINK, QUOTE, STRONG, Span};
+pub use projection::{
+    BLOCK_CODE, CODE, EMPHASIS, LINK, LIST_DEPTH_SHIFT, QUOTE, STRIKE, STRONG, Span,
+};
 pub use reader::Reader;
 
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 
 pub struct Heading {
     pub title: String,
+    pub id: String,
     pub level: u8,
     /// Start in the rendered text, in UTF-16 units.
     pub offset: usize,
@@ -32,6 +39,8 @@ pub struct ReadingDocument {
     pub display: String,
     pub spans: Vec<Span>,
     pub headings: Vec<Heading>,
+    pub elements: Elements,
+    root: std::path::PathBuf,
     source_len: usize,
 }
 
@@ -49,7 +58,7 @@ impl ReadingDocument {
         }
 
         // Check the opened handle and bound the read even if the file grows.
-        let file = File::open(target).map_err(io)?;
+        let file = File::open(&target).map_err(io)?;
         let metadata = file.metadata().map_err(io)?;
         if !metadata.is_file() {
             return Err(invalid.into());
@@ -67,12 +76,14 @@ impl ReadingDocument {
 
         let source = decode_markdown(bytes)?;
         let source_len = source.text.len();
-        let (display, spans) = projection::runs(&source.text);
+        let (display, spans, elements) = projection::runs(&source.text);
         let mut doc = Self {
             session: DocumentSession::new(path.to_owned(), source),
             display,
             spans,
             headings: Vec::new(),
+            elements,
+            root: target.parent().ok_or(invalid)?.to_owned(),
             source_len,
         };
         doc.headings = doc
@@ -82,6 +93,7 @@ impl ReadingDocument {
             .filter_map(|h| {
                 Some(Heading {
                     title: h.text.clone(),
+                    id: h.id.clone(),
                     level: h.level,
                     offset: doc.display_offset(h.byte)?,
                     source_byte: h.byte,
@@ -233,7 +245,7 @@ mod tests {
             assert!(spans.contains(&(label.to_owned(), flags)), "{spans:?}");
         }
         let display: String = spans.into_iter().map(|(s, _)| s).collect();
-        assert_eq!(display, "标题 🧭\n强调 斜体 代码\n链接 替代文字\n");
+        assert_eq!(display, "标题 🧭\n强调 斜体 代码\n链接 \u{fffc}替代文字\n");
         assert_eq!(fs::read(path).unwrap(), raw.as_bytes());
     }
 
@@ -320,17 +332,14 @@ mod tests {
 
     #[test]
     fn lists_code_and_table_rows_stay_separate() {
-        let (display, spans) = projection::runs(
+        let (display, spans, _) = projection::runs(
             "3. one\n4. two\n\n- item\n\n~~~rust\nlet x = 1;\n~~~\n\n| A | B |\n|---|---|\n| 左 | 右 |",
         );
-        assert!(
-            spans
-                .iter()
-                .any(|s| s.flags == CODE && display[s.display_bytes.clone()].contains("let x"))
-        );
+        assert!(spans.iter().any(|s| s.flags == (CODE | BLOCK_CODE)
+            && display[s.display_bytes.clone()].contains("let x")));
         assert_eq!(
             display,
-            "3.  one\n4.  two\n•  item\nlet x = 1;\n| A | B |\n|---|---|\n| 左 | 右 |\n"
+            "3.  one\n4.  two\n•  item\nlet x = 1;\nA\tB\n左\t右\n"
         );
     }
 

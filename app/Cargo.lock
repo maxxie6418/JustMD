@@ -2066,8 +2066,10 @@ name = "justmd-native"
 version = "0.1.0"
 dependencies = [
  "justmd-core",
+ "percent-encoding",
  "pulldown-cmark",
  "tempfile",
+ "url",
  "windows",
 ]
 

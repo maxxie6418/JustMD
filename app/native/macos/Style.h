@@ -1,6 +1,8 @@
 #import <Cocoa/Cocoa.h>
 
+@class JMDMarkup;
 @interface JMDTextView : NSTextView
+@property(nonatomic, weak) JMDMarkup *markup;
 @end
 
 // A snapshot. A background load can finish while the window changes theme.

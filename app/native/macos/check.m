@@ -1,4 +1,5 @@
 #import "Reader.h"
+#import "Markup.h"
 
 static NSURL *directory;
 static NSString *suite;
@@ -162,6 +163,100 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
     [self.loads addOperationWithBlock:^{ dispatch_async(dispatch_get_main_queue(), next); }];
 }
 
+- (void)checkMarkdown:(NSURL *)first second:(NSURL *)second html:(NSURL *)html {
+    NSString *source = @"# 批注 🧭\r\n\r\n| 名称 | 结果 | 数值 |\r\n|:--|:--:|--:|\r\n"
+        @"| **甲🧭** | [定位](#目标) | 42 |\r\n| 乙 | ~~取消~~ | 7 |\r\n\r\n"
+        @"- [x] 完成\r\n- [ ] 等待\r\n\r\n"
+        @"~~~javascript\r\n  const n = 42;\r\n~~~\r\n\r\n"
+        @"![图案](a%20b.png)\r\n\r\n![不可用](missing.png)\r\n\r\n"
+        @"[下一篇](另一篇.markdown) [不安全](javascript:foo)\r\n\r\n## 目标\r\n";
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:720
+        pixelsHigh:180 bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO
+        colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    memset(rep.bitmapData, 128, rep.bytesPerRow * rep.pixelsHigh);
+    check([[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+        writeToURL:[directory URLByAppendingPathComponent:@"a b.png"] atomically:YES], "temporary image");
+    NSURL *url = fixture(@"排版.md",source);
+    [self openURL:url];
+    [self afterLoads:^{
+        check([self.window.title isEqual:url.lastPathComponent], "open markup fixture");
+        [self checkDecoded:source completion:^{
+            [self afterLoads:^{
+                check([self.window.title isEqual:second.lastPathComponent], "open linked Markdown in same window");
+                [self openURL:first];
+                [self.window close];
+                [self afterLoads:^{
+                    check(!self.window && !self.text && !self.sourceText.length, "release on close");
+                    checkWindows(html, first, second);
+                }];
+            }];
+        }];
+    }];
+}
+
+- (void)checkDecoded:(NSString *)source completion:(dispatch_block_t)next {
+    JMDTextView *view = self.text;
+    NSUInteger marker = [view.string rangeOfString:@"图案"].location;
+    check(marker != NSNotFound && marker > 0, "image alt");
+    NSTextAttachment *image = [view.textStorage attribute:NSAttachmentAttributeName atIndex:marker-1 effectiveRange:NULL];
+    if (!image) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25*NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [self checkDecoded:source completion:next];
+        });
+        return;
+    }
+    check([view.string containsString:@"▧不可用"] && [view.string containsString:@"☑"] &&
+          [view.string containsString:@"☐"], "missing image and tasks");
+    check(view.markup.tables.count == 1 && view.markup.blocks.count == 1, "typed elements");
+    JMDTable *table = view.markup.tables.firstObject;
+    check(table.columns == 3 && table.cells.count == 9, "table dimensions");
+    [self.window setContentSize:NSMakeSize(420,650)];
+    image = [view.textStorage attribute:NSAttachmentAttributeName atIndex:marker-1 effectiveRange:NULL];
+    check(image && image.attachmentCell.cellSize.width <= view.textContainer.containerSize.width, "image fits narrow window");
+    [self.window setContentSize:NSMakeSize(1160,760)];
+    [self setPreference:@"palette" value:8];
+    check([view.textStorage attribute:NSAttachmentAttributeName atIndex:marker-1 effectiveRange:NULL] != nil,
+          "attachment survives theme change");
+    NSParagraphStyle *number = [view.textStorage attribute:NSParagraphStyleAttributeName
+        atIndex:table.cells[5].rangeValue.location effectiveRange:NULL];
+    check(number.alignment == NSTextAlignmentRight && number.textBlocks.count == 1, "table style after palette change");
+    check([view.textStorage attribute:NSStrikethroughStyleAttributeName atIndex:[view.string rangeOfString:@"取消"].location
+        effectiveRange:NULL] != nil, "strikethrough");
+    NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+    view.selectedRange = NSUnionRange(table.cells.firstObject.rangeValue,table.cells.lastObject.rangeValue);
+    check([view writeSelectionToPasteboard:board types:view.writablePasteboardTypes]
+        && [[board stringForType:NSPasteboardTypeString] isEqual:@"名称\t结果\t数值\n甲🧭\t定位\t42\n乙\t取消\t7\n"],
+        "copy as tab-separated cells");
+    JMDCodeBlock *code = view.markup.blocks.firstObject;
+    NSColor *keyword = [view.textStorage attribute:NSForegroundColorAttributeName
+        atIndex:[view.string rangeOfString:@"const"].location effectiveRange:NULL];
+    check(![keyword isEqual:self.style.foreground], "syntax colour");
+    check([view copyCodeAt:code.range.location to:board] &&
+          [[board stringForType:NSPasteboardTypeString] isEqual:@"  const n = 42;\r\n"], "copy code without fences");
+    [board releaseGlobally];
+    for (NSString *word in @[@"甲🧭",@"定位",@"const",@"图案"]) {
+        NSRange where = [view.string rangeOfString:word];
+        view.selectedRange = where;
+        [self toggleSource:nil];
+        check([view.string isEqual:source] && NSEqualRanges(view.selectedRange,[source rangeOfString:word]),
+              "mapped selection in rich content");
+        [self toggleSource:nil];
+        check(NSEqualRanges(view.selectedRange,where), "mapped selection back to reading");
+    }
+    void (^click)(NSString *) = ^(NSString *label) {
+        NSUInteger i = [view.string rangeOfString:label].location;
+        id link = [view.textStorage attribute:NSLinkAttributeName atIndex:i effectiveRange:NULL];
+        check(link && [self textView:view clickedOnLink:link atIndex:i], "link dispatch");
+    };
+    click(@"定位");
+    check(view.selectedRange.location == [view.string rangeOfString:@"目标"].location, "internal heading link");
+    NSUInteger before = self.errors;
+    click(@"不安全");
+    check(self.errors == before+1 && !self.pendingURL && [self.sourceText isEqual:source], "unsupported link preserved");
+    click(@"下一篇");
+    next();
+}
+
 - (void)checkWorkspace:(NSURL *)first second:(NSURL *)second html:(NSURL *)html {
     JMDWorkspace *tree = self.workspace;
     CGFloat width = self.text.textContainer.containerSize.width, y = NSMinY(self.text.visibleRect);
@@ -193,12 +288,7 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
                 check(!self.status.hidden && NSMaxY(self.status.frame) <= NSMinY(self.text.enclosingScrollView.frame),
                       "narrow counter clears text");
                 [self.window setContentSize:NSMakeSize(1160, 760)];
-                [self openURL:second];
-                [self.window close];
-                [self afterLoads:^{
-                    check(!self.window && !self.text && !self.sourceText.length, "release on close");
-                    checkWindows(html, first, second);
-                }];
+                [self checkMarkdown:first second:second html:html];
             }];
         }];
     };

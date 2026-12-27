@@ -1,10 +1,12 @@
 #import "Style.h"
 #import "Core.h"
+#import "Markup.h"
 
 static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 
 @implementation JMDTextView
 - (void)drawRect:(NSRect)rect {
+    [self drawCodeInRect:rect];
     [super drawRect:rect];
     if (!self.string.length) return;
     // Decorate only visible quote lines without inserting extra characters.
@@ -21,6 +23,66 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
             [ink setFill];
             NSRectFill(NSMakeRect(origin.x,origin.y+NSMinY(bounds),3,NSHeight(bounds)));
         }];
+}
+
+- (BOOL)writeSelectionToPasteboard:(NSPasteboard *)board types:(NSArray<NSPasteboardType> *)types {
+    // NSTextView can still advertise the legacy string type for plain text.
+    if (self.markup && self.selectedRange.length && ([types containsObject:NSPasteboardTypeString] ||
+        [types containsObject:@"NSStringPboardType"])) {
+        NSString *text = [self.markup plainText:self.string range:self.selectedRange];
+        return [board setString:text forType:NSPasteboardTypeString];
+    }
+    return [super writeSelectionToPasteboard:board types:types];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    if (self.markup && self.string.length) {
+        NSRange nearby = [self.layoutManager glyphRangeForBoundingRect:
+            NSMakeRect(0,point.y-self.textContainerOrigin.y-4,NSWidth(self.bounds),54)
+            inTextContainer:self.textContainer];
+        NSRange visible = [self.layoutManager characterRangeForGlyphRange:nearby actualGlyphRange:NULL];
+        for (JMDCodeBlock *block in self.markup.blocks) {
+            if (block.range.location > NSMaxRange(visible)) break;
+            if (NSLocationInRange(block.range.location,visible) && NSPointInRect(point,[self copyRectFor:block])) {
+                [self copyCodeAt:block.range.location to:NSPasteboard.generalPasteboard];
+                return;
+            }
+        }
+    }
+    [super mouseDown:event];
+}
+- (void)copyItem:(NSMenuItem *)sender {
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:sender.representedObject forType:NSPasteboardTypeString];
+}
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    if (!self.markup || !self.string.length) return [super menuForEvent:event];
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    NSUInteger index = [self characterIndexForInsertionAtPoint:point];
+    NSString *address = [self.markup linkAt:index];
+    JMDCodeBlock *block = [self.markup blockAt:index];
+    NSMenu *menu = address ? [NSMenu new] : [[super menuForEvent:event] copy];
+    if (!menu) menu = [NSMenu new];
+    NSString *label = address ? @"拷贝链接地址" : block ? @"拷贝代码块" : nil;
+    NSString *content = address ?: block.source;
+    if (address && self.selectedRange.length)
+        [menu addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@""].target = self;
+    if (!label) {
+        for (JMDTable *table in self.markup.tables) {
+            NSRange range = NSUnionRange(table.cells.firstObject.rangeValue, table.cells.lastObject.rangeValue);
+            if (!NSLocationInRange(index,range)) continue;
+            label = @"拷贝整张表格";
+            content = [self.markup plainText:self.string range:range];
+            break;
+        }
+    }
+    if (label) {
+        NSMenuItem *item = [menu insertItemWithTitle:label action:@selector(copyItem:) keyEquivalent:@"" atIndex:0];
+        item.target = self;
+        item.representedObject = content;
+    }
+    return menu;
 }
 @end
 
@@ -99,10 +161,17 @@ static void addName(void *context, const uint8_t *bytes, size_t length) {
     p.paragraphSpacingBefore = heading > 1 ? 14 : 0;
     p.paragraphSpacing = heading == 1 ? _paragraph + 9 : code ? 2 : _paragraph;
     if (flags & 64) p.firstLineHeadIndent = p.headIndent = 18;
+    unsigned depth = (flags >> 12) & 15;
+    if (depth && !(flags & 512)) {
+        p.firstLineHeadIndent += MIN(depth-1, 8)*18;
+        p.headIndent = p.firstLineHeadIndent + 19;
+        p.paragraphSpacing = MIN(5, _paragraph);
+    }
     NSColor *color = flags & 128 ? _accent : flags & 64 ? _secondary : _foreground;
     NSMutableDictionary *attributes = [@{NSFontAttributeName:font, NSParagraphStyleAttributeName:p,
         NSForegroundColorAttributeName:color, NSObliquenessAttributeName:@(flags & 16 ? .2 : 0)} mutableCopy];
-    if (code) attributes[NSBackgroundColorAttributeName] = _chrome;
+    if (code && !(flags & 512)) attributes[NSBackgroundColorAttributeName] = _chrome;
+    if (flags & 256) attributes[NSStrikethroughStyleAttributeName] = @(NSUnderlineStyleSingle);
     if (flags & 64) attributes[JMDQuoteInk] = _accent;
     return attributes;
 }

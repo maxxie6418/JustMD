@@ -1,22 +1,27 @@
 //! A single rich edit child. Rust offsets and RichEdit character positions
 //! count UTF-16 units, including exactly one unit per paragraph separator.
 use crate::{
+    markdown::Grid,
     offsets::Offsets,
     preferences::{Preferences, inset},
 };
 use justmd_native::appearance::Palette;
-use justmd_native::{CODE, EMPHASIS, LINK, QUOTE, ReadingDocument, STRONG};
+use justmd_native::{
+    BLOCK_CODE, CODE, EMPHASIS, LINK, LIST_DEPTH_SHIFT, QUOTE, ReadingDocument, STRIKE, STRONG,
+};
+use std::cell::Cell;
 use std::ops::Range;
 use windows::{
     Win32::{
         Foundation::*,
         Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
+        Graphics::Gdi::InvalidateRect,
         System::{DataExchange::*, Memory::*, Ole::CF_UNICODETEXT},
         UI::{
             Controls::{
                 Dialogs::{FINDREPLACE_FLAGS, FR_DOWN},
-                EM_GETFIRSTVISIBLELINE, EM_LINEINDEX, EM_LINESCROLL, EM_REPLACESEL, EM_SCROLLCARET,
-                EM_SETREADONLY, EM_SETRECT, EM_SETSEL,
+                EM_GETFIRSTVISIBLELINE, EM_GETRECT, EM_LINEINDEX, EM_LINESCROLL, EM_REPLACESEL,
+                EM_SCROLLCARET, EM_SETREADONLY, EM_SETRECT, EM_SETSEL,
                 RichEdit::*,
             },
             HiDpi::GetDpiForWindow,
@@ -60,7 +65,7 @@ fn bgr(rgb: u32) -> COLORREF {
     COLORREF(rgb.swap_bytes() >> 8)
 }
 
-fn style(flags: u32, palette: Palette) -> CHARFORMATW {
+fn style(flags: u32, palette: Palette) -> CHARFORMAT2W {
     let heading = (flags & 7) as usize;
     let code = flags & CODE != 0;
     let points = if code {
@@ -76,32 +81,41 @@ fn style(flags: u32, palette: Palette) -> CHARFORMATW {
     } else {
         palette.foreground
     };
-    let mut format = CHARFORMATW {
-        cbSize: size_of::<CHARFORMATW>() as u32,
-        dwMask: CFM_BOLD | CFM_ITALIC | CFM_SIZE | CFM_FACE | CFM_COLOR,
+    let mut base = CHARFORMATW {
+        cbSize: size_of::<CHARFORMAT2W>() as u32,
+        dwMask: CFM_BOLD | CFM_ITALIC | CFM_SIZE | CFM_FACE | CFM_COLOR | CFM_STRIKEOUT,
         yHeight: points * 20,
         crTextColor: bgr(color),
         ..Default::default()
     };
     if heading != 0 || flags & STRONG != 0 {
-        format.dwEffects |= CFE_BOLD;
+        base.dwEffects |= CFE_BOLD;
     }
     if flags & EMPHASIS != 0 {
-        format.dwEffects |= CFE_ITALIC;
+        base.dwEffects |= CFE_ITALIC;
     }
-    for (unit, slot) in font.encode_utf16().zip(&mut format.szFaceName) {
+    if flags & STRIKE != 0 {
+        base.dwEffects |= CFE_STRIKEOUT;
+    }
+    if code {
+        base.dwMask |= CFM_BACKCOLOR;
+    }
+    for (unit, slot) in font.encode_utf16().zip(&mut base.szFaceName) {
         *slot = unit;
     }
-    format
+    CHARFORMAT2W {
+        Base: base,
+        crBackColor: bgr(palette.chrome),
+        ..Default::default()
+    }
 }
 
-fn format(edit: HWND, scope: u32, flags: u32, palette: Palette) -> Result<()> {
-    let fmt = style(flags, palette);
+fn format(edit: HWND, scope: u32, fmt: &CHARFORMAT2W) -> Result<()> {
     if send(
         edit,
         EM_SETCHARFORMAT,
         scope as usize,
-        &fmt as *const _ as isize,
+        std::ptr::from_ref(fmt) as isize,
     ) == 0
     {
         return Err(Error::new(E_FAIL, "无法设置正文样式。"));
@@ -109,9 +123,111 @@ fn format(edit: HWND, scope: u32, flags: u32, palette: Palette) -> Result<()> {
     Ok(())
 }
 
-fn populate(edit: HWND, doc: &ReadingDocument, source: bool, palette: Palette) -> Result<Offsets> {
+fn paragraph(edit: HWND, flags: u32) {
+    let depth = ((flags >> LIST_DEPTH_SHIFT) & 15) as i32;
+    let code = flags & BLOCK_CODE != 0;
+    let indent = if flags & QUOTE != 0 || code { 240 } else { 0 };
+    let heading = flags & 7 != 0;
+    let para = PARAFORMAT2 {
+        Base: PARAFORMAT {
+            cbSize: size_of::<PARAFORMAT2>() as u32,
+            dwMask: PFM_STARTINDENT
+                | PFM_OFFSET
+                | PFM_SPACEBEFORE
+                | PFM_SPACEAFTER
+                | PFM_LINESPACING,
+            dxStartIndent: (depth - 1).max(0) * 320 + indent,
+            dxOffset: if depth > 0 { 240 } else { 0 },
+            ..Default::default()
+        },
+        dySpaceBefore: if heading { 120 } else { 0 },
+        dySpaceAfter: if code {
+            0
+        } else if heading {
+            150
+        } else {
+            80
+        },
+        // Rule 5 is a multiple in twentieths of a line.
+        bLineSpacingRule: 5,
+        dyLineSpacing: if code { 21 } else { 24 },
+        ..Default::default()
+    };
+    send(edit, EM_SETPARAFORMAT, 0, (&raw const para) as isize);
+}
+
+fn select(edit: HWND, range: &Range<usize>) {
+    send(edit, EM_SETSEL, range.start, range.end as isize);
+}
+
+fn decorate(
+    edit: HWND,
+    doc: &ReadingDocument,
+    text: &[u16],
+    palette: Palette,
+) -> Result<Vec<Grid>> {
+    send(edit, EM_SETSEL, 0, -1);
+    paragraph(edit, 0);
+    for span in &doc.spans {
+        if span.flags == 0 || span.len == 0 {
+            continue;
+        }
+        send(
+            edit,
+            EM_SETSEL,
+            span.start,
+            (span.start + span.len) as isize,
+        );
+        format(edit, SCF_SELECTION, &style(span.flags, palette))?;
+        if (span.start == 0 || text[span.start - 1] == 13)
+            && (span.flags & (7 | QUOTE | BLOCK_CODE) != 0 || span.flags >> LIST_DEPTH_SHIFT != 0)
+        {
+            paragraph(edit, span.flags);
+        }
+    }
+    let grids: Vec<_> = doc
+        .elements
+        .tables
+        .iter()
+        .filter_map(|t| Grid::measure(t, text))
+        .collect();
+    let mut header = style(STRONG, palette);
+    // Only add emphasis: links, inline code and italics in header cells survive.
+    header.Base.dwMask = CFM_BOLD | CFM_BACKCOLOR;
+    for grid in &grids {
+        select(edit, &grid.header);
+        format(edit, SCF_SELECTION, &header)?;
+    }
+
+    // Only explicitly parsed Markdown ranges are links. Never let RichEdit
+    // infer/launch a URL from arbitrary text or code on its own.
+    let mut link = style(LINK, palette);
+    link.Base.dwMask = CFM_LINK | CFM_UNDERLINE | CFM_COLOR;
+    link.Base.dwEffects = CFE_LINK | CFE_UNDERLINE;
+    let ranges = doc
+        .elements
+        .links
+        .iter()
+        .map(|l| &l.range)
+        .chain(doc.elements.images.iter().map(|i| &i.range));
+    for range in ranges.filter(|r| !r.is_empty()) {
+        select(edit, range);
+        format(edit, SCF_SELECTION, &link)?;
+    }
+    let mask = send(edit, EM_GETEVENTMASK, 0, 0);
+    send(edit, EM_SETEVENTMASK, 0, mask | ENM_LINK as isize);
+    Ok(grids)
+}
+
+fn populate(
+    edit: HWND,
+    doc: &ReadingDocument,
+    source: bool,
+    palette: Palette,
+) -> Result<(Offsets, Vec<Grid>)> {
     // Insert plain text, even if a code fence contains a literal RTF header.
     let (offsets, text) = Offsets::encode(doc, source);
+    send(edit, EM_AUTOURLDETECT, 0, 0);
     send(
         edit,
         EM_SETBKGNDCOLOR,
@@ -130,31 +246,24 @@ fn populate(edit: HWND, doc: &ReadingDocument, source: bool, palette: Palette) -
         return Err(Error::new(E_FAIL, "文档未能完整显示。"));
     }
     if count > 0 {
-        format(edit, SCF_ALL, if source { CODE } else { 0 }, palette)?;
+        let mut base = style(if source { CODE } else { 0 }, palette);
+        base.Base.dwMask &= !CFM_BACKCOLOR;
+        format(edit, SCF_ALL, &base)?;
     }
-    if !source {
-        for span in &doc.spans {
-            if span.flags != 0 && span.len != 0 {
-                send(
-                    edit,
-                    EM_SETSEL,
-                    span.start,
-                    (span.start + span.len) as isize,
-                );
-                format(edit, SCF_SELECTION, span.flags, palette)?;
-            }
-        }
-    }
+    let grids = if source || count == 0 {
+        Vec::new()
+    } else {
+        decorate(edit, doc, &text, palette)?
+    };
     send(edit, EM_SETSEL, 0, 0);
-    if send(edit, EM_SETREADONLY, 1, 0) == 0 {
-        return Err(Error::new(E_FAIL, "无法启用只读模式。"));
-    }
-    Ok(offsets)
+    Ok((offsets, grids))
 }
 
 pub struct View {
     edit: HWND,
     offsets: Offsets,
+    grids: Vec<Grid>,
+    table_width: Cell<u32>,
     pub dark: bool,
 }
 
@@ -198,13 +307,20 @@ impl View {
         let system_dark = prefs.system_dark();
         let dark = prefs.theme.is_dark(system_dark);
         match populate(edit, doc, source, prefs.theme.palette(system_dark)) {
-            Ok(offsets) => {
+            Ok((offsets, grids)) => {
                 send(edit, EM_SETZOOM, prefs.size as usize, 16);
-                Ok(Self {
+                let view = Self {
                     edit,
                     offsets,
+                    grids,
                     dark,
-                })
+                    table_width: Cell::new(0),
+                };
+                view.reflow(prefs.size);
+                if send(edit, EM_SETREADONLY, 1, 0) == 0 {
+                    return Err(Error::new(E_FAIL, "无法启用只读模式。"));
+                }
+                Ok(view)
             }
             Err(error) => {
                 unsafe {
@@ -253,6 +369,54 @@ impl View {
         self.offsets.display(doc, self.first_char())
     }
 
+    pub fn display_position(&self, doc: &ReadingDocument) -> usize {
+        self.offsets.display(doc, self.selection().start)
+    }
+
+    pub fn owns(&self, control: usize) -> bool {
+        self.edit.0 as usize == control
+    }
+
+    pub fn reflow(&self, size: u32) {
+        if self.grids.is_empty() {
+            return;
+        }
+        let mut rect = RECT::default();
+        send(self.edit, EM_GETRECT, 0, (&raw mut rect) as isize);
+        let dpi = unsafe { GetDpiForWindow(self.edit) }.max(1);
+        let pixels = (rect.right - rect.left).max(1) as u64;
+        // RichEdit paragraph tab stops are specified in pre-zoom twips.
+        let twips = ((pixels * 1440 * 16) / (dpi as u64 * size as u64)).min(1_000_000) as u32;
+        if self.table_width.replace(twips) == twips {
+            return;
+        }
+        let top = self.first_char();
+        let selection = self.selection();
+        let visible = unsafe { IsWindowVisible(self.edit) }.as_bool();
+        if visible {
+            send(self.edit, WM_SETREDRAW, 0, 0);
+        }
+        for grid in &self.grids {
+            let mut para = PARAFORMAT {
+                cbSize: size_of::<PARAFORMAT>() as u32,
+                dwMask: PFM_TABSTOPS,
+                ..Default::default()
+            };
+            para.cTabCount = grid.tabs(twips, &mut para.rgxTabs);
+            if para.cTabCount != 0 {
+                select(self.edit, &grid.range);
+                send(self.edit, EM_SETPARAFORMAT, 0, (&raw const para) as isize);
+            }
+        }
+        self.restore(top, selection);
+        if visible {
+            send(self.edit, WM_SETREDRAW, 1, 0);
+            unsafe {
+                let _ = InvalidateRect(Some(self.edit), None, true);
+            }
+        }
+    }
+
     pub fn layout(&self, parent: HWND, prefs: Preferences) {
         let top = self.first_char();
         let selection = self.selection();
@@ -261,6 +425,7 @@ impl View {
         }
         send(self.edit, EM_SETZOOM, prefs.size as usize, 16);
         resize(parent, self.edit);
+        self.reflow(prefs.size);
         self.restore(top, selection);
     }
 
@@ -450,6 +615,33 @@ fn rich_edit_renders_and_selects_read_only_unicode_without_showing_a_window() {
             send(source.edit, EM_GETOPTIONS, 0, 0) as u32 & ECO_READONLY,
             0
         );
+        // Verify actual RichEdit formatting without touching the clipboard,
+        // launching a browser, or invoking an associated image viewer.
+        let sample = "| 左 | 中 | 右 |\n| --- | :---: | ---: |\n| [文档](a.md) | ~~删除~~ | 1 |\n\n![测试](图.png)\n\n~~~rust\nlet x = 2;\n~~~";
+        std::fs::write(&path, sample).unwrap();
+        let md = ReadingDocument::open(&path).unwrap();
+        let styled = View::prepare(parent, &md, false, Preferences::default())?;
+        let effects = |range: &Range<usize>| {
+            select(styled.edit,range);
+            let mut fmt = CHARFORMAT2W::default();
+            fmt.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
+            send(styled.edit, EM_GETCHARFORMAT, SCF_SELECTION as usize, (&raw mut fmt) as isize);
+            fmt
+        };
+        let table = &md.elements.tables[0];
+        assert!(effects(&table.cells[0]).Base.dwEffects.contains(CFE_BOLD));
+        let mut para = PARAFORMAT {cbSize: size_of::<PARAFORMAT>() as u32,..Default::default()};
+        send(styled.edit,EM_GETPARAFORMAT,0,(&raw mut para) as isize);
+        assert_eq!(para.cTabCount,2);
+        for range in [&md.elements.links[0].range,&md.elements.images[0].range] {
+            assert!(effects(range).Base.dwEffects.contains(CFE_LINK));
+        }
+        let strike = &table.cells[4];
+        assert!(effects(&(strike.start..strike.end-1)).Base.dwEffects.contains(CFE_STRIKEOUT));
+        let block = &md.elements.code_blocks[0];
+        let ink = effects(&(block.range.start..block.range.start+3));
+        assert!(ink.Base.dwMask.contains(CFM_BACKCOLOR));
+        assert_eq!(send(styled.edit, EM_GETEVENTMASK, 0, 0) as u32 & ENM_LINK,ENM_LINK);
         Ok(())
     })
     .unwrap();

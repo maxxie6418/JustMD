@@ -3,9 +3,9 @@
 #import "Workspace.h"
 
 // Each window owns an independent Rust reader and serial loading queue.
-@interface JMDReader : NSObject <NSWindowDelegate>
+@interface JMDReader : NSObject <NSWindowDelegate,NSTextViewDelegate>
 @property(nonatomic, readonly) JMDWindow *window;
-@property(nonatomic, readonly) NSTextView *text;
+@property(nonatomic, readonly) JMDTextView *text;
 @property(nonatomic, readonly) JMDHeader *header;
 @property(nonatomic, readonly) JMDStatus *status;
 @property(nonatomic, readonly) JMDOutlineRail *outline;
@@ -22,6 +22,7 @@
 - (void)showError:(NSString *)message;
 - (NSString *)sourceText;
 - (void)copySource:(id)sender;
+- (void)copyCode:(id)sender;
 - (void)toggleSource:(id)sender;
 - (void)toggleOutline:(id)sender;
 - (void)toggleTree:(id)sender;

@@ -1,0 +1,344 @@
+#import "Markup.h"
+#import "CodeStyle.h"
+#import <ImageIO/ImageIO.h>
+
+@implementation JMDCodeBlock
+@end
+
+@interface JMDReference : NSObject
+@property(nonatomic) NSRange range;
+@property(nonatomic, copy) NSString *target, *title;
+@end
+@implementation JMDReference
+@end
+
+@interface JMDPicture : JMDReference
+@property(nonatomic, copy) NSString *alt;
+@property(nonatomic) BOOL requested, standalone;
+@property(nonatomic, strong) NSImage *image;
+@property(nonatomic) CGFloat width;
+@end
+@implementation JMDPicture
+@end
+
+static NSRange rangeOf(JMDSpan span) { return NSMakeRange(span.start,span.length); }
+static NSString *stringOf(JMDBytes text) {
+    return [[NSString alloc] initWithBytes:text.data length:text.length encoding:NSUTF8StringEncoding];
+}
+static void receiveBytes(void *context, const uint8_t *bytes, size_t length) {
+    [(__bridge NSMutableData *)context appendBytes:bytes length:length];
+}
+
+@interface JMDMarkup ()
+@property(nonatomic) NSMutableArray<JMDTable *> *grids;
+@property(nonatomic) NSMutableArray<JMDCodeBlock *> *code;
+@property(nonatomic) NSMutableArray<JMDReference *> *links;
+@property(nonatomic) NSMutableArray<JMDPicture *> *pictures;
+@end
+
+static void cell(void *context, size_t columns, size_t index, JMDSpan span, uint8_t alignment) {
+    JMDMarkup *markup = (__bridge JMDMarkup *)context;
+    if (!index) [markup.grids addObject:[[JMDTable alloc] initWithColumns:columns]];
+    [markup.grids.lastObject addCell:rangeOf(span) alignment:alignment];
+}
+static void block(void *context, JMDSpan span, JMDBytes language, JMDBytes content) {
+    JMDCodeBlock *code = [JMDCodeBlock new];
+    code.range = rangeOf(span);
+    code.language = stringOf(language);
+    code.source = stringOf(content);
+    [((__bridge JMDMarkup *)context).code addObject:code];
+}
+static void hyperlink(void *context, JMDSpan span, JMDBytes target, JMDBytes title) {
+    JMDReference *item = [JMDReference new];
+    item.range = rangeOf(span);
+    item.target = stringOf(target);
+    item.title = stringOf(title);
+    [((__bridge JMDMarkup *)context).links addObject:item];
+}
+static void picture(void *context, JMDSpan span, JMDBytes target, JMDBytes title, JMDBytes alt) {
+    JMDPicture *item = [JMDPicture new];
+    item.range = rangeOf(span);
+    item.target = stringOf(target);
+    item.title = stringOf(title);
+    item.alt = stringOf(alt);
+    [((__bridge JMDMarkup *)context).pictures addObject:item];
+}
+
+// Only decode an inert first-frame thumbnail from bounded, local bytes.
+// Never give ImageIO a URL from Markdown or decode a full-size bitmap first.
+static CGImageRef thumbnail(NSData *root, NSString *target) CF_RETURNS_RETAINED {
+    NSData *path = [target dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableData *data = [NSMutableData data];
+    if (!jmd_image_data((JMDBytes){root.bytes, root.length}, (JMDBytes){path.bytes,path.length},
+                        (__bridge void *)data, receiveBytes)) return NULL;
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data,NULL);
+    if (!source) return NULL;
+    CGImageRef result = NULL;
+    NSString *type = (__bridge NSString *)CGImageSourceGetType(source);
+    if (type && [@[@"public.png",@"public.jpeg",@"com.compuserve.gif",@"public.webp",
+                   @"org.webmproject.webp",@"com.microsoft.bmp",@"public.avif"] containsObject:type]
+            && CGImageSourceGetCount(source)) {
+        NSDictionary *info = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source,0,NULL));
+        double w = [info[(__bridge NSString *)kCGImagePropertyPixelWidth] doubleValue];
+        double h = [info[(__bridge NSString *)kCGImagePropertyPixelHeight] doubleValue];
+        if (w > 0 && h > 0 && w*h <= 100000000) {
+            NSDictionary *options = @{
+                (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
+                (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize:@1440,
+                (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform:@YES,
+                (__bridge NSString *)kCGImageSourceShouldCacheImmediately:@YES
+            };
+            result = CGImageSourceCreateThumbnailAtIndex(source,0,(__bridge CFDictionaryRef)options);
+        }
+    }
+    CFRelease(source);
+    return result;
+}
+
+@implementation JMDMarkup {
+    NSMutableData *_root;
+    NSOperationQueue *_decoders;
+    NSUInteger _bytes;
+    NSPopover *_viewer;
+}
+- (instancetype)initWithLoad:(const JMDLoad *)load {
+    if ((self = [super init])) {
+        _grids = [NSMutableArray array];
+        _code = [NSMutableArray array];
+        _links = [NSMutableArray array];
+        _pictures = [NSMutableArray array];
+        _root = [NSMutableData data];
+        const JMDCallbacks callbacks = {cell, block, hyperlink, picture};
+        // The root callback receives the same opaque pointer as the elements.
+        jmd_elements(load,(__bridge void *)self,&callbacks,receiveRoot);
+    }
+    return self;
+}
+static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
+    [((__bridge JMDMarkup *)ctx)->_root appendBytes:bytes length:length];
+}
+- (void)dealloc { [_decoders cancelAllOperations]; }
+- (NSArray *)tables { return _grids; }
+- (NSArray *)blocks { return _code; }
+
+- (void)styleBody:(NSMutableAttributedString *)body style:(JMDStyle *)style width:(CGFloat)width {
+    _style = style;
+    [body beginEditing];
+    for (JMDTable *grid in _grids) [grid applyTo:body style:style];
+    for (JMDCodeBlock *b in _code) {
+        if (!b.range.length) continue;
+        NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
+        p.headIndent = p.firstLineHeadIndent = 14;
+        p.tailIndent = -14;
+        p.minimumLineHeight = MAX(20,style.fontSize*1.45);
+        [body addAttribute:NSParagraphStyleAttributeName value:p.copy range:b.range];
+        NSRange first = [body.string lineRangeForRange:NSMakeRange(b.range.location,0)];
+        p.paragraphSpacingBefore = 38;
+        [body addAttribute:NSParagraphStyleAttributeName value:p.copy range:NSIntersectionRange(first,b.range)];
+        NSRange last = [body.string lineRangeForRange:NSMakeRange(NSMaxRange(b.range)-1,0)];
+        if (last.location != first.location) p.paragraphSpacingBefore = 0;
+        p.paragraphSpacing = 20;
+        [body addAttribute:NSParagraphStyleAttributeName value:p.copy range:NSIntersectionRange(last,b.range)];
+        JMDHighlightCode(body,b.range,b.language,style);
+    }
+    NSUInteger index = 0;
+    for (JMDReference *ref in _links) {
+        NSString *hint = ref.title.length ? [NSString stringWithFormat:@"%@\n%@",ref.title,ref.target] : ref.target;
+        // A view click is resolved by the current Rust session. Never attach an
+        // arbitrary scheme to a system control that might open it by default.
+        [body addAttributes:@{NSLinkAttributeName:@(index++),NSToolTipAttributeName:hint}
+                      range:ref.range];
+    }
+    for (JMDPicture *pic in _pictures) {
+        NSUInteger offset = pic.range.location;
+        NSParagraphStyle *p = [body attribute:NSParagraphStyleAttributeName atIndex:offset effectiveRange:NULL];
+        NSUInteger end = NSMaxRange(pic.range);
+        pic.standalone = !p.textBlocks.count && (!offset || [body.string characterAtIndex:offset-1] == '\n')
+            && (end == body.length || [body.string characterAtIndex:end] == '\n');
+        pic.width = 0;
+        [self applyPicture:pic to:body width:width];
+    }
+    [body endEditing];
+}
+
+- (void)applyPicture:(JMDPicture *)pic to:(NSMutableAttributedString *)body width:(CGFloat)width {
+    NSRange marker = NSMakeRange(pic.range.location,1);
+    [body replaceCharactersInRange:marker withString:pic.image ? @"\uFFFC" : @"▧"];
+    NSString *hint = pic.title.length ? pic.title : pic.target;
+    if (!pic.image && pic.requested) hint = [@"未能显示本地图片 · " stringByAppendingString:hint];
+    [body addAttribute:NSToolTipAttributeName value:hint range:pic.range];
+    if (!pic.image) {
+        [body addAttribute:NSForegroundColorAttributeName value:_style.secondary range:marker];
+        return;
+    }
+    NSSize original = pic.image.size;
+    CGFloat limit = pic.standalone ? MAX(80,width-4) : _style.fontSize;
+    CGFloat scale = MIN(1,MIN(limit/original.width,(pic.standalone ? 520 : _style.fontSize)/original.height));
+    NSImage *display = pic.image.copy;
+    display.size = NSMakeSize(MAX(1,floor(original.width*scale)),MAX(1,floor(original.height*scale)));
+    NSTextAttachment *attachment = [NSTextAttachment new];
+    attachment.attachmentCell = [[NSTextAttachmentCell alloc] initImageCell:display];
+    [body addAttribute:NSAttachmentAttributeName value:attachment range:marker];
+    if (pic.standalone) {
+        NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
+        p.alignment = NSTextAlignmentCenter;
+        p.paragraphSpacing = _style.paragraph;
+        [body addAttributes:@{NSParagraphStyleAttributeName:p, NSForegroundColorAttributeName:_style.secondary,
+            NSFontAttributeName:[NSFont systemFontOfSize:12]} range:pic.range];
+    }
+    pic.width = width;
+}
+- (void)resizeImages:(NSMutableAttributedString *)body width:(CGFloat)width view:(NSTextStorage *)storage {
+    for (JMDPicture *pic in _pictures) {
+        if (pic.image && pic.width != width) {
+            [self applyPicture:pic to:body width:width];
+            NSRange marker = NSMakeRange(pic.range.location,1);
+            [storage setAttributes:[body attributesAtIndex:marker.location effectiveRange:NULL] range:marker];
+        }
+    }
+}
+
+- (void)loadImagesNear:(NSUInteger)location {
+    if (!_pictures.count || _bytes >= 48*1024*1024) return;
+    if (!_decoders) {
+        _decoders = [NSOperationQueue new];
+        _decoders.maxConcurrentOperationCount = 1;
+        _decoders.qualityOfService = NSQualityOfServiceUtility;
+    }
+    NSData *root = _root;
+    __weak JMDMarkup *owner = self;
+    for (JMDPicture *pic in _pictures) {
+        if (pic.range.location > location + 4500 || _decoders.operationCount >= 6) break;
+        if (pic.requested || NSMaxRange(pic.range)+400 < location) continue;
+        pic.requested = YES;
+        [_decoders addOperationWithBlock:^{
+            @autoreleasepool {
+                CGImageRef thumb = thumbnail(root,pic.target);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    JMDMarkup *markup = owner;
+                    if (thumb) {
+                        NSUInteger bytes = CGImageGetBytesPerRow(thumb)*CGImageGetHeight(thumb);
+                        if (markup && markup->_bytes+bytes <= 48*1024*1024) {
+                            pic.image = [[NSImage alloc] initWithCGImage:thumb size:NSZeroSize];
+                            markup->_bytes += bytes;
+                        }
+                        CGImageRelease(thumb);
+                    }
+                    if (markup.imageReady) markup.imageReady(pic.range);
+                });
+            }
+        }];
+    }
+}
+
+- (void)refreshPicture:(NSRange)range body:(NSMutableAttributedString *)body width:(CGFloat)width {
+    for (JMDPicture *pic in _pictures) {
+        if (pic.range.location == range.location) {
+            [self applyPicture:pic to:body width:width];
+            break;
+        }
+    }
+}
+- (NSString *)plainText:(NSString *)text range:(NSRange)range {
+    NSMutableString *copy = [[text substringWithRange:range] mutableCopy];
+    for (JMDTable *table in _grids) [table restoreTabs:copy inRange:range];
+    for (JMDPicture *pic in _pictures.reverseObjectEnumerator) {
+        if (NSLocationInRange(pic.range.location,range))
+            [copy deleteCharactersInRange:NSMakeRange(pic.range.location-range.location,1)];
+    }
+    return copy;
+}
+- (JMDCodeBlock *)blockAt:(NSUInteger)position {
+    for (JMDCodeBlock *b in _code) if (NSLocationInRange(position,b.range)) return b;
+    return nil;
+}
+- (NSString *)linkAt:(NSUInteger)position {
+    for (JMDReference *ref in _links) if (NSLocationInRange(position,ref.range)) return ref.target;
+    return nil;
+}
+- (BOOL)showImageAt:(NSUInteger)position inView:(NSTextView *)view {
+    for (JMDPicture *pic in _pictures) {
+        if (!pic.image || position != pic.range.location) continue;
+        [_viewer close];
+        _viewer = [NSPopover new];
+        _viewer.behavior = NSPopoverBehaviorTransient;
+        _viewer.animates = NO;
+        NSSize size = pic.image.size;
+        NSSize screen = view.window.screen.visibleFrame.size;
+        CGFloat scale = MIN(1,MIN(screen.width*.75/size.width,screen.height*.7/size.height));
+        NSImageView *preview = [NSImageView imageViewWithImage:pic.image];
+        preview.imageScaling = NSImageScaleProportionallyUpOrDown;
+        preview.frame = NSMakeRect(0,0,size.width*scale,size.height*scale);
+        _viewer.contentViewController = [NSViewController new];
+        _viewer.contentViewController.view = preview;
+        NSPoint point = [view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil];
+        [_viewer showRelativeToRect:NSMakeRect(point.x,point.y,1,1) ofView:view preferredEdge:NSRectEdgeMaxY];
+        return YES;
+    }
+    return NO;
+}
+@end
+
+@implementation JMDTextView (Blocks)
+- (NSRect)copyRectFor:(JMDCodeBlock *)block {
+    if (block.range.location >= self.string.length) return NSZeroRect;
+    NSUInteger glyph = [self.layoutManager glyphIndexForCharacterAtIndex:block.range.location];
+    NSRect line = [self.layoutManager lineFragmentUsedRectForGlyphAtIndex:glyph effectiveRange:NULL];
+    NSPoint origin = self.textContainerOrigin;
+    return NSMakeRect(origin.x+self.textContainer.containerSize.width-67, origin.y+NSMinY(line)-29,56,21);
+}
+
+- (void)drawCodeInRect:(NSRect)rect {
+    JMDMarkup *markup = self.markup;
+    if (!markup.blocks.count || !self.string.length) return;
+    NSPoint origin = self.textContainerOrigin;
+    NSLayoutManager *layout = self.layoutManager;
+    NSRect region = NSOffsetRect(NSInsetRect(rect,0,-50),-origin.x,-origin.y);
+    NSRange glyphs = [layout glyphRangeForBoundingRect:region inTextContainer:self.textContainer];
+    NSRange visible = [layout characterRangeForGlyphRange:glyphs actualGlyphRange:NULL];
+    for (JMDCodeBlock *b in markup.blocks) {
+        if (b.range.location >= NSMaxRange(visible)) break;
+        NSRange part = NSIntersectionRange(visible,b.range);
+        if (!part.length) continue;
+        NSRange lines = [layout glyphRangeForCharacterRange:part actualCharacterRange:NULL];
+        NSRect body = [layout boundingRectForGlyphRange:lines inTextContainer:self.textContainer];
+        BOOL first = part.location == b.range.location;
+        CGFloat y = first ? NSMinY([self copyRectFor:b])-5 : origin.y+NSMinY(body)-4;
+        CGFloat bottom = origin.y+NSMaxY(body)+8;
+        NSRect box = NSMakeRect(origin.x,y,self.textContainer.containerSize.width,MAX(1,bottom-y));
+        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:8 yRadius:8];
+        [markup.style.chrome setFill];
+        [path fill];
+        [markup.style.separator setStroke];
+        [path stroke];
+        if (!first) continue;
+        NSRect copy = [self copyRectFor:b];
+        NSDictionary *label = @{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightMedium],
+                                NSForegroundColorAttributeName:markup.style.secondary};
+        NSString *lang = b.language.length ? b.language : @"text";
+        [lang drawInRect:NSMakeRect(origin.x+14,copy.origin.y+3,MAX(1,NSWidth(box)-90),16)
+          withAttributes:label];
+        [markup.style.separator setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:copy xRadius:5 yRadius:5] fill];
+        NSString *title = b.copiedUntil > NSProcessInfo.processInfo.systemUptime ? @"已复制" : @"复制";
+        NSDictionary *attr = @{NSFontAttributeName:[NSFont systemFontOfSize:11 weight:NSFontWeightMedium],
+                               NSForegroundColorAttributeName:markup.style.accent};
+        NSSize size = [title sizeWithAttributes:attr];
+        [title drawAtPoint:NSMakePoint(NSMidX(copy)-size.width/2,NSMidY(copy)-size.height/2) withAttributes:attr];
+    }
+}
+
+- (BOOL)copyCodeAt:(NSUInteger)position to:(NSPasteboard *)board {
+    JMDCodeBlock *block = [self.markup blockAt:position];
+    if (!block) return NO;
+    [board clearContents];
+    if (![board setString:block.source forType:NSPasteboardTypeString]) return NO;
+    block.copiedUntil = NSProcessInfo.processInfo.systemUptime + 1.25;
+    [self setNeedsDisplayInRect:[self copyRectFor:block]];
+    __weak JMDTextView *weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1300*NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        weak.needsDisplay = YES;
+    });
+    return YES;
+}
+@end

@@ -177,3 +177,133 @@ extern "C" fn jmd_restyle(
         }
     }
 }
+
+use crate::LinkTarget;
+use std::ops::Range;
+
+#[repr(C)]
+struct Bytes {
+    data: *const u8,
+    length: usize,
+}
+
+impl From<&str> for Bytes {
+    fn from(text: &str) -> Self {
+        Self {
+            data: text.as_ptr(),
+            length: text.len(),
+        }
+    }
+}
+
+#[repr(C)]
+struct DisplayRange {
+    start: usize,
+    length: usize,
+}
+
+impl From<&Range<usize>> for DisplayRange {
+    fn from(range: &Range<usize>) -> Self {
+        Self {
+            start: range.start,
+            length: range.len(),
+        }
+    }
+}
+
+#[repr(C)]
+struct Callbacks {
+    cell: extern "C" fn(*mut c_void, usize, usize, DisplayRange, u8),
+    code: extern "C" fn(*mut c_void, DisplayRange, Bytes, Bytes),
+    link: extern "C" fn(*mut c_void, DisplayRange, Bytes, Bytes),
+    image: extern "C" fn(*mut c_void, DisplayRange, Bytes, Bytes, Bytes),
+}
+
+// All presentation metadata is copied while the load belongs to the worker.
+#[unsafe(no_mangle)]
+extern "C" fn jmd_elements(doc: &ReadingDocument, ctx: *mut c_void, cb: &Callbacks, root: Text) {
+    let dir = doc.root.as_os_str().as_bytes();
+    root(ctx, dir.as_ptr(), dir.len());
+    for table in &doc.elements.tables {
+        for (i, cell) in table.cells.iter().enumerate() {
+            (cb.cell)(
+                ctx,
+                table.columns,
+                i,
+                cell.into(),
+                table.alignments[i % table.columns],
+            );
+        }
+    }
+    for block in &doc.elements.code_blocks {
+        (cb.code)(
+            ctx,
+            (&block.range).into(),
+            block.language.as_str().into(),
+            block.text.as_str().into(),
+        );
+    }
+    for link in &doc.elements.links {
+        (cb.link)(
+            ctx,
+            (&link.range).into(),
+            link.target.as_str().into(),
+            link.title.as_str().into(),
+        );
+    }
+    for image in &doc.elements.images {
+        (cb.image)(
+            ctx,
+            (&image.range).into(),
+            image.target.as_str().into(),
+            image.title.as_str().into(),
+            image.alt.as_str().into(),
+        );
+    }
+}
+
+// Image workers own both byte buffers and borrow no Reader or active document.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn jmd_image_data(
+    root: Bytes,
+    target: Bytes,
+    context: *mut c_void,
+    copy: Text,
+) -> bool {
+    if root.data.is_null() || target.data.is_null() {
+        return false;
+    }
+    let root = OsStr::from_bytes(unsafe { std::slice::from_raw_parts(root.data, root.length) });
+    let Ok(target) =
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(target.data, target.length) })
+    else {
+        return false;
+    };
+    if let Some(data) = crate::resources::read_image(Path::new(root), target) {
+        copy(context, data.as_ptr(), data.len());
+        true
+    } else {
+        false
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn jmd_resolve_link(
+    reader: &Reader,
+    index: usize,
+    ctx: *mut c_void,
+    callback: extern "C" fn(*mut c_void, u8, usize, Bytes),
+) {
+    let Some(doc) = reader.current() else { return };
+    let Some(link) = doc.elements.links.get(index) else {
+        return;
+    };
+    match doc.resolve_link(&link.target) {
+        Ok(LinkTarget::Heading(i)) => callback(ctx, 1, i, "".into()),
+        Ok(LinkTarget::Document(path)) => {
+            callback(ctx, 2, 0, path.to_string_lossy().as_ref().into())
+        }
+        Ok(LinkTarget::Web(url)) => callback(ctx, 3, 0, url.as_str().into()),
+        Err(message) => callback(ctx, 0, 0, message.as_str().into()),
+    }
+}

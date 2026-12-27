@@ -1,5 +1,7 @@
 # JustMD 桌面工程
 
+[独立原生阅读预览](native/README.md)可在 Mac 上构建和试用。下列命令用于完整桌面应用。
+
 在 `app/` 中执行命令。Windows 开发需要 Node.js、Rust MSVC 工具链、Visual Studio C++ 生成工具、Windows SDK 和 WebView2。
 
 ```powershell

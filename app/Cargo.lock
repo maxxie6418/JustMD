@@ -2062,6 +2062,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "justmd-native"
+version = "0.1.0"
+dependencies = [
+ "justmd-core",
+ "pulldown-cmark",
+ "tempfile",
+]
+
+[[package]]
 name = "keyboard-types"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

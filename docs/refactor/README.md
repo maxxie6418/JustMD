@@ -46,7 +46,7 @@
 | --- | --- | --- | --- | --- |
 | 评估 | [TP01 现状审计与基准](TP01.md) | 开发启动授权 | 待验证 | 基线 0.7.11（`2d8de27`）。[Windows C3](https://github.com/maxxie6418/JustMD/blob/7f38931/app/experiments/instant-open/windows/round2/report.md)、[Mac C3](https://github.com/maxxie6418/JustMD/blob/f48ac03/app/experiments/instant-open/mac-c3/report.md) 和实验分支 Mac C4（`91a2856`）支持原生方向。完整审计和[剩余实测](benchmarks.md#后续复测)待补。 |
 | 评估 | [TP02 移除 HTML 阅读](TP02.md) | TP01 基线 | 待验证 | [入口删减与兼容记录](TP02.md#本轮功能验证)。桌面与 Android 前端构建、Mac 打包及 Rust 30 项通过。Windows 安装升级、PDF 和 Android 真机待验。 |
-| 评估 | [TP03 渲染原型与选型](TP03.md) | TP02 功能改动 | 待开始 | 已确定原生方向。下一步验证同一份文档在系统窗口内打开、选择、切换和关闭。 |
+| 评估 | [TP03 渲染原型与选型](TP03.md) | TP02 功能改动 | 进行中 | [原生预览 0.1.0](../../app/native/README.md)已接入共享 Rust 接口，Mac 窗口通过打开、选取复制、切换和关闭回归。Windows 宿主、编辑交接与跨端验证待做。 |
 | 基础 | [TP04 共享文档核心](TP04.md) | TP03 接口与兼容验证 | 待开始 | — |
 | 基础 | [TP05 原生窗口与生命周期](TP05.md) | TP04 | 待开始 | — |
 | 基础 | [TP06 阅读排版与虚拟化](TP06.md) | TP04、TP05 | 待开始 | — |

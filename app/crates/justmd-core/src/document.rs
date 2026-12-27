@@ -30,6 +30,14 @@ pub struct PreviewLayout {
     pub anchors: Vec<PreviewAnchor>,
     pub first_html: String,
     pub table_frontmatter: String,
+    pub frontmatter: String,
+    pub obsidian: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct TableInsertion {
+    index: usize,
+    frontmatter: String,
 }
 
 #[derive(serde::Serialize)]
@@ -39,6 +47,7 @@ pub struct TableSource {
     pub last_line: usize,
     pub source: String,
     pub frontmatter: String,
+    pub obsidian: bool,
 }
 
 pub struct DocumentSession {
@@ -74,13 +83,22 @@ impl DocumentSession {
         crate::disk::SaveBuffer {
             text: self.text.clone(),
             bom: self.format.bom,
+            obsidian: self.markdown.obsidian,
         }
     }
 
     pub fn replace_from_disk(&mut self, file: LoadedMarkdown) {
         let version = self.version + 1;
+        let obsidian = self.markdown.obsidian;
         *self = Self::new(self.path.clone(), file);
+        self.set_obsidian(obsidian);
         self.version = version;
+    }
+
+    pub fn set_obsidian(&mut self, enabled: bool) {
+        if self.markdown.obsidian != enabled {
+            self.markdown = MarkdownIndex::with_obsidian(&self.text.to_string(), enabled);
+        }
     }
 
     pub fn text(&self) -> String {
@@ -105,6 +123,7 @@ impl DocumentSession {
     }
 
     pub fn preview_layout(&self) -> PreviewLayout {
+        let frontmatter = self.frontmatter();
         PreviewLayout {
             chunks: self.markdown.preview_chunks(&self.text),
             anchors: self.outline(),
@@ -112,8 +131,10 @@ impl DocumentSession {
             table_frontmatter: if self.markdown.tables.is_empty() {
                 String::new()
             } else {
-                self.frontmatter()
+                frontmatter.clone()
             },
+            frontmatter,
+            obsidian: self.markdown.obsidian,
         }
     }
 
@@ -121,9 +142,49 @@ impl DocumentSession {
         self.markdown
             .blocks
             .first()
-            .filter(|block| block.instant == crate::markdown::InstantKind::Hidden)
+            .filter(|block| block.metadata)
             .map(|block| self.text.byte_slice(block.bytes.clone()).to_string())
             .unwrap_or_default()
+    }
+
+    pub fn table_insertion(&self, edit: &TextEdit, line: usize) -> Result<TableInsertion, String> {
+        let start = self.point_to_char(edit.from).ok_or("表格插入起点无效。")?;
+        let end = self.point_to_char(edit.to).ok_or("表格插入终点无效。")?;
+        if start > end || edit.insert.contains('\r') {
+            return Err("表格插入范围无效。".into());
+        }
+        let mut text = self.text.clone();
+        text.remove(start..end);
+        text.insert(
+            start,
+            &edit
+                .insert
+                .replace('\n', self.format.inserted_line_ending()),
+        );
+        let parsed = MarkdownIndex::with_obsidian(&text.to_string(), self.markdown.obsidian);
+        let index = parsed
+            .tables
+            .iter()
+            .position(|table| text.byte_to_line(table.start) + 1 == line)
+            .filter(|_| parsed.tables.len() == self.markdown.tables.len() + 1)
+            .ok_or("无法在这里插入独立表格，请在正文或空行中重试。")?;
+        for (old, new) in self.markdown.tables.iter().zip(
+            parsed
+                .tables
+                .iter()
+                .enumerate()
+                .filter_map(|(position, table)| (position != index).then_some(table)),
+        ) {
+            if self.text.byte_slice(old.clone()).to_string().trim_end()
+                != text.byte_slice(new.clone()).to_string().trim_end()
+            {
+                return Err("插入表格会改变现有表格，请在正文或空行中重试。".into());
+            }
+        }
+        Ok(TableInsertion {
+            index,
+            frontmatter: self.frontmatter(),
+        })
     }
 
     pub fn table_source(&self, index: usize) -> Option<TableSource> {
@@ -137,7 +198,12 @@ impl DocumentSession {
             last_line: last + 1,
             source: self.text.byte_slice(start..end).to_string(),
             frontmatter: self.frontmatter(),
+            obsidian: self.markdown.obsidian,
         })
+    }
+
+    pub fn render_search_html(&self) -> String {
+        self.markdown.render_entire(&self.text, true, &mut |_| None)
     }
 
     pub fn render_chunk(&self, chunk: usize) -> Option<String> {
@@ -145,7 +211,9 @@ impl DocumentSession {
     }
 
     pub fn instant_layout(&self) -> InstantLayout {
-        self.markdown.instant_layout(&self.text)
+        let mut layout = self.markdown.instant_layout(&self.text);
+        layout.frontmatter = self.frontmatter();
+        layout
     }
 
     pub fn instant_pieces(
@@ -247,7 +315,8 @@ impl DocumentSession {
         if adjusted_boundary
             || !local_edit.is_some_and(|edit| self.markdown.update_block(&self.text, edit))
         {
-            self.markdown = MarkdownIndex::parse(&self.text.to_string());
+            self.markdown =
+                MarkdownIndex::with_obsidian(&self.text.to_string(), self.markdown.obsidian);
         }
         self.version += 1;
         Ok(self.version)
@@ -370,6 +439,82 @@ mod tests {
     }
 
     #[test]
+    fn math_directory_and_alerts_render_without_changing_markdown() {
+        let input = "# 同名\r\n\r\n[TOC]\r\n\r\n中😀 $E = mc^2$。\r\n\r\n$$\r\n\\int_0^1 x^2\\,\\mathrm{d}x = \\frac{1}{3}\r\n$$\r\n\r\n`$literal$`\r\n\r\n> [!TIP]\r\n> 保留正文\r\n\r\n## 同名\r\n";
+        let document = open(input);
+        let html = document.render_chunk(0).unwrap();
+        assert!(html.contains("class=\"document-toc\""));
+        assert!(html.contains("href=\"#同名-1\""));
+        assert!(html.contains("data-md-edit=\"5:4:5:14\""), "{html}");
+        assert_eq!(html.matches("<math ").count(), 2);
+        assert!(html.contains("<mfrac>"));
+        assert!(html.contains("<code>$literal$</code>"));
+        assert!(html.contains("markdown-alert-tip"));
+        let pieces = document.instant_pieces(1, None).unwrap();
+        assert!(pieces.iter().any(|piece| {
+            piece.raw.contains("中😀")
+                && piece.kind == crate::markdown::InstantKind::Editable
+                && piece
+                    .html
+                    .as_deref()
+                    .is_some_and(|html| html.contains("<math "))
+        }));
+        assert!(
+            document
+                .save_buffer()
+                .render_html(|_| None)
+                .contains("<mfrac>")
+        );
+        assert_eq!(document.text(), input);
+    }
+
+    #[test]
+    fn wiki_table_aliases_are_gated_and_keep_original_source_ranges() {
+        let input = "| [[Link|别名]] | 值 |\r\n| --- | --- |\r\n| [[Link|显示]] | $a^2$ |\r\n\r\n# Later\r\n";
+        let mut doc = open(input);
+        assert!(doc.table_source(0).is_none());
+        doc.set_obsidian(true);
+        let table = doc.table_source(0).unwrap();
+        assert_eq!(table.first_line, 1);
+        assert_eq!(table.last_line, 3);
+        assert!(table.source.contains("[[Link|显示]]"));
+        let preview = doc.preview_layout();
+        assert!(preview.first_html.contains("<th>[[Link|别名]]</th>"));
+        assert!(preview.first_html.contains("<td>[[Link|显示]]</td>"));
+        assert!(preview.first_html.contains("data-md-edit=\"3:16:3:21\""));
+        assert_eq!(preview.anchors[0].line, 5);
+        assert!(
+            doc.save_buffer()
+                .render_html(|_| None)
+                .contains("<td>[[Link|显示]]</td>")
+        );
+        doc.set_obsidian(false);
+        assert!(doc.table_source(0).is_none());
+        assert_eq!(doc.text(), input);
+    }
+
+    #[test]
+    fn footnotes_keep_the_same_numbers_and_round_trip_links_across_chunks() {
+        let definition_first = open("[^one]: 第一条定义。\n\n正文引用[^one]。\n");
+        assert!(definition_first.preview_layout().frontmatter.is_empty());
+        assert!(definition_first.instant_layout().frontmatter.is_empty());
+        let input = format!(
+            "# 标题\n\n首个引用[^two]，另一次[^two]，然后[^one]。\n\n{}\n\n[^one]: 第一条定义。\n\n[^two]: 第二条**定义**。\n",
+            "间隔段落\n\n".repeat(700)
+        );
+        let document = open(&input);
+        let layout = document.preview_layout();
+        assert!(layout.chunks.len() > 1);
+        assert!(layout.first_html.contains("id=\"justmd:ref:1:2\""));
+        assert!(layout.first_html.contains("href=\"#justmd:note:2\""));
+        let last = document.render_chunk(layout.chunks.len() - 1).unwrap();
+        assert_eq!(last.matches("class=\"document-footnotes\"").count(), 1);
+        assert!(last.find("第二条").unwrap() < last.find("第一条").unwrap());
+        assert!(last.contains("href=\"#justmd:ref:1:2\""));
+        assert_eq!(document.text(), input);
+    }
+
+    #[test]
     fn a_table_inside_a_list_does_not_protect_the_list_text() {
         let source = "1. 第一项\n\n2. 第二项\n\n   | 表头 | 值 |\n   | :--- | ---: |\n   | ~~甲~~ | 乙 |\n\n   表后说明\n\n3. 第三项\n";
         let document = open(source);
@@ -380,6 +525,23 @@ mod tests {
         let html = pieces[0].html.as_deref().unwrap();
         assert!(html.contains("<table data-md-table=\"0\">"));
         assert!(html.contains("<p>表后说明</p>"));
+    }
+
+    #[test]
+    fn table_insertion_finds_the_new_ordinal_and_rejects_replacing_an_old_table() {
+        let document =
+            open("---\r\ntitle: Keep\r\n---\r\n\r\nIntro\r\n\r\n| A |\r\n| --- |\r\n| kept |\r\n");
+        let patch = edit(6, 0, 0, "| A |\n| --- |\n| new |\n\n");
+        let planned = document.table_insertion(&patch, 6).unwrap();
+        assert_eq!(planned.index, 0);
+        assert_eq!(planned.frontmatter, "---\r\ntitle: Keep\r\n---");
+        assert_eq!(document.version(), 0);
+        assert!(document.table_source(0).unwrap().source.contains("kept"));
+        assert!(
+            document
+                .table_insertion(&edit(7, 0, 5, "| B |"), 7)
+                .is_err()
+        );
     }
 
     #[test]

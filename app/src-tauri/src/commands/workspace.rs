@@ -13,6 +13,27 @@ use super::window_sessions::window_session;
 #[derive(Default)]
 pub struct WorkspaceState(Mutex<Workspace>);
 
+impl WorkspaceState {
+    pub(super) fn root_for(&self, document: &Path) -> Option<PathBuf> {
+        let workspace = self.0.lock().ok()?;
+        (!workspace.root.as_os_str().is_empty() && document.starts_with(&workspace.root))
+            .then(|| workspace.root.clone())
+    }
+
+    pub(super) fn unique_document(&self, root: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {
+        let workspace = self.0.lock().ok()?;
+        if workspace.root != root {
+            return None;
+        }
+        let mut matches = workspace.paths.iter().filter(|path| {
+            path.file_name()
+                .is_some_and(|file| file.eq_ignore_ascii_case(name))
+        });
+        let path = matches.next()?;
+        matches.next().is_none().then(|| root.join(path))
+    }
+}
+
 #[derive(Default)]
 struct Workspace {
     generation: u64,

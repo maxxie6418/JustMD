@@ -11,8 +11,8 @@ use justmd_core::{
     storage::{DocumentFormat, supports_markdown_path},
 };
 use tauri::{
-    AppHandle, DragDropEvent, Emitter, Manager, WebviewWindowBuilder, Window, WindowEvent,
-    async_runtime,
+    AppHandle, DragDropEvent, Emitter, EventTarget, Manager, Webview, WebviewEvent,
+    WebviewWindowBuilder, Window, WindowEvent, async_runtime,
 };
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -24,6 +24,9 @@ use super::window_sessions::{WindowSessions, window_session};
 
 #[path = "document_storage.rs"]
 pub mod document_storage;
+
+#[path = "document_resources.rs"]
+pub mod document_resources;
 
 pub(super) fn supports_readable_path(path: &Path) -> bool {
     supports_markdown_path(path) || (cfg!(windows) && is_html(path))
@@ -100,7 +103,7 @@ impl OpenDocuments {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
 impl DocumentsState {
     pub(super) fn install_when_documents_are_safe<'a>(
         states: impl Iterator<Item = &'a Self>,
@@ -491,6 +494,8 @@ pub async fn complete_window_close(window: Window, discard: bool) -> Result<(), 
                 return Err("仍有未保存的内容，请重新确认关闭。".into());
             }
         }
+        #[cfg(windows)]
+        crate::placement::save(&window);
         window.destroy().map_err(|error| error.to_string())
     })
     .await
@@ -498,36 +503,46 @@ pub async fn complete_window_close(window: Window, discard: bool) -> Result<(), 
 }
 
 pub fn route_document_drop(window: &Window, event: &WindowEvent) {
-    let WindowEvent::DragDrop(event) = event else {
-        return;
-    };
+    if let WindowEvent::DragDrop(event) = event {
+        handle_document_drop(window, event);
+    }
+}
+
+pub fn route_webview_document_drop(webview: &Webview, event: &WebviewEvent) {
+    if let WebviewEvent::DragDrop(event) = event {
+        handle_document_drop(&webview.window(), event);
+    }
+}
+
+fn handle_document_drop(window: &Window, event: &DragDropEvent) {
     let Ok(session) = window_session(window) else {
         return;
     };
+    let target = EventTarget::webview(window.label());
     match event {
         DragDropEvent::Enter { paths, .. } => {
             let supported = paths.iter().all(|path| supports_readable_path(path));
             let _ = window.emit_to(
-                window.label(),
+                target,
                 "document-drop-hover",
                 if supported { paths.len() } else { 0 },
             );
         }
         DragDropEvent::Leave => {
-            let _ = window.emit_to(window.label(), "document-drop-hover", 0);
+            let _ = window.emit_to(target.clone(), "document-drop-hover", 0);
         }
         DragDropEvent::Drop { paths, .. } => {
-            let _ = window.emit_to(window.label(), "document-drop-hover", 0);
+            let _ = window.emit_to(target.clone(), "document-drop-hover", 0);
             let ready = match session.documents.dropped.lock() {
                 Ok(mut dropped) => dropped.stage(paths),
                 Err(_) => return,
             };
             match ready {
                 Ok(Some(sequence)) => {
-                    let _ = window.emit_to(window.label(), "document-drop-ready", sequence);
+                    let _ = window.emit_to(target, "document-drop-ready", sequence);
                 }
                 Err(message) => {
-                    let _ = window.emit_to(window.label(), "document-drop-rejected", message);
+                    let _ = window.emit_to(target, "document-drop-rejected", message);
                 }
                 Ok(None) => {}
             }
@@ -554,7 +569,7 @@ pub async fn open_dropped_document(
             return Err("单文档模式请一次拖入一个文件。".into());
         }
         if new_window {
-            open_drop_window(&window, paths)?;
+            open_drop_window(window.app_handle(), paths)?;
             return Ok(None);
         }
         let _selection = state
@@ -567,8 +582,18 @@ pub async fn open_dropped_document(
     .map_err(|_| "文件打开任务已中断。")?
 }
 
-fn open_drop_window(window: &Window, paths: Vec<PathBuf>) -> Result<(), String> {
-    let app = window.app_handle();
+#[cfg(target_os = "macos")]
+pub fn open_finder_files(app: &AppHandle, urls: Vec<tauri::Url>) -> Result<(), String> {
+    let sessions = app.state::<WindowSessions>();
+    for path in urls.into_iter().filter_map(|url| url.to_file_path().ok()) {
+        if supports_readable_path(&path) && path.is_file() && !sessions.queue_startup_file(&path)? {
+            open_drop_window(app, vec![path])?;
+        }
+    }
+    Ok(())
+}
+
+fn open_drop_window(app: &AppHandle, paths: Vec<PathBuf>) -> Result<(), String> {
     let mut config = app
         .config()
         .app
@@ -594,12 +619,12 @@ fn open_drop_window(window: &Window, paths: Vec<PathBuf>) -> Result<(), String> 
 pub async fn open_initial_drop(window: Window) -> Result<Option<DocumentSelection>, String> {
     async_runtime::spawn_blocking(move || {
         let session = window_session(&window)?;
-        let paths = std::mem::take(
-            &mut *session
-                .initial_paths
-                .lock()
-                .map_err(|_| "拖入文件暂不可用。")?,
-        );
+        let paths = session
+            .initial_paths
+            .lock()
+            .map_err(|_| "拖入文件暂不可用。")?
+            .take()
+            .unwrap_or_default();
         if paths.is_empty() {
             return Ok(None);
         }
@@ -775,6 +800,33 @@ pub fn unsaved_documents(window: Window) -> Result<Vec<UnsavedDocument>, String>
 mod draft_tests {
     use super::{document_storage::publish_draft, *};
     use justmd_core::document::TextPoint;
+
+    #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
+    #[test]
+    fn updater_checks_other_windows_before_installing() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("update-test.md");
+        std::fs::write(&file, "saved").unwrap();
+        let main = DocumentsState::default();
+        let other = DocumentsState::default();
+        let key = resolve_path(&file, None).unwrap();
+        open_selected(&other, file.clone(), key.clone(), false).unwrap();
+        let check = || [&main, &other].into_iter();
+        DocumentsState::install_when_documents_are_safe(check(), || Ok(())).unwrap();
+        std::fs::write(&file, "external edit").unwrap();
+        open_selected(&other, file.clone(), key.clone(), false).unwrap();
+        let conflict =
+            DocumentsState::install_when_documents_are_safe(check(), || panic!("conflict"));
+        assert!(conflict.unwrap_err().contains("冲突"));
+
+        let draft = DocumentsState::default();
+        open_selected(&draft, file, key, true).unwrap();
+        let dirty =
+            DocumentsState::install_when_documents_are_safe([&main, &draft].into_iter(), || {
+                panic!("unsaved draft")
+            });
+        assert!(dirty.unwrap_err().contains("未保存"));
+    }
 
     #[test]
     fn a_draft_can_be_published_without_overwriting_then_rebinds_its_tab() {
@@ -1186,6 +1238,20 @@ pub async fn document_table(
     .await
 }
 
+#[tauri::command]
+pub async fn document_table_insertion(
+    window: Window,
+    id: u64,
+    version: u64,
+    edit: justmd_core::document::TextEdit,
+    line: usize,
+) -> Result<justmd_core::document::TableInsertion, String> {
+    with_document(window, id, version, move |document| {
+        document.session.table_insertion(&edit, line)
+    })
+    .await
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExportFormat {
@@ -1257,7 +1323,16 @@ pub async fn export_document(
                 .map_err(|error| format!("无法写入 Markdown 副本（{error}）。"))?;
             return Ok(Some(name.to_string_lossy().into_owned()));
         }
-        let html = export_html(&stem, &buffer.render_html());
+        let root = document_resources::resource_root(&window, &original)?;
+        let folder = original.parent().ok_or("文档目录无效。")?;
+        let html = export_html(
+            &stem,
+            &buffer.render_html(|path| {
+                document_resources::local_image_data(&root, folder, path)
+                    .ok()
+                    .flatten()
+            }),
+        );
         let io = |error: std::io::Error| format!("导出失败（{error}）。");
         let mut temp = tempfile::Builder::new()
             .prefix(".justmd-export-")
@@ -1300,6 +1375,10 @@ fn export_html(title: &str, content: &str) -> String {
       h1,h2,h3{{line-height:1.3}} a{{color:#2457aa}} img{{max-width:100%}}\
       table{{border-collapse:collapse;max-width:100%}}th,td{{border:1px solid #d4d4d8;padding:.3rem .6rem}}\
       pre{{white-space:pre-wrap;overflow-wrap:anywhere;padding:.65rem;background:#f4f4f5}} blockquote{{margin-left:0;border-left:3px solid #2457aa;padding-left:1rem}}\
+      math{{font-family:'Cambria Math',math}}.document-math-block{{display:block;text-align:center;margin:.8em 0;overflow-x:auto}}\
+      .document-toc ol{{list-style:none;padding:0}}.document-toc li{{margin-inline-start:calc(var(--toc-indent,0)*.9em)}}\
+      .document-footnotes{{margin-top:2em;border-top:1px solid #d4d4d8;padding-top:.75em}}\
+      .document-footnotes li>p:last-of-type{{display:inline}}.document-alert-title{{font-weight:650}}\
       @media print{{body{{max-width:none;margin:0}}h1,h2,h3{{break-after:avoid}}tr{{break-inside:avoid}}}}\
       </style></head><body>{content}</body></html>"
     )
@@ -1318,12 +1397,22 @@ pub async fn document_outline(
 }
 
 #[tauri::command]
+pub async fn document_search_html(window: Window, id: u64, version: u64) -> Result<String, String> {
+    with_document(window, id, version, |document| {
+        Ok(document.session.render_search_html())
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn document_preview(
     window: Window,
     id: u64,
     version: u64,
+    obsidian: bool,
 ) -> Result<PreviewLayout, String> {
-    with_document(window, id, version, |document| {
+    with_document(window, id, version, move |document| {
+        document.session.set_obsidian(obsidian);
         Ok(document.session.preview_layout())
     })
     .await
@@ -1334,8 +1423,10 @@ pub async fn instant_layout(
     window: Window,
     id: u64,
     version: u64,
+    obsidian: bool,
 ) -> Result<InstantLayout, String> {
-    with_document(window, id, version, |document| {
+    with_document(window, id, version, move |document| {
+        document.session.set_obsidian(obsidian);
         Ok(document.session.instant_layout())
     })
     .await

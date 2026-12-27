@@ -25,6 +25,7 @@ pub(super) fn canonical_html(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(serde::Deserialize)]
 pub struct ReaderBounds {
     x: f64,

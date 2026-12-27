@@ -36,14 +36,26 @@ pub async fn check_app_update(
         .timeout(Duration::from_secs(45))
         .build()
         .map_err(|error| format!("无法准备更新检查（{error}）。"))?;
-    *pending = updater
+    let next = updater
         .check()
         .await
-        .map_err(|error| format!("检查更新失败（{error}）。"))?
+        .map_err(|error| match error {
+            tauri_plugin_updater::Error::TargetsNotFound(_)
+            | tauri_plugin_updater::Error::TargetNotFound(_) => {
+                "新版本暂未提供适用于此设备的更新包。".to_owned()
+            }
+            _ => format!("检查更新失败（{error}）。"),
+        })?
         .map(|update| PendingUpdate {
             update,
             installer: None,
         });
+    // Another window checking the same release must not discard a verified download.
+    if !matches!((&*pending, &next), (Some(old), Some(new))
+        if old.update.version == new.update.version && old.update.signature == new.update.signature)
+    {
+        *pending = next;
+    }
     Ok(pending.as_ref().map(|candidate| AppUpdate {
         version: candidate.update.version.clone(),
         notes: candidate.update.body.clone(),
@@ -75,6 +87,7 @@ pub async fn download_app_update(
 
 #[tauri::command]
 pub async fn install_app_update(
+    app: AppHandle,
     updates: State<'_, AppUpdates>,
     windows: State<'_, WindowSessions>,
 ) -> Result<(), String> {
@@ -85,6 +98,11 @@ pub async fn install_app_update(
         candidate
             .update
             .install(installer)
-            .map_err(|error| format!("无法启动更新安装程序（{error}）。"))
-    })
+            .map_err(|error| format!("无法安装更新（{error}）。"))
+    })?;
+    #[cfg(target_os = "macos")]
+    app.request_restart();
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    Ok(())
 }

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 export class OfflineHtml {
   private readonly root = document.querySelector<HTMLElement>("#html-reader")!;
+  private readonly readerRegion = document.querySelector<HTMLElement>("#reader-region")!;
   private readonly status = document.querySelector<HTMLElement>("#html-reader-status")!;
   private readonly chrome = document.querySelector<HTMLElement>("#title-bar")!;
   private readonly notices = document.querySelector<HTMLElement>("#info-notices")!;
@@ -10,7 +11,9 @@ export class OfflineHtml {
 
   constructor(private readonly reportError: (error: unknown) => void) {
     new ResizeObserver(() => this.scheduleLayout()).observe(this.root);
-    new MutationObserver(() => this.scheduleLayout()).observe(this.notices, { childList: true });
+    const layoutObserver = new MutationObserver(() => this.scheduleLayout());
+    layoutObserver.observe(this.notices, { childList: true });
+    layoutObserver.observe(this.readerRegion, { attributeFilter: ["data-file-hover"] });
     this.chrome.addEventListener("toggle", () => this.scheduleLayout(), true);
     document.addEventListener("toggle", (event) => {
       if (event.target instanceof HTMLDialogElement) this.scheduleLayout();
@@ -51,7 +54,8 @@ export class OfflineHtml {
       this.frame = 0;
       const id = this.shownId;
       if (id === undefined) return;
-      const covered = this.chrome.querySelector("details[open]") || document.querySelector("dialog[open]");
+      const covered = this.readerRegion.hasAttribute("data-file-hover")
+        || this.chrome.querySelector("details[open]") || document.querySelector("dialog[open]");
       void invoke("position_offline_html", { id, bounds: covered ? null : this.bounds() }).catch(this.reportError);
     });
   }

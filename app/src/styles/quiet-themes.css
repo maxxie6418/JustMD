@@ -84,7 +84,7 @@
 [data-theme^="quiet-"] .welcome-recents li + li { margin-block-start: 2px; }
 [data-theme^="quiet-"] .welcome-recents button { padding-inline: 10px; border-radius: 7px; }
 [data-theme^="quiet-"] .outline[data-expanded="true"] { box-shadow: var(--quiet-float-shadow); }
-[data-theme^="quiet-"] :is(.menu-panel, .editor-mode-menu, .table-popover, .body-layout-panel, .format-extra-menu) {
+[data-theme^="quiet-"] :is(.menu-panel, .editor-mode-menu, .table-popover, .body-layout-panel) {
   border-radius: 12px;
   box-shadow: var(--quiet-panel-shadow);
 }

@@ -1,17 +1,24 @@
-"""Wrap the two local release binaries without installing file associations."""
+"""Wrap local release binaries without installing file associations."""
 from pathlib import Path
 import plistlib
 import shutil
 import subprocess
 import sys
 
-target, native, tauri, sample = map(Path, sys.argv[1:])
+if sys.argv[1:2] == ['--index-lab']:
+    target, native = map(Path, sys.argv[2:])
+    programs = [('JustMD C3', native, 'app.justmd.mac-index-lab')]
+    sample = None
+else:
+    target, native, tauri, sample = map(Path, sys.argv[1:])
+    programs = [
+        ('JustMD Native', native, 'app.justmd.nativereader'),
+        ('JustMD Tauri', tauri, 'app.justmd.instantprobe'),
+    ]
+
 target.mkdir(parents=True, exist_ok=False)
 icon = Path(__file__).resolve().parents[2] / 'src-tauri/icons/icon.icns'
-for name, executable, identifier in [
-    ('JustMD Native', native, 'app.justmd.nativereader'),
-    ('JustMD Tauri', tauri, 'app.justmd.instantprobe'),
-]:
+for name, executable, identifier in programs:
     bundle = target / (name + '.app')
     contents = bundle / 'Contents'
     (contents / 'MacOS').mkdir(parents=True)
@@ -25,4 +32,5 @@ for name, executable, identifier in [
     (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
     subprocess.run(['codesign', '--force', '--sign', '-', bundle], check=True)
     subprocess.run(['codesign', '--verify', '--strict', bundle], check=True)
-shutil.copy2(sample, target / 'JustMD Probe.md')
+if sample:
+    shutil.copy2(sample, target / 'JustMD Probe.md')

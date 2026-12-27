@@ -10,5 +10,5 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-justmd-core = { path = "../../../crates/justmd-core" }
+justmd-core = { path = "../../../crates/justmd-core", features = ["winlab"] }
 pulldown-cmark = { version = "0.13", default-features = false }

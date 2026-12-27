@@ -1,4 +1,5 @@
 use justmd_core::{disk::DiskSnapshot, storage::supports_markdown_path};
+mod mac_lab;
 mod runs;
 use runs::runs;
 use std::{

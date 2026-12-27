@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use crate::{CodeBlock, Elements, Image, Link, Table};
+use crate::{CodeBlock, ColumnKind, Elements, Figure, FigureKind, Image, Link, Table};
 
 pub const STRONG: u32 = 8;
 pub const EMPHASIS: u32 = 16;
@@ -176,7 +176,9 @@ impl Output<'_> {
         table.range.end = end;
     }
 
-    fn literal_table(&mut self, range: Range<usize>, style: u32) {
+    // Keep each CRLF in its own span so selecting inside multiline TeX
+    // can still map one-to-one to source characters in RichEdit.
+    fn literal(&mut self, range: Range<usize>, style: u32) {
         let mut byte = range.start;
         for line in self.source[range.clone()].split_inclusive("\r\n") {
             let end = byte + line.len();
@@ -188,7 +190,6 @@ impl Output<'_> {
             }
             byte = end;
         }
-        self.finish_line(style, range.end);
     }
 }
 
@@ -236,7 +237,15 @@ fn frontmatter_end(source: &str) -> usize {
     0
 }
 
+#[cfg(test)]
 pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
+    project(source, false)
+}
+
+// RichEdit keeps selectable TeX and diagram text under its clickable ranges.
+// In AppKit, a single attachment unit owns the corresponding source range.
+// Both projections use the same parser, heading map and scene coordinates.
+pub(super) fn project(source: &str, attachments: bool) -> (String, Vec<Span>, Elements) {
     let mut out = Output {
         source,
         display: String::new(),
@@ -251,14 +260,20 @@ pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
     let mut row_end = 0;
     let mut literal_table = false;
     let mut remaining_cells = 65_536;
+    let mut table_number = 0;
+    let mut cell_start = None;
+    let mut code_start = (0, 0);
+    let mut budget = crate::scene::Budget::default();
     // A single long reference definition can be used by many short labels.
     // Limit copies of its target/title independently of parser storage.
     let mut link_budget = 8 * 1024 * 1024;
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
         | Options::ENABLE_FOOTNOTES;
     let base = frontmatter_end(source);
+    let schemas = crate::table_schema::read(&source[..base]);
     for (event, range) in Parser::new_ext(&source[base..], options).into_offset_iter() {
         let range = range.start + base..range.end + base;
         if literal_table {
@@ -292,6 +307,7 @@ pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
                     }
                     Tag::CodeBlock(kind) => {
                         out.finish_line(style, range.start);
+                        code_start = (out.spans.len(), out.display.len());
                         let language = match kind {
                             CodeBlockKind::Fenced(info) => info
                                 .split_whitespace()
@@ -309,11 +325,13 @@ pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
                         style |= CODE | BLOCK_CODE;
                     }
                     Tag::Table(columns) => {
+                        table_number += 1;
                         out.finish_line(style, range.start);
                         let rows = source[range.clone()].lines().count().saturating_sub(1);
                         let cells = rows.saturating_mul(columns.len());
                         if columns.is_empty() || columns.len() > 128 || cells > remaining_cells {
-                            out.literal_table(range, style);
+                            out.literal(range.clone(), style);
+                            out.finish_line(style, range.end);
                             literal_table = true;
                             continue;
                         }
@@ -322,6 +340,8 @@ pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
                         out.elements.tables.push(Table {
                             range: start..start,
                             columns: columns.len(),
+                            kinds: vec![crate::ColumnKind::Text; columns.len()],
+                            widths: vec![0; columns.len()],
                             alignments: columns
                                 .iter()
                                 .map(|alignment| match alignment {
@@ -334,6 +354,7 @@ pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
                         });
                     }
                     Tag::TableHead | Tag::TableRow => row_end = range.end,
+                    Tag::TableCell => cell_start = Some((out.display.len(), pos)),
                     Tag::Link {
                         dest_url,
                         title,
@@ -380,7 +401,38 @@ pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
                     TagEnd::List(_) => {
                         lists.pop();
                     }
-                    TagEnd::TableCell => out.cell(style, range.end, row_end),
+                    TagEnd::TableCell => {
+                        let (byte, start) = cell_start.take().unwrap();
+                        let table = out.elements.tables.last_mut().unwrap();
+                        let column = table.cells.len() % table.columns;
+                        let text = &out.display[byte..];
+                        if table.cells.len() < table.columns {
+                            if let Some(spec) = schemas
+                                .get(&(table_number - 1))
+                                .and_then(|s| s.get(text.trim()))
+                            {
+                                table.kinds[column] = spec.kind;
+                                table.widths[column] = spec.width;
+                            }
+                        } else if table.kinds[column] == ColumnKind::Url
+                            && text.len() <= link_budget.min(4096)
+                            && (text.starts_with("https://") || text.starts_with("http://"))
+                            && !text.chars().any(char::is_whitespace)
+                            && out
+                                .elements
+                                .links
+                                .last()
+                                .is_none_or(|link| link.range.end <= start)
+                        {
+                            link_budget -= text.len();
+                            out.elements.links.push(Link {
+                                range: start..pos,
+                                target: text.into(),
+                                title: String::new(),
+                            });
+                        }
+                        out.cell(style, range.end, row_end);
+                    }
                     TagEnd::CodeBlock => {
                         if out.elements.code_blocks.last().unwrap().range.start == pos {
                             out.append("\n", style, range.end..range.end);
@@ -388,7 +440,38 @@ pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
                             out.finish_line(style, range.end);
                         }
                         let end = out.position();
-                        out.elements.code_blocks.last_mut().unwrap().range.end = end;
+                        let block = out.elements.code_blocks.last_mut().unwrap();
+                        block.range.end = end;
+                        if block.language.eq_ignore_ascii_case("mermaid")
+                            && let Some(scene) = budget.render(&block.text, FigureKind::Mermaid)
+                        {
+                            let start = block.range.start;
+                            let content = block.text.clone();
+                            let mut display = start..end;
+                            if attachments {
+                                out.elements.code_blocks.pop();
+                                out.spans.truncate(code_start.0);
+                                out.display.truncate(code_start.1);
+                                let outer_style = stack.last().copied().unwrap_or_default();
+                                out.append("\u{fffc}", outer_style, range.clone());
+                                display.end = start + 1;
+                                // The fence event excludes its line ending.
+                                // Keep that break separate from the attachment.
+                                let tail = &source[range.end..];
+                                let n = if tail.starts_with("\r\n") {
+                                    2
+                                } else {
+                                    usize::from(tail.starts_with('\n'))
+                                };
+                                out.finish_line(outer_style, range.end + n);
+                            }
+                            out.elements.figures.push(Figure {
+                                range: display,
+                                kind: FigureKind::Mermaid,
+                                scene,
+                                source: content,
+                            });
+                        }
                     }
                     TagEnd::Link if image_depth == 0 && style & LINK != 0 => {
                         out.elements.links.last_mut().unwrap().range.end = pos;
@@ -412,6 +495,39 @@ pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
                 }
                 style = stack.pop().unwrap_or_default();
             }
+            Event::InlineHtml(ref text)
+                if cell_start.is_some()
+                    && ["<br>", "<br/>", "<br />"]
+                        .iter()
+                        .any(|br| text.eq_ignore_ascii_case(br)) =>
+            {
+                out.append("\u{2028}", style, range);
+            }
+            Event::InlineMath(ref tex) | Event::DisplayMath(ref tex) => {
+                let kind = if matches!(event, Event::DisplayMath(_)) {
+                    FigureKind::Display
+                } else {
+                    FigureKind::Inline
+                };
+                let raw = &source[range.clone()];
+                if image_depth == 0
+                    && let Some(scene) = budget.render(tex, kind)
+                {
+                    if attachments {
+                        out.append("\u{fffc}", style, range);
+                    } else {
+                        out.literal(range, style);
+                    }
+                    out.elements.figures.push(Figure {
+                        range: pos..out.position(),
+                        kind,
+                        scene,
+                        source: raw.into(),
+                    });
+                } else {
+                    out.literal(range, style);
+                }
+            }
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
                 out.text(&text, style, range)
             }
@@ -420,7 +536,6 @@ pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
             Event::TaskListMarker(checked) => out.task(checked, style, range),
             Event::SoftBreak | Event::HardBreak => out.append("\n", style, range),
             Event::Rule => out.append("────────\n", style, range),
-            _ => {}
         }
     }
     (out.display, out.spans, out.elements)
@@ -447,6 +562,52 @@ mod tests {
 
     fn substring(display: &str, range: Range<usize>) -> String {
         String::from_utf16(&display.encode_utf16().collect::<Vec<_>>()[range]).unwrap()
+    }
+
+    #[test]
+    fn native_example_has_identical_figures_and_typed_columns_in_both_hosts() {
+        let source = include_str!("../examples/advanced.md");
+        for attachments in [false, true] {
+            let (display, spans, elements) = super::project(source, attachments);
+            assert_eq!(elements.figures.len(), 13);
+            assert_eq!(elements.tables.len(), 2);
+            assert_eq!(
+                elements.tables[0].kinds,
+                [
+                    ColumnKind::Text,
+                    ColumnKind::Single,
+                    ColumnKind::Multi,
+                    ColumnKind::Date,
+                    ColumnKind::Text
+                ]
+            );
+            assert_eq!(elements.tables[0].widths, [176, 115, 157, 162, 110]);
+            assert_eq!(elements.tables[1].kinds[1], ColumnKind::Url);
+            assert!(display.contains("白石滩\u{2028}东侧样点"));
+            assert!(
+                spans
+                    .windows(2)
+                    .all(|w| w[0].source.end <= w[1].source.start)
+            );
+            let link = elements
+                .links
+                .iter()
+                .find(|l| l.target.contains("github.com"))
+                .unwrap();
+            assert_eq!(substring(&display, link.range.clone()), link.target);
+            assert!(elements.figures.iter().all(|f| !f.scene.items.is_empty()));
+        }
+    }
+
+    #[test]
+    fn unsupported_figures_retain_source_and_never_execute_diagram_commands() {
+        let input = "文本 $\\unknown{x}$ 和 `$x$`\n\n~~~mermaid\nflowchart LR\nA-->B\nclick B \"https://example.org/\"\n~~~\n";
+        let (display, _, elements) = super::project(input, true);
+        assert!(elements.figures.is_empty());
+        assert!(elements.links.is_empty());
+        assert_eq!(elements.code_blocks.len(), 1);
+        assert!(display.contains("$\\unknown{x}$ 和 $x$"));
+        assert!(display.contains("click B"));
     }
 
     #[test]

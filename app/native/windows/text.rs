@@ -7,7 +7,8 @@ use crate::{
 };
 use justmd_native::appearance::Palette;
 use justmd_native::{
-    BLOCK_CODE, CODE, EMPHASIS, LINK, LIST_DEPTH_SHIFT, QUOTE, ReadingDocument, STRIKE, STRONG,
+    BLOCK_CODE, CODE, ColumnKind, EMPHASIS, LINK, LIST_DEPTH_SHIFT, QUOTE, ReadingDocument, STRIKE,
+    STRONG,
 };
 use std::cell::Cell;
 use std::ops::Range;
@@ -61,7 +62,7 @@ pub fn resize(parent: HWND, edit: HWND) {
     }
 }
 
-fn bgr(rgb: u32) -> COLORREF {
+pub(super) fn bgr(rgb: u32) -> COLORREF {
     COLORREF(rgb.swap_bytes() >> 8)
 }
 
@@ -197,6 +198,45 @@ fn decorate(
     for grid in &grids {
         select(edit, &grid.header);
         format(edit, SCF_SELECTION, &header)?;
+    }
+
+    let mut tag = style(LINK | STRONG, palette);
+    // Limit extra EM_SETCHARFORMAT calls when a schema covers a large table.
+    // Keep the same positions, including every trailing separator, throughout.
+    let typed = doc.elements.tables.iter().flat_map(|table| {
+        table
+            .cells
+            .iter()
+            .skip(table.columns)
+            .zip(table.kinds.iter().cycle())
+    });
+    for (cell, kind) in typed
+        .filter(|(cell, kind)| {
+            cell.len() > 1
+                && matches!(
+                    kind,
+                    ColumnKind::Single | ColumnKind::Multi | ColumnKind::Date
+                )
+        })
+        .take(4096)
+    {
+        tag.Base.dwMask = match kind {
+            ColumnKind::Single => CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD,
+            ColumnKind::Multi => CFM_COLOR | CFM_BACKCOLOR,
+            _ => CFM_COLOR,
+        };
+        select(edit, &(cell.start..cell.end - 1));
+        format(edit, SCF_SELECTION, &tag)?;
+    }
+
+    // Keep the literal source searchable and selectable. Successful layouts
+    // open a native viewer, malformed or unsupported input stays plain text.
+    let mut figure = style(LINK | CODE, palette);
+    figure.Base.dwMask = CFM_LINK | CFM_COLOR | CFM_BACKCOLOR | CFM_FACE;
+    figure.Base.dwEffects = CFE_LINK;
+    for item in &doc.elements.figures {
+        select(edit, &item.range);
+        format(edit, SCF_SELECTION, &figure)?;
     }
 
     // Only explicitly parsed Markdown ranges are links. Never let RichEdit
@@ -617,7 +657,7 @@ fn rich_edit_renders_and_selects_read_only_unicode_without_showing_a_window() {
         );
         // Verify actual RichEdit formatting without touching the clipboard,
         // launching a browser, or invoking an associated image viewer.
-        let sample = "| 左 | 中 | 右 |\n| --- | :---: | ---: |\n| [文档](a.md) | ~~删除~~ | 1 |\n\n![测试](图.png)\n\n~~~rust\nlet x = 2;\n~~~";
+        let sample = "---\nlitemark_tables:\n  0:\n    columns:\n      右: { type: single_select, width: 144 }\n---\n\n| 左 | 中 | 右 |\n| --- | :---: | ---: |\n| [文档](a.md) | ~~删除~~ | 1<br>2 |\n\n![测试](图.png)\n\n~~~rust\nlet x = 2;\n~~~\n\n$$\n\\frac{1}{3}\n$$\n\n~~~mermaid\nflowchart LR\nA --> B\n~~~";
         std::fs::write(&path, sample).unwrap();
         let md = ReadingDocument::open(&path).unwrap();
         let styled = View::prepare(parent, &md, false, Preferences::default())?;
@@ -638,6 +678,14 @@ fn rich_edit_renders_and_selects_read_only_unicode_without_showing_a_window() {
         }
         let strike = &table.cells[4];
         assert!(effects(&(strike.start..strike.end-1)).Base.dwEffects.contains(CFE_STRIKEOUT));
+        let status = table.cells[5].start;
+        assert!(effects(&(status..status+1)).Base.dwEffects.contains(CFE_BOLD));
+        assert_eq!(md.elements.figures.len(), 2);
+        for figure in &md.elements.figures {
+            let first = figure.range.start;
+            assert!(effects(&(first..first+1)).Base.dwEffects.contains(CFE_LINK));
+            crate::viewer::check_hidden(parent,figure)?;
+        }
         let block = &md.elements.code_blocks[0];
         let ink = effects(&(block.range.start..block.range.start+3));
         assert!(ink.Base.dwMask.contains(CFM_BACKCOLOR));

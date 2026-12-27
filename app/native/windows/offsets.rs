@@ -44,6 +44,15 @@ impl Offsets {
                     *marker = '▧' as u16;
                 }
             }
+            // RichEdit represents a soft line break with one vertical tab.
+            // A <br> inside a cell must not add a paragraph to the grid.
+            for table in &doc.elements.tables {
+                for unit in &mut units[table.range.clone()] {
+                    if *unit == 0x2028 {
+                        *unit = 11;
+                    }
+                }
+            }
         }
         let len = units.len();
         units.push(0);
@@ -60,12 +69,21 @@ impl Offsets {
     }
 
     pub fn display(&self, doc: &ReadingDocument, pos: usize) -> usize {
+        self.boundary(doc, pos, false)
+    }
+
+    fn boundary(&self, doc: &ReadingDocument, pos: usize, end: bool) -> usize {
         let pos = pos.min(self.len);
         let Some(indices) = &self.breaks else {
             return pos;
         };
         let source = pos + indices.partition_point(|&(_, control)| control <= pos as u32);
-        doc.to_display(source).unwrap_or(0)
+        if end {
+            doc.to_display_end(source)
+        } else {
+            doc.to_display(source)
+        }
+        .unwrap_or(0)
     }
 
     fn source_position(&self, source: usize) -> usize {
@@ -119,7 +137,7 @@ impl Offsets {
         let end = if range.is_empty() {
             start
         } else {
-            self.control(doc, old.display(doc, range.end), true)
+            self.control(doc, old.boundary(doc, range.end, true), true)
                 .max(start)
         };
         start..end

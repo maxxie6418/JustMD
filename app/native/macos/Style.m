@@ -7,14 +7,37 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 @implementation JMDTextView
 - (void)drawRect:(NSRect)rect {
     [self drawCodeInRect:rect];
-    [super drawRect:rect];
-    if (!self.string.length) return;
-    // Decorate only visible quote lines without inserting extra characters.
+    if (!self.string.length) { [super drawRect:rect]; return; }
     NSPoint origin = self.textContainerOrigin;
     NSLayoutManager *layout = self.layoutManager;
     NSRange glyphs = [layout glyphRangeForBoundingRect:NSOffsetRect(rect,-origin.x,-origin.y)
                                        inTextContainer:self.textContainer];
     NSRange visible = [layout characterRangeForGlyphRange:glyphs actualGlyphRange:NULL];
+    if (self.markup.tables.count) {
+        [self.textStorage enumerateAttribute:JMDTableTag inRange:visible options:0
+            usingBlock:^(NSColor *tag, NSRange range, BOOL *stop) {
+                if (!tag) return;
+                [tag setFill];
+                NSRange run = [layout glyphRangeForCharacterRange:range actualCharacterRange:NULL];
+                NSFont *font = [self.textStorage attribute:NSFontAttributeName atIndex:range.location effectiveRange:NULL];
+                [layout enumerateEnclosingRectsForGlyphRange:run withinSelectedGlyphRange:NSMakeRange(NSNotFound,0)
+                    inTextContainer:self.textContainer usingBlock:^(NSRect box, BOOL *end) {
+                        // The line box includes leading above short tags. Center
+                        // their background on the type, even beside tall math.
+                        NSUInteger glyph = [layout glyphIndexForPoint:NSMakePoint(NSMidX(box),NSMidY(box))
+                            inTextContainer:self.textContainer];
+                        if (glyph >= layout.numberOfGlyphs) return;
+                        CGFloat baseline = NSMinY([layout lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL])
+                            + [layout locationForGlyphAtIndex:glyph].y;
+                        box.size.height = MIN(box.size.height,ceil(font.pointSize*1.5));
+                        box.origin.y = round(baseline-font.pointSize*.36-box.size.height/2);
+                        box = NSOffsetRect(NSInsetRect(box,-3,0),origin.x,origin.y);
+                        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:4 yRadius:4] fill];
+                    }];
+            }];
+    }
+    [super drawRect:rect];
+    // Decorate only visible quote lines without inserting extra characters.
     [self.textStorage enumerateAttribute:JMDQuoteInk inRange:visible options:0
         usingBlock:^(NSColor *ink, NSRange range, BOOL *stop) {
             if (!ink) return;
@@ -35,9 +58,31 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
     return [super writeSelectionToPasteboard:board types:types];
 }
 
+- (NSUInteger)characterAtPoint:(NSPoint)point {
+    NSUInteger glyph = [self.layoutManager glyphIndexForPoint:
+        NSMakePoint(point.x-self.textContainerOrigin.x,point.y-self.textContainerOrigin.y)
+        inTextContainer:self.textContainer];
+    if (glyph < self.layoutManager.numberOfGlyphs) return [self.layoutManager characterIndexForGlyphAtIndex:glyph];
+    return [self characterIndexForInsertionAtPoint:point];
+}
+- (void)expandTable:(JMDTable *)table {
+    [[self.markup viewerForTable:table text:self.string] showInWindow:self.window];
+}
+- (void)expandFromMenu:(NSMenuItem *)item { [self expandTable:item.representedObject]; }
 - (void)mouseDown:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     if (self.markup && self.string.length) {
+        if (event.clickCount == 2) {
+            NSUInteger index = [self characterAtPoint:point];
+            for (JMDTable *table in self.markup.tables) {
+                if (table.cells.count < table.columns) continue;
+                NSRange header = NSUnionRange(table.cells.firstObject.rangeValue,table.cells[table.columns-1].rangeValue);
+                if (NSLocationInRange(index,header)) {
+                    [self expandTable:table];
+                    return;
+                }
+            }
+        }
         NSRange nearby = [self.layoutManager glyphRangeForBoundingRect:
             NSMakeRect(0,point.y-self.textContainerOrigin.y-4,NSWidth(self.bounds),54)
             inTextContainer:self.textContainer];
@@ -59,23 +104,30 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     if (!self.markup || !self.string.length) return [super menuForEvent:event];
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-    NSUInteger index = [self characterIndexForInsertionAtPoint:point];
+    NSUInteger index = [self characterAtPoint:point];
     NSString *address = [self.markup linkAt:index];
     JMDCodeBlock *block = [self.markup blockAt:index];
-    NSMenu *menu = address ? [NSMenu new] : [[super menuForEvent:event] copy];
+    JMDFigure *figure = [self.markup figureAt:index];
+    NSMenu *menu = address || figure ? [NSMenu new] : [[super menuForEvent:event] copy];
     if (!menu) menu = [NSMenu new];
     NSString *label = address ? @"拷贝链接地址" : block ? @"拷贝代码块" : nil;
     NSString *content = address ?: block.source;
-    if (address && self.selectedRange.length)
+    if (figure) {
+        label = figure.kind == JMDMermaid ? @"拷贝 Mermaid 源码" : @"拷贝 LaTeX 公式";
+        content = figure.source;
+    }
+    if ((address || figure) && self.selectedRange.length)
         [menu addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@""].target = self;
-    if (!label) {
-        for (JMDTable *table in self.markup.tables) {
-            NSRange range = NSUnionRange(table.cells.firstObject.rangeValue, table.cells.lastObject.rangeValue);
-            if (!NSLocationInRange(index,range)) continue;
-            label = @"拷贝整张表格";
-            content = [self.markup plainText:self.string range:range];
-            break;
-        }
+    for (JMDTable *table in self.markup.tables) {
+        NSRange range = NSUnionRange(table.cells.firstObject.rangeValue, table.cells.lastObject.rangeValue);
+        if (!NSLocationInRange(index,range)) continue;
+        NSMenuItem *expand = [menu insertItemWithTitle:@"展开表格…" action:@selector(expandFromMenu:) keyEquivalent:@"" atIndex:0];
+        expand.target = self;
+        expand.representedObject = table;
+        NSMenuItem *copy = [menu insertItemWithTitle:@"拷贝整张表格" action:@selector(copyItem:) keyEquivalent:@"" atIndex:1];
+        copy.target = self;
+        copy.representedObject = [self.markup plainText:self.string range:range];
+        break;
     }
     if (label) {
         NSMenuItem *item = [menu insertItemWithTitle:label action:@selector(copyItem:) keyEquivalent:@"" atIndex:0];

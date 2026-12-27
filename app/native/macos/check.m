@@ -164,11 +164,14 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
 }
 
 - (void)checkMarkdown:(NSURL *)first second:(NSURL *)second html:(NSURL *)html {
-    NSString *source = @"# 批注 🧭\r\n\r\n| 名称 | 结果 | 数值 |\r\n|:--|:--:|--:|\r\n"
+    NSString *source = @"---\r\nlitemark_tables:\r\n  0:\r\n    columns: {结果: {type: single_select, width: 184}}\r\n---\r\n"
+        @"# 批注 🧭\r\n\r\n| 名称 | 结果 | 数值 |\r\n|:--|:--:|--:|\r\n"
         @"| **甲🧭** | [定位](#目标) | 42 |\r\n| 乙 | ~~取消~~ | 7 |\r\n\r\n"
         @"- [x] 完成\r\n- [ ] 等待\r\n\r\n"
         @"~~~javascript\r\n  const n = 42;\r\n~~~\r\n\r\n"
         @"![图案](a%20b.png)\r\n\r\n![不可用](missing.png)\r\n\r\n"
+        @"行内 $E=mc^2$ \r\n\r\n$$\r\n\\frac{1}{3}\r\n$$\r\n\r\n"
+        @"~~~mermaid\r\nflowchart LR\r\nA[采样] --> B[复核]\r\n~~~\r\n\r\n"
         @"[下一篇](另一篇.markdown) [不安全](javascript:foo)\r\n\r\n## 目标\r\n";
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:720
         pixelsHigh:180 bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO
@@ -210,7 +213,16 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
     check(view.markup.tables.count == 1 && view.markup.blocks.count == 1, "typed elements");
     JMDTable *table = view.markup.tables.firstObject;
     check(table.columns == 3 && table.cells.count == 9, "table dimensions");
+    check(table.kinds[1].integerValue == 1 && table.widths[1].integerValue == 184, "typed column metadata");
+    check(view.markup.figures.count == 3, "math and Mermaid projections");
     [self.window setContentSize:NSMakeSize(420,650)];
+    for (JMDFigure *figure in view.markup.figures) {
+        NSTextAttachment *drawing = [view.textStorage attribute:NSAttachmentAttributeName
+            atIndex:figure.range.location effectiveRange:NULL];
+        NSSize size = drawing.attachmentCell.cellSize;
+        check(size.width > 8 && size.height > 8 && size.width <= view.textContainer.containerSize.width,
+              "vector attachment fits narrow window");
+    }
     image = [view.textStorage attribute:NSAttachmentAttributeName atIndex:marker-1 effectiveRange:NULL];
     check(image && image.attachmentCell.cellSize.width <= view.textContainer.containerSize.width, "image fits narrow window");
     [self.window setContentSize:NSMakeSize(1160,760)];
@@ -233,6 +245,34 @@ static void checkWindows(NSURL *html, NSURL *first, NSURL *second) {
     check(![keyword isEqual:self.style.foreground], "syntax colour");
     check([view copyCodeAt:code.range.location to:board] &&
           [[board stringForType:NSPasteboardTypeString] isEqual:@"  const n = 42;\r\n"], "copy code without fences");
+    JMDTableViewer *viewer = [view.markup viewerForTable:table text:view.string];
+    [viewer showInWindow:self.window];
+    NSTableView *grid = viewer.grid;
+    check(grid.numberOfColumns == 3 && grid.numberOfRows == 2 && grid.tableColumns[1].width == 184,
+          "table inspector dimensions");
+    grid.sortDescriptors = @[grid.tableColumns[2].sortDescriptorPrototype];
+    [grid selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    check([viewer copySelectionToPasteboard:board] &&
+          [[board stringForType:NSPasteboardTypeString] isEqual:@"乙\t取消\t7"], "table inspector numeric order");
+    viewer.search.stringValue = @"甲";
+    [viewer.search sendAction:viewer.search.action to:viewer.search.target];
+    check(grid.numberOfRows == 1 && grid.numberOfSelectedRows == 0, "table search keeps row identities");
+    [viewer close:nil];
+    for (JMDFigure *figure in view.markup.figures) {
+        check([view.textStorage attribute:NSAttachmentAttributeName atIndex:figure.range.location effectiveRange:NULL] != nil,
+              "vector attachment survives theme change");
+        view.selectedRange = figure.range;
+        NSString *plain = [figure.source stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+        [board clearContents];
+        check([view writeSelectionToPasteboard:board types:view.writablePasteboardTypes] &&
+              [[board stringForType:NSPasteboardTypeString] isEqual:plain], "copy typeset source");
+        [self toggleSource:nil];
+        NSString *raw = figure.kind == JMDMermaid ?
+            [NSString stringWithFormat:@"~~~mermaid\r\n%@~~~",figure.source] : figure.source;
+        check(NSEqualRanges(view.selectedRange,[source rangeOfString:raw]), "attachment selection in source");
+        [self toggleSource:nil];
+        check(NSEqualRanges(view.selectedRange,figure.range), "attachment selection restored");
+    }
     [board releaseGlobally];
     for (NSString *word in @[@"甲🧭",@"定位",@"const",@"图案"]) {
         NSRange where = [view.string rangeOfString:word];

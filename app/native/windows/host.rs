@@ -4,7 +4,7 @@ use crate::{
     find::{self, Find},
     markdown::{Target, code_at, target_at},
     preferences::*,
-    text,
+    text, viewer,
 };
 use justmd_core::storage::supports_markdown_path;
 use justmd_native::appearance::Theme;
@@ -258,7 +258,12 @@ fn create_window() -> Result<(HWND, HACCEL)> {
                         FCONTROL | FALT,
                         VK_C,
                     ),
-                    (ACTIVATE, "打开链接或图片\tCtrl+Enter", FCONTROL, VK_RETURN),
+                    (
+                        ACTIVATE,
+                        "打开链接、图片、公式或图表\tCtrl+Enter",
+                        FCONTROL,
+                        VK_RETURN,
+                    ),
                     (SELECT_ALL, "全选\tCtrl+A", FCONTROL, VK_A),
                     (FIND, "查找…\tCtrl+F", FCONTROL, VK_F),
                     (FIND_NEXT, "查找下一处\tF3", ACCEL_VIRT_FLAGS(0), VK_F3),
@@ -469,6 +474,7 @@ impl Host {
                 self.reader.remember(previous.top(current));
             }
             if self.reader.accept(ticket, doc) {
+                viewer::close();
                 let current = self.reader.current().unwrap();
                 view.jump(current, self.reader.resume());
                 view.show(self.window, current);
@@ -516,6 +522,7 @@ impl Host {
         };
         let invalid = |reason: String| Error::new(E_FAIL, reason);
         match target_at(&doc.elements, position) {
+            Some(Target::Figure(figure)) => viewer::open(self.window, figure, self.prefs),
             Some(Target::Image(href)) => {
                 open_image(self.window, &doc.image_path(href).map_err(invalid)?)
             }
@@ -529,7 +536,10 @@ impl Host {
                     Ok(())
                 }
             },
-            None if click.is_none() => Err(Error::new(E_FAIL, "请先将光标放到链接或图片上。")),
+            None if click.is_none() => Err(Error::new(
+                E_FAIL,
+                "请先将光标放到链接、图片、公式或图表上。",
+            )),
             None => Ok(()),
         }
     }
@@ -567,11 +577,13 @@ impl Host {
                                 && view.dark != self.prefs.system_dark() =>
                         {
                             self.view = Some(view.refresh_theme(self.window, doc, self.prefs)?);
+                            viewer::refresh_theme(self.prefs);
                         }
                         WIDTH.. => {
                             if let Some(new) = self.prefs.changed(cmd) {
                                 if self.prefs.theme != new.theme {
                                     self.view = Some(view.refresh_theme(self.window, doc, new)?);
+                                    viewer::refresh_theme(new);
                                 } else {
                                     view.layout(self.window, new);
                                 }
@@ -620,6 +632,12 @@ fn dispatch(window: HWND, keys: HACCEL) -> Result<()> {
                 0 => break,
                 -1 => return Err(Error::from_thread()),
                 _ => {}
+            }
+            // Esc, zoom and copy in a diagram window belong to that viewer.
+            if viewer::owns(msg.hwnd) {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+                continue;
             }
             if let Some(dialog) = host.find.handle()
                 && IsDialogMessageW(dialog, &msg).as_bool()

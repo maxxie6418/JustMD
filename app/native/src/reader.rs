@@ -111,6 +111,20 @@ impl ReadingDocument {
     pub fn to_display(&self, source: usize) -> Option<usize> {
         self.display_offset(self.session.utf16_to_byte(source)?)
     }
+
+    /// A selected source range ending at (or within) a replaced element
+    /// includes that element, but never a synthesized paragraph break.
+    pub fn to_display_end(&self, source: usize) -> Option<usize> {
+        let byte = self.session.utf16_to_byte(source)?;
+        let i = self.spans.partition_point(|span| span.source.end < byte);
+        if let Some(span) = self.spans.get(i)
+            && byte > span.source.start
+            && (span.source.end == byte || !span.aligned)
+        {
+            return Some(span.start + span.len);
+        }
+        self.display_offset(byte)
+    }
 }
 
 #[cfg(test)]

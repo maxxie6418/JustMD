@@ -45,7 +45,7 @@ unsafe extern "C" fn jmd_load(
     let path = Path::new(OsStr::from_bytes(
         unsafe { CStr::from_ptr(path) }.to_bytes(),
     ));
-    let doc = match ReadingDocument::open(path) {
+    let doc = match ReadingDocument::open_with_attachments(path, true) {
         Ok(doc) => doc,
         Err(message) => {
             error(context, message.as_ptr(), message.len());
@@ -100,6 +100,8 @@ extern "C" fn jmd_map(reader: &Reader, offset: usize, to_source: bool, end: bool
         .and_then(|doc| {
             if to_source {
                 doc.to_source(offset, end)
+            } else if end {
+                doc.to_display_end(offset)
             } else {
                 doc.to_display(offset)
             }
@@ -178,7 +180,7 @@ extern "C" fn jmd_restyle(
     }
 }
 
-use crate::LinkTarget;
+use crate::{LinkTarget, Primitive};
 use std::ops::Range;
 
 #[repr(C)]
@@ -212,11 +214,95 @@ impl From<&Range<usize>> for DisplayRange {
 }
 
 #[repr(C)]
+struct Draw {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    weight: f32,
+    op: u8,
+    variant: u8,
+    ink: u8,
+    fill: u8,
+    label: Bytes,
+}
+
+impl From<&Primitive> for Draw {
+    fn from(item: &Primitive) -> Self {
+        match *item {
+            Primitive::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                stroke,
+                ink,
+                dashed,
+            } => Self {
+                x: x1,
+                y: y1,
+                w: x2,
+                h: y2,
+                weight: stroke,
+                op: 0,
+                variant: dashed as u8,
+                ink: ink as u8,
+                fill: 0,
+                label: "".into(),
+            },
+            Primitive::Shape {
+                shape,
+                x,
+                y,
+                w,
+                h,
+                stroke,
+                outline,
+                fill,
+            } => Self {
+                x,
+                y,
+                w,
+                h,
+                weight: stroke,
+                op: 1,
+                variant: shape as u8,
+                ink: outline as u8,
+                fill: fill as u8,
+                label: "".into(),
+            },
+            Primitive::Text {
+                ref text,
+                x,
+                y,
+                w,
+                h,
+                size,
+                face,
+                ink,
+            } => Self {
+                x,
+                y,
+                w,
+                h,
+                weight: size,
+                op: 2,
+                variant: face as u8,
+                ink: ink as u8,
+                fill: 0,
+                label: text.as_str().into(),
+            },
+        }
+    }
+}
+
+#[repr(C)]
 struct Callbacks {
-    cell: extern "C" fn(*mut c_void, usize, usize, DisplayRange, u8),
+    cell: extern "C" fn(*mut c_void, usize, usize, DisplayRange, u8, u8, u16),
     code: extern "C" fn(*mut c_void, DisplayRange, Bytes, Bytes),
     link: extern "C" fn(*mut c_void, DisplayRange, Bytes, Bytes),
     image: extern "C" fn(*mut c_void, DisplayRange, Bytes, Bytes, Bytes),
+    figure: extern "C" fn(*mut c_void, DisplayRange, u8, Bytes, f32, f32, f32, *const Draw, usize),
 }
 
 // All presentation metadata is copied while the load belongs to the worker.
@@ -232,6 +318,8 @@ extern "C" fn jmd_elements(doc: &ReadingDocument, ctx: *mut c_void, cb: &Callbac
                 i,
                 cell.into(),
                 table.alignments[i % table.columns],
+                table.kinds[i % table.columns] as u8,
+                table.widths[i % table.columns],
             );
         }
     }
@@ -241,6 +329,21 @@ extern "C" fn jmd_elements(doc: &ReadingDocument, ctx: *mut c_void, cb: &Callbac
             (&block.range).into(),
             block.language.as_str().into(),
             block.text.as_str().into(),
+        );
+    }
+    for figure in &doc.elements.figures {
+        let scene = &figure.scene;
+        let items: Vec<_> = scene.items.iter().map(Draw::from).collect();
+        (cb.figure)(
+            ctx,
+            (&figure.range).into(),
+            figure.kind as u8,
+            figure.source.as_str().into(),
+            scene.width,
+            scene.height,
+            scene.baseline,
+            items.as_ptr(),
+            items.len(),
         );
     }
     for link in &doc.elements.links {

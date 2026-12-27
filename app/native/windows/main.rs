@@ -12,6 +12,8 @@ mod offsets;
 mod preferences;
 #[cfg(windows)]
 mod text;
+#[cfg(windows)]
+mod viewer;
 
 #[cfg(windows)]
 fn main() {

@@ -34,12 +34,21 @@ static void receiveBytes(void *context, const uint8_t *bytes, size_t length) {
 @property(nonatomic) NSMutableArray<JMDCodeBlock *> *code;
 @property(nonatomic) NSMutableArray<JMDReference *> *links;
 @property(nonatomic) NSMutableArray<JMDPicture *> *pictures;
+@property(nonatomic) NSMutableArray<JMDFigure *> *drawings;
 @end
 
-static void cell(void *context, size_t columns, size_t index, JMDSpan span, uint8_t alignment) {
+static void cell(void *context, size_t columns, size_t index, JMDSpan span, uint8_t alignment, uint8_t kind, uint16_t width) {
     JMDMarkup *markup = (__bridge JMDMarkup *)context;
     if (!index) [markup.grids addObject:[[JMDTable alloc] initWithColumns:columns]];
-    [markup.grids.lastObject addCell:rangeOf(span) alignment:alignment];
+    [markup.grids.lastObject addCell:rangeOf(span) alignment:alignment kind:kind width:width];
+}
+static void figure(void *context, JMDSpan span, uint8_t kind, JMDBytes source, float w, float h,
+                   float baseline, const JMDDraw *items, size_t count) {
+    JMDFigure *fig = [[JMDFigure alloc] initWithSize:NSMakeSize(w,h) baseline:baseline items:items count:count];
+    fig.range = rangeOf(span);
+    fig.kind = kind;
+    fig.source = stringOf(source);
+    [((__bridge JMDMarkup *)context).drawings addObject:fig];
 }
 static void block(void *context, JMDSpan span, JMDBytes language, JMDBytes content) {
     JMDCodeBlock *code = [JMDCodeBlock new];
@@ -107,8 +116,9 @@ static CGImageRef thumbnail(NSData *root, NSString *target) CF_RETURNS_RETAINED 
         _code = [NSMutableArray array];
         _links = [NSMutableArray array];
         _pictures = [NSMutableArray array];
+        _drawings = [NSMutableArray array];
         _root = [NSMutableData data];
-        const JMDCallbacks callbacks = {cell, block, hyperlink, picture};
+        const JMDCallbacks callbacks = {cell, block, hyperlink, picture, figure};
         // The root callback receives the same opaque pointer as the elements.
         jmd_elements(load,(__bridge void *)self,&callbacks,receiveRoot);
     }
@@ -120,11 +130,13 @@ static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
 - (void)dealloc { [_decoders cancelAllOperations]; }
 - (NSArray *)tables { return _grids; }
 - (NSArray *)blocks { return _code; }
+- (NSArray *)figures { return _drawings; }
 
 - (void)styleBody:(NSMutableAttributedString *)body style:(JMDStyle *)style width:(CGFloat)width {
     _style = style;
     [body beginEditing];
     for (JMDTable *grid in _grids) [grid applyTo:body style:style];
+    for (JMDFigure *fig in _drawings) [fig applyTo:body style:style width:width];
     for (JMDCodeBlock *b in _code) {
         if (!b.range.length) continue;
         NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
@@ -189,6 +201,10 @@ static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
     pic.width = width;
 }
 - (void)resizeImages:(NSMutableAttributedString *)body width:(CGFloat)width view:(NSTextStorage *)storage {
+    for (JMDFigure *fig in _drawings) {
+        [fig applyTo:body style:_style width:width];
+        [storage setAttributes:[body attributesAtIndex:fig.range.location effectiveRange:NULL] range:fig.range];
+    }
     for (JMDPicture *pic in _pictures) {
         if (pic.image && pic.width != width) {
             [self applyPicture:pic to:body width:width];
@@ -241,12 +257,43 @@ static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
 }
 - (NSString *)plainText:(NSString *)text range:(NSRange)range {
     NSMutableString *copy = [[text substringWithRange:range] mutableCopy];
-    for (JMDTable *table in _grids) [table restoreTabs:copy inRange:range];
-    for (JMDPicture *pic in _pictures.reverseObjectEnumerator) {
-        if (NSLocationInRange(pic.range.location,range))
-            [copy deleteCharactersInRange:NSMakeRange(pic.range.location-range.location,1)];
+    if ([copy containsString:@"\n"])
+        for (JMDTable *table in _grids) [table restoreTabs:copy inRange:range];
+    if (![copy containsString:@"\uFFFC"] && ![copy containsString:@"▧"]) return copy;
+    // Replace markers from the end, since one formula can expand to many units.
+    NSUInteger i = _drawings.count, j = _pictures.count;
+    while (i || j) {
+        JMDFigure *fig = i ? _drawings[i-1] : nil;
+        JMDPicture *pic = j ? _pictures[j-1] : nil;
+        BOOL drawing = !pic || (fig && fig.range.location > pic.range.location);
+        NSUInteger offset = drawing ? _drawings[--i].range.location : _pictures[--j].range.location;
+        if (offset < range.location) break;
+        if (offset < NSMaxRange(range)) {
+            NSString *value = drawing ? fig.source : @"";
+            if (drawing && fig.kind == JMDMermaid)
+                value = [value stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+            [copy replaceCharactersInRange:NSMakeRange(offset-range.location,1) withString:value];
+        }
     }
     return copy;
+}
+- (JMDTableViewer *)viewerForTable:(JMDTable *)table text:(NSString *)text {
+    if (![_grids containsObject:table] || NSMaxRange(table.cells.lastObject.rangeValue) > text.length)
+        return nil;
+    NSMutableArray *values = [NSMutableArray arrayWithCapacity:table.cells.count];
+    for (NSValue *cell in table.cells) {
+        NSRange range = cell.rangeValue;
+        range.length--;
+        [values addObject:[self plainText:text range:range]];
+    }
+    return [[JMDTableViewer alloc] initWithTable:table values:values style:_style];
+}
+- (JMDFigure *)figureAt:(NSUInteger)position {
+    for (JMDFigure *fig in _drawings) {
+        if (fig.range.location > position) break;
+        if (fig.range.location == position) return fig;
+    }
+    return nil;
 }
 - (JMDCodeBlock *)blockAt:(NSUInteger)position {
     for (JMDCodeBlock *b in _code) if (NSLocationInRange(position,b.range)) return b;
@@ -257,25 +304,33 @@ static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
     return nil;
 }
 - (BOOL)showImageAt:(NSUInteger)position inView:(NSTextView *)view {
+    JMDFigure *fig = [self figureAt:position];
+    NSSize screen = view.window.screen.visibleFrame.size;
+    if (fig) {
+        [self showPreview:[fig previewWithStyle:_style limit:NSMakeSize(screen.width*.75,screen.height*.7)] inView:view];
+        return YES;
+    }
     for (JMDPicture *pic in _pictures) {
         if (!pic.image || position != pic.range.location) continue;
-        [_viewer close];
-        _viewer = [NSPopover new];
-        _viewer.behavior = NSPopoverBehaviorTransient;
-        _viewer.animates = NO;
         NSSize size = pic.image.size;
-        NSSize screen = view.window.screen.visibleFrame.size;
         CGFloat scale = MIN(1,MIN(screen.width*.75/size.width,screen.height*.7/size.height));
         NSImageView *preview = [NSImageView imageViewWithImage:pic.image];
         preview.imageScaling = NSImageScaleProportionallyUpOrDown;
         preview.frame = NSMakeRect(0,0,size.width*scale,size.height*scale);
-        _viewer.contentViewController = [NSViewController new];
-        _viewer.contentViewController.view = preview;
-        NSPoint point = [view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil];
-        [_viewer showRelativeToRect:NSMakeRect(point.x,point.y,1,1) ofView:view preferredEdge:NSRectEdgeMaxY];
+        [self showPreview:preview inView:view];
         return YES;
     }
     return NO;
+}
+- (void)showPreview:(NSView *)preview inView:(NSTextView *)view {
+    [_viewer close];
+    _viewer = [NSPopover new];
+    _viewer.behavior = NSPopoverBehaviorTransient;
+    _viewer.animates = NO;
+    _viewer.contentViewController = [NSViewController new];
+    _viewer.contentViewController.view = preview;
+    NSPoint point = [view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil];
+    [_viewer showRelativeToRect:NSMakeRect(point.x,point.y,1,1) ofView:view preferredEdge:NSRectEdgeMaxY];
 }
 @end
 

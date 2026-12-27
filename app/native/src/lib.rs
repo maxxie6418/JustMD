@@ -1,5 +1,10 @@
 pub mod appearance;
 mod elements;
+mod formula;
+mod mermaid;
+mod scene;
+mod table_schema;
+pub use scene::*;
 #[cfg(target_os = "macos")]
 mod macos;
 mod projection;
@@ -46,6 +51,10 @@ pub struct ReadingDocument {
 
 impl ReadingDocument {
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with_attachments(path, false)
+    }
+
+    fn open_with_attachments(path: &Path, attachments: bool) -> Result<Self, String> {
         let invalid = "请选择 .md 或 .markdown 文件。";
         let too_large = "原生预览暂时支持最多 16 MiB 的文档。";
         let io = |error| format!("无法读取文件（{error}）。");
@@ -76,7 +85,7 @@ impl ReadingDocument {
 
         let source = decode_markdown(bytes)?;
         let source_len = source.text.len();
-        let (display, spans, elements) = projection::runs(&source.text);
+        let (display, spans, elements) = projection::project(&source.text, attachments);
         let mut doc = Self {
             session: DocumentSession::new(path.to_owned(), source),
             display,
@@ -192,6 +201,58 @@ mod tests {
     use super::*;
     use justmd_core::storage::LineEnding;
     use std::fs;
+
+    #[test]
+    fn native_attachments_round_trip_headings_crlf_emoji_and_fenced_source() {
+        let source = "🧭 $E=mc^2$ 公式\r\n\r\n$$\r\n\\frac{1}{3}\r\n$$\r\n\r\n~~~mermaid\r\nflowchart LR\r\nA-->B\r\n~~~\r\n\r\n# 尾声\r\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("figures.md");
+        fs::write(&path, source).unwrap();
+        let rendered = ReadingDocument::open_with_attachments(&path, true).unwrap();
+        assert_eq!(rendered.elements.figures.len(), 3);
+        assert_eq!(rendered.display.matches('\u{fffc}').count(), 3);
+        assert_eq!(rendered.headings.len(), 1);
+        assert!(rendered.display.ends_with("尾声\n"));
+        assert_eq!(rendered.headings[0].offset, rendered.display_len() - 3);
+        for fig in &rendered.elements.figures {
+            let a = rendered.source_offset(fig.range.start).unwrap();
+            let b = rendered.source_end_offset(fig.range.end).unwrap();
+            if fig.kind == FigureKind::Mermaid {
+                assert_eq!(&source[a..b], "~~~mermaid\r\nflowchart LR\r\nA-->B\r\n~~~");
+            } else {
+                assert_eq!(&source[a..b], fig.source);
+            }
+            assert_eq!(rendered.display_offset(a), Some(fig.range.start));
+            assert_eq!(rendered.display_offset(b), Some(fig.range.end));
+        }
+        assert!(rendered.elements.code_blocks.is_empty());
+        let selectable = ReadingDocument::open(&path).unwrap();
+        assert_eq!(selectable.elements.figures.len(), 3);
+        assert_eq!(selectable.elements.code_blocks.len(), 1);
+        assert!(selectable.display.contains("$E=mc^2$"));
+        let start = selectable.display[..selectable.display.find("frac").unwrap()]
+            .encode_utf16()
+            .count();
+        assert_eq!(selectable.source_offset(start), source.find("frac"));
+        assert_eq!(
+            selectable.source_end_offset(start + 4),
+            source.find("frac").map(|n| n + 4)
+        );
+        assert_eq!(selectable.source(), source);
+
+        let eof = "结尾 $x^2$";
+        fs::write(&path, eof).unwrap();
+        let doc = ReadingDocument::open_with_attachments(&path, true).unwrap();
+        let fig = &doc.elements.figures[0];
+        assert_eq!(
+            doc.to_display_end(eof.encode_utf16().count()),
+            Some(fig.range.end)
+        );
+        assert_eq!(
+            doc.to_display_end(eof.encode_utf16().count() - 1),
+            Some(fig.range.end)
+        );
+    }
 
     fn open(source: &str) -> ReadingDocument {
         let dir = tempfile::tempdir().unwrap();

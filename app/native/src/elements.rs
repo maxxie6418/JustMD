@@ -10,6 +10,34 @@ pub struct Elements {
     pub links: Vec<Link>,
     pub images: Vec<Image>,
     pub code_blocks: Vec<CodeBlock>,
+    pub figures: Vec<Figure>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FigureKind {
+    Inline,
+    Display,
+    Mermaid,
+}
+
+#[derive(Debug)]
+pub struct Figure {
+    pub range: Range<usize>,
+    pub kind: FigureKind,
+    pub scene: crate::Scene,
+    pub source: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum ColumnKind {
+    #[default]
+    Text,
+    Single,
+    Multi,
+    Date,
+    Url,
 }
 
 #[derive(Debug)]
@@ -18,6 +46,9 @@ pub struct Table {
     pub columns: usize,
     /// One per column: 0 left or default, 1 center, 2 right.
     pub alignments: Vec<u8>,
+    pub kinds: Vec<ColumnKind>,
+    /// Preferred column widths in points, or zero for automatic sizing.
+    pub widths: Vec<u16>,
     /// Header first, then body in row-major order. Each range includes its
     /// terminating separator: a tab or the final LF of that row.
     pub cells: Vec<Range<usize>>,

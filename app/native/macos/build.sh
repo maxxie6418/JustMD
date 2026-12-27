@@ -12,7 +12,8 @@ cp src-tauri/icons/icon.icns "$content/Resources/icon.icns"
 compile_reader() {
     clang -Wall -O2 -fobjc-arc -framework Cocoa -framework UniformTypeIdentifiers -framework ImageIO -framework CoreGraphics \
         native/macos/Reader.m native/macos/Application.m native/macos/Style.m native/macos/Chrome.m \
-        native/macos/Markup.m native/macos/CodeStyle.m native/macos/Tables.m \
+        native/macos/Markup.m native/macos/CodeStyle.m native/macos/Tables.m native/macos/TableViewer.m \
+        native/macos/Figures.m \
         native/macos/Menus.m native/macos/OutlineRail.m native/macos/Workspace.m "native/macos/$1.m" "$CARGO_TARGET_DIR/release/libjustmd_native.a" -o "$2"
 }
 compile_reader main "$content/MacOS/JustMDNative"

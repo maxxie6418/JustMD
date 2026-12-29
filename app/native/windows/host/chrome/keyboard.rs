@@ -47,6 +47,9 @@ pub(in crate::host) fn mode_hint() -> Option<(i32, &'static str)> {
     })
 }
 impl Host {
+    pub(in crate::host) fn title_keyboard_active(&self) -> bool {
+        ROW.with_borrow(|r| r.keyboard.is_some())
+    }
     pub(super) fn title_highlight(
         &mut self,
         action: Option<Action>,
@@ -107,8 +110,11 @@ impl Host {
         Ok(true)
     }
     pub(super) fn title_key(&mut self, key: VIRTUAL_KEY) -> Result<bool> {
-        let current = ROW.with_borrow(|r| r.keyboard);
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        self.title_input(key, shift)
+    }
+    fn title_input(&mut self, key: VIRTUAL_KEY, shift: bool) -> Result<bool> {
+        let current = ROW.with_borrow(|r| r.keyboard);
         let capsule = self.focused && !self.navigation.peek;
         if key == VK_F10 && !shift {
             let initial = if capsule {
@@ -165,6 +171,27 @@ impl Host {
 
 #[cfg(test)]
 impl Host {
+    pub(in crate::host) fn check_title_tab(&mut self, hwnd: HWND) -> Result<()> {
+        let key = |host: &mut Host, key: VIRTUAL_KEY| -> Result<()> {
+            assert!(host.editor_message(&MSG {
+                hwnd,
+                message: WM_KEYDOWN,
+                wParam: WPARAM(usize::from(key.0)),
+                ..Default::default()
+            })?);
+            Ok(())
+        };
+        key(self, VK_F10)?;
+        let first = ROW.with_borrow(|r| r.keyboard);
+        assert_eq!(first, Some(Action::Menu(0)));
+        key(self, VK_TAB)?;
+        assert_ne!(ROW.with_borrow(|r| r.keyboard), first);
+        assert!(self.title_input(VK_TAB, true)?);
+        assert_eq!(ROW.with_borrow(|r| r.keyboard), first);
+        key(self, VK_ESCAPE)?;
+        assert!(!self.title_keyboard_active());
+        Ok(())
+    }
     pub(in crate::host) fn check_title_focus(&mut self) -> Result<()> {
         let window = self.window;
         let bar = unsafe { GetDlgItem(Some(window), BAR.into())? };

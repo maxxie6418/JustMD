@@ -96,7 +96,8 @@ def run(exe, log, args):
             release(result.thread)
             try:
                 wait = bind(kernel, "WaitForSingleObject", w.DWORD, Handle, w.DWORD)
-                if wait(result.process, 300000) != 0:
+                timeout = 22000 if "--exact" in args and any("native_picker_cancel_and_accept" in arg for arg in args) else 300000
+                if wait(result.process, timeout) != 0:
                     bind(kernel, "TerminateProcess", w.BOOL, Handle, w.UINT)(result.process, 124)
                     raise TimeoutError("Only the isolated test process was stopped.")
                 code = w.DWORD()

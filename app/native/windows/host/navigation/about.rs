@@ -68,7 +68,7 @@ fn zone(id: u16, w: i32) -> RECT {
             76,
             87,
             RESULT.with_borrow(|s| {
-                if matches!(s, State::Current | State::Failed) {
+                if matches!(s, State::Current | State::Failed(_)) {
                     102
                 } else {
                     72
@@ -341,6 +341,9 @@ pub(super) fn paint(item: &DRAWITEMSTRUCT, p: Palette) {
         }
         row(90, env!("CARGO_PKG_VERSION"), p.foreground);
         RESULT.with_borrow(|s| {
+            if let State::Failed(failure) = s {
+                row(119, &failure.reason(), p.secondary);
+            }
             if let State::Available { version, .. } = s {
                 let description = if width >= 350 {
                     format!("发现新版本 {}。", version.trim_start_matches('v'))
@@ -389,7 +392,7 @@ pub(super) fn paint(item: &DRAWITEMSTRUCT, p: Palette) {
     for (index, &id) in actions(state.page).iter().enumerate() {
         let b = zone(id, width);
         let area = at(b.left, b.top, b.right - b.left, b.bottom - b.top);
-        let disabled = id == CHECK && RESULT.with_borrow(|s| matches!(s, State::Checking(..)));
+        let disabled = id == CHECK && RESULT.with_borrow(State::disabled);
         let selected = !disabled && (state.hot == id || state.hot == 0 && state.focus == index);
         let surface = if selected { mix(bg, p.accent, 23) } else { bg };
         if selected || id == CHECK {

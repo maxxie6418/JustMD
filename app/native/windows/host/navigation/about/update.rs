@@ -9,10 +9,47 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::Networking::WinHttp::*;
+use windows::core::PCWSTR;
+#[cfg(test)]
+mod check;
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const TIMER: usize = 0x5277;
-type Check = std::result::Result<Option<Release>, ()>;
+type Check = std::result::Result<Option<Release>, Failure>;
+type Payload = std::result::Result<Vec<u8>, Failure>;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Failure {
+    Network,
+    Format,
+    Http(u32),
+    Limited { started: Instant, delay: Duration },
+}
+impl Failure {
+    fn waiting(self) -> bool {
+        matches!(self,Self::Limited{started,delay} if started.elapsed()<delay)
+    }
+    pub(super) fn reason(self) -> String {
+        match self {
+            Self::Network => "无法连接更新服务".into(),
+            Self::Format => "版本信息无效".into(),
+            Self::Http(403) => "访问被拒绝（HTTP 403）".into(),
+            Self::Http(code) => format!("更新服务返回 HTTP {code}"),
+            Self::Limited { started, delay } => {
+                let left = delay
+                    .saturating_sub(started.elapsed())
+                    .as_millis()
+                    .div_ceil(1000);
+                if left == 0 {
+                    "可重新检查更新".into()
+                } else if left < 60 {
+                    format!("请在 {left} 秒后重试")
+                } else {
+                    format!("请在约 {} 分钟后重试", left.div_ceil(60))
+                }
+            }
+        }
+    }
+}
 const DOWNLOAD: &str = "https://github.com/maxxie6418/JustMD/releases/download";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +100,7 @@ pub(super) enum State {
         version: String,
         notes: String,
     },
-    Failed,
+    Failed(Failure),
 }
 
 thread_local! {pub(super) static RESULT:RefCell<State>=const {RefCell::new(State::Idle)};}
@@ -74,7 +111,8 @@ impl State {
             Self::Checking(..) => "检查中…",
             Self::Current => "已是最新版本",
             Self::Available { .. } => "下载更新",
-            Self::Failed => "检查失败，重试",
+            Self::Failed(reason) if reason.waiting() => "请求受限",
+            Self::Failed(_) => "检查失败，重试",
         }
     }
     pub(super) fn notes(&self) -> Option<&str> {
@@ -95,12 +133,16 @@ impl State {
                 notes,
             },
             Ok(None) => Self::Current,
-            Err(()) => Self::Failed,
+            Err(reason) => Self::Failed(reason),
         }
+    }
+    pub(super) fn disabled(&self) -> bool {
+        matches!(self, Self::Checking(..))
+            || matches!(self,Self::Failed(reason) if reason.waiting())
     }
     fn on_click(&self) -> Intent {
         match self {
-            Self::Checking(..) => Intent::Wait,
+            _ if self.disabled() => Intent::Wait,
             Self::Available { portable, .. } => Intent::Open(portable.clone()),
             _ => Intent::Check,
         }
@@ -130,11 +172,11 @@ fn version(input: &str) -> Option<[u32; 3]> {
     nums.next().is_none().then_some(out)
 }
 fn latest(data: &[u8], current: &str) -> Check {
-    let installed = version(current).ok_or(())?;
-    let payload: serde_json::Value = serde_json::from_slice(data).map_err(|_| ())?;
+    let installed = version(current).ok_or(Failure::Format)?;
+    let payload: serde_json::Value = serde_json::from_slice(data).map_err(|_| Failure::Format)?;
     Ok(payload
         .as_array()
-        .ok_or(())?
+        .ok_or(Failure::Format)?
         .iter()
         .filter_map(|item| {
             if item["draft"].as_bool()? {
@@ -177,11 +219,81 @@ impl Drop for Http {
         }
     }
 }
-fn request() -> Option<Vec<u8>> {
+fn number(request: &Http, header: PCWSTR) -> Option<u64> {
+    let mut units = [0u16; 48];
+    let mut n = size_of_val(&units) as u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CUSTOM,
+            header,
+            Some(units.as_mut_ptr().cast()),
+            &mut n,
+            std::ptr::null_mut(),
+        )
+        .ok()?;
+    }
+    String::from_utf16(&units[..n as usize / 2])
+        .ok()?
+        .trim_end_matches('\0')
+        .trim()
+        .parse()
+        .ok()
+}
+struct Response {
+    status: u32,
+    remaining: Option<u64>,
+    retry: Option<u64>,
+    reset: Option<u64>,
+    body: Vec<u8>,
+}
+impl Response {
+    fn decode(self) -> Payload {
+        if self.status == 200 {
+            return Ok(self.body);
+        }
+        let message = serde_json::from_slice::<serde_json::Value>(&self.body)
+            .ok()
+            .and_then(|json| json["message"].as_str().map(str::to_ascii_lowercase));
+        let limited = self.status == 429
+            || self.status == 403
+                && (self.remaining == Some(0)
+                    || self.retry.is_some()
+                    || message.as_deref().is_some_and(|s| s.contains("rate limit")));
+        if limited {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let wait = self
+                .retry
+                .or_else(|| self.reset?.checked_sub(now))
+                .unwrap_or(60)
+                .max(1);
+            return Err(Failure::Limited {
+                started: Instant::now(),
+                delay: Duration::from_secs(wait),
+            });
+        }
+        Err(Failure::Http(self.status))
+    }
+}
+fn request() -> Payload {
+    let reply = response().ok_or(Failure::Network)?;
+    // Only the live request may produce this diagnostic. Never log response
+    // text, addresses or arbitrary server headers, including in the test log.
+    #[cfg(test)]
+    eprintln!(
+        "LIVE GitHub releases HTTP {}: remaining={:?}, reset UTC epoch={:?}, retry seconds={:?}",
+        reply.status, reply.remaining, reply.reset, reply.retry
+    );
+    reply.decode()
+}
+fn response() -> Option<Response> {
     let started = Instant::now();
     unsafe {
         let session = Http::new(WinHttpOpen(
-            w!("JustMD-native-Windows"),
+            &HSTRING::from(concat!("JustMD-native-Windows/", env!("CARGO_PKG_VERSION"))),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             None,
             None,
@@ -204,7 +316,16 @@ fn request() -> Option<Vec<u8>> {
             Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
         )
         .ok()?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).ok()?;
+        WinHttpSetOption(
+            Some(request.0),
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            Some(&(WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION).to_ne_bytes()),
+        )
+        .ok()?;
+        let accept = "Accept: application/vnd.github+json\r\n"
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        WinHttpSendRequest(request.0, Some(&accept), None, 0, 0, 0).ok()?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).ok()?;
         let mut status = 0u32;
         let mut n = size_of::<u32>() as u32;
@@ -217,10 +338,13 @@ fn request() -> Option<Vec<u8>> {
             std::ptr::null_mut(),
         )
         .ok()?;
-        if status != 200 {
-            return None;
-        }
-        let mut body = Vec::new();
+        let mut reply = Response {
+            status,
+            remaining: number(&request, w!("X-RateLimit-Remaining")),
+            retry: number(&request, w!("Retry-After")),
+            reset: number(&request, w!("X-RateLimit-Reset")),
+            body: Vec::new(),
+        };
         let mut buf = [0u8; 8192];
         loop {
             if started.elapsed() > Duration::from_secs(20) {
@@ -228,40 +352,47 @@ fn request() -> Option<Vec<u8>> {
             }
             WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n).ok()?;
             if n == 0 {
-                return Some(body);
+                return Some(reply);
             }
-            if body.len() + n as usize > MAX_BYTES {
+            if reply.body.len() + n as usize > MAX_BYTES {
                 return None;
             }
-            body.extend_from_slice(&buf[..n as usize]);
+            reply.body.extend_from_slice(&buf[..n as usize]);
+            if status != 200 && reply.body.len() >= 8192 {
+                return Some(reply);
+            }
         }
     }
 }
 
 pub(super) fn activate(window: HWND) -> Result<()> {
-    if cfg!(test) {
-        return Err(Error::new(E_FAIL, "测试窗口不执行联网检查或打开下载链接。"));
-    }
     // Never hold the thread-local borrow across shell activation or painting.
     match RESULT.with_borrow(State::on_click) {
         Intent::Wait => return Ok(()),
-        Intent::Open(portable) => return shell_open(window, &portable.0),
+        Intent::Open(portable) => {
+            #[cfg(test)]
+            return check::record(window, portable);
+            #[cfg(not(test))]
+            return shell_open(window, &portable.0);
+        }
         Intent::Check => {}
     }
+    #[cfg(test)]
+    let fetch = check::provider(window)?;
+    #[cfg(not(test))]
+    let fetch = request;
     let (tx, rx) = mpsc::channel();
     let worker = std::thread::Builder::new()
         .name("justmd-check".into())
         .spawn(move || {
-            let result = request()
-                .ok_or(())
-                .and_then(|data| latest(&data, env!("CARGO_PKG_VERSION")));
+            let result = fetch().and_then(|data| latest(&data, env!("CARGO_PKG_VERSION")));
             let _ = tx.send(result);
         });
     RESULT.set(
         if worker.is_ok() && unsafe { SetTimer(Some(window), TIMER, 150, None) } != 0 {
             State::Checking(rx, Instant::now())
         } else {
-            State::Failed
+            State::Failed(Failure::Network)
         },
     );
     Ok(())
@@ -277,7 +408,7 @@ pub(in crate::host::navigation) fn tick(window: HWND, msg: &MSG) -> bool {
         State::Checking(rx, start) => match rx.try_recv() {
             Ok(reply) => Some(reply),
             Err(TryRecvError::Empty) if start.elapsed() < Duration::from_secs(25) => None,
-            _ => Some(Err(())),
+            _ => Some(Err(Failure::Network)),
         },
         // A duplicate timer notification after KillTimer is not a new check.
         _ => None,
@@ -312,10 +443,13 @@ pub(in crate::host::navigation) fn tick(window: HWND, msg: &MSG) -> bool {
 
 #[cfg(test)]
 pub(super) fn sample(notes: &str) -> State {
+    let [major, minor, patch] = version(env!("CARGO_PKG_VERSION")).unwrap();
+    let patch = patch + 1;
+    let next = format!("{major}.{minor}.{patch}");
     State::completed(Ok(Some(Release {
-        version: [0, 1, 3],
+        version: [major, minor, patch],
         portable: Portable(format!(
-            "{DOWNLOAD}/native-v0.1.3/justmd-native-windows-0.1.3-x64.exe"
+            "{DOWNLOAD}/native-v{next}/justmd-native-windows-{next}-x64.exe"
         )),
         notes: notes.into(),
     })))
@@ -336,6 +470,39 @@ mod tests {
     }
     fn parse(items: &[serde_json::Value]) -> Check {
         latest(&serde_json::to_vec(items).unwrap(), "0.1.2")
+    }
+    #[test]
+    fn github_rate_limit_cannot_be_mistaken_for_an_available_release() {
+        let response = |status, remaining, retry, body: &str| {
+            Response {
+                status,
+                remaining,
+                retry,
+                reset: None,
+                body: body.as_bytes().to_vec(),
+            }
+            .decode()
+            .unwrap_err()
+        };
+        for failure in [
+            response(403, Some(0), None, ""),
+            response(403, None, None, r#"{"message":"API rate limit exceeded"}"#),
+            response(429, None, Some(60), ""),
+        ] {
+            let state = State::completed(Err(failure));
+            assert_eq!(state.on_click(), Intent::Wait);
+            assert_eq!(state.button(), "请求受限");
+            assert!(state.notes().is_none());
+        }
+        let denied = response(403, None, None, "<html>Forbidden</html>");
+        assert_eq!(denied, Failure::Http(403));
+        assert!(denied.reason().contains("403"));
+        assert_eq!(State::completed(Err(denied)).on_click(), Intent::Check);
+        let expired = Failure::Limited {
+            started: Instant::now(),
+            delay: Duration::ZERO,
+        };
+        assert_eq!(State::completed(Err(expired)).on_click(), Intent::Check);
     }
     #[test]
     fn native_channel_requires_a_matching_windows_asset_and_numeric_tag() {
@@ -405,7 +572,10 @@ mod tests {
         partial["assets"][0]["state"] = "starter".into();
         assert_eq!(parse(&[partial]), Ok(None));
         assert_eq!(State::completed(Ok(None)).button(), "已是最新版本");
-        assert_eq!(State::completed(Err(())).button(), "检查失败，重试");
-        assert_eq!(State::Failed.on_click(), Intent::Check);
+        assert_eq!(
+            State::completed(Err(Failure::Network)).button(),
+            "检查失败，重试"
+        );
+        assert_eq!(State::Failed(Failure::Network).on_click(), Intent::Check);
     }
 }

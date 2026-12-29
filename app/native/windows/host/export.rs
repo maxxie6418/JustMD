@@ -65,6 +65,12 @@ impl Host {
         let Some(doc) = self.reader.current() else {
             return Ok(());
         };
+        if doc.page().is_some_and(|page| !page.can_edit()) {
+            return Err(Error::new(
+                E_FAIL,
+                "超过 16 MiB 的文档可另存完整 Markdown 副本。",
+            ));
+        }
         let Some(target) = choose(self.window, doc.path(), cmd == PDF)? else {
             return Ok(());
         };
@@ -72,7 +78,14 @@ impl Host {
             justmd_native::export_html(doc.path(), &doc.source(), &target)
                 .map_err(|reason| Error::new(E_FAIL, reason))
         } else {
-            pdf(self.window, doc, &target)
+            if let Some(page) = doc.page() {
+                let full = page
+                    .materialize(doc.obsidian())
+                    .map_err(|e| Error::new(E_FAIL, e))?;
+                pdf(self.window, &full, &target)
+            } else {
+                pdf(self.window, doc, &target)
+            }
         }
     }
 }

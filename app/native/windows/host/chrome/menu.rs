@@ -1,6 +1,8 @@
 //! Build the visible, compact menus from the command menus. Copy enabled
 //! states and shortcuts on demand; never share submenu ownership.
 use super::*;
+#[cfg(test)]
+mod hover;
 use crate::toolbar::icons::{icon, mix};
 use windows::{
     Win32::UI::Controls::{MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU},

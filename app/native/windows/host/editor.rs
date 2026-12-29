@@ -167,6 +167,16 @@ impl Host {
             return Ok(());
         };
         let tab = &mut self.tabs[self.current];
+        if to_preview
+            && doc.use_windowed_preview()
+            && !tab.draft.dirty()
+            && !tab.protection.untitled
+        {
+            return self.preview_windowed();
+        }
+        if !to_preview && doc.page().is_some() {
+            return self.edit_windowed(to_instant);
+        }
         let mut view = if to_preview {
             let mut preview = text::View::prepare(self.window, doc, false, self.prefs)?;
             preview.inherit(old, doc);
@@ -307,6 +317,19 @@ impl Host {
         } else {
             None
         };
+        if let Some(page) = doc.page() {
+            if let Some(copy) = copy {
+                page.copy_snapshot(&copy)
+                    .map_err(|e| Error::new(E_FAIL, e))?;
+                dock::notice(
+                    self.window,
+                    dock::Level::Normal,
+                    "副本已保存",
+                    "当前文档仍指向原文件",
+                );
+            }
+            return Ok(false);
+        }
         if copy.is_none() && (self.dock.busy || self.dock.stale) {
             return Ok(false);
         }

@@ -196,7 +196,7 @@ impl Worker {
                             probe = Probe::default();
                             Some(Event::Updated(
                                 tag,
-                                ReadingDocument::open(path).map(Box::new),
+                                ReadingDocument::open_windowed(path, false, |_| {}).map(Box::new),
                             ))
                         }
                         _ => probe.check(path, true).map(Event::Changed),

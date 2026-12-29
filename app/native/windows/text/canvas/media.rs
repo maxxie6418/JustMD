@@ -3,6 +3,8 @@
 use super::*;
 use crate::{pictures, viewer};
 use justmd_native::{FigureKind, ImageResolver, Scene};
+mod preview;
+use preview::PreviewImage;
 
 const IMAGE_BUDGET: u64 = 32 * 1024 * 1024;
 #[derive(Clone)]
@@ -12,6 +14,7 @@ struct Decoded {
 }
 enum Object {
     Picture(Rc<pictures::Picture>),
+    Preview(Rc<PreviewImage>, String),
     Vector(Scene),
 }
 struct Item {
@@ -27,6 +30,7 @@ impl Item {
         let (w, h) = match &self.object {
             Object::Vector(scene) => (scene.width, scene.height),
             Object::Picture(p) => (p.width as f32, p.height as f32),
+            Object::Preview(image, _) => image.size,
         };
         let max_h = if self.inline {
             self.line_height.get().min(24.)
@@ -41,6 +45,7 @@ impl Item {
 }
 pub(super) struct Objects {
     items: Vec<Item>,
+    preview: Vec<Rc<PreviewImage>>,
     resolver: Option<ImageResolver>,
     background: u32,
     cache: HashMap<String, Decoded>,
@@ -52,6 +57,7 @@ impl Objects {
     fn empty(resolver: Option<ImageResolver>, background: u32) -> Self {
         Self {
             items: vec![],
+            preview: vec![],
             resolver,
             background,
             cache: HashMap::new(),
@@ -132,19 +138,32 @@ impl Objects {
                     });
                 }
             }
-            for image in doc.elements.images.iter().take(64) {
+            let mut references = HashMap::new();
+            let factory = (!doc.elements.images.is_empty())
+                .then(preview::factory)
+                .flatten();
+            for image in &doc.elements.images {
                 if image.range.is_empty()
                     || in_table(image.range.start)
                     || text[image.range.clone()].contains(&10)
                 {
                     continue;
                 }
-                if let Some(picture) = out.picture(&image.target, None, true) {
+                let picture = references.entry(&image.target).or_insert_with(|| {
+                    let picture = PreviewImage::probe(
+                        factory.as_ref()?,
+                        out.resolver.as_ref()?,
+                        &image.target,
+                    )?;
+                    out.preview.push(picture.clone());
+                    Some(picture)
+                });
+                if let Some(picture) = picture {
                     out.items.push(Item {
                         at: image.range.clone(),
                         inline: !block(&image.range),
                         diagram: false,
-                        object: Object::Picture(picture),
+                        object: Object::Preview(picture.clone(), image.alt.clone()),
                         bounds: Cell::default(),
                         line_height: Cell::default(),
                     });
@@ -250,12 +269,18 @@ impl Objects {
         if !self.ready.get() {
             return;
         }
+        let mut visible = Vec::new();
         for item in &self.items {
             item.bounds.set(RECT::default());
+        }
+        for item in &self.items {
             if item.at.end < first {
                 continue;
             }
             let point = position(edit, item.at.start);
+            if point.y >= body.bottom {
+                break;
+            }
             let (w, h, k) = item.dimensions((self.width.get() - 8) as f32);
             let (w, h) = ((w * scale).ceil() as i32, (h * scale).ceil() as i32);
             let x = if item.inline {
@@ -280,6 +305,24 @@ impl Objects {
                 bottom: y + h,
             };
             item.bounds.set(rect);
+            if let Object::Preview(image, _) = &item.object {
+                image.visible.set(true);
+            }
+            visible.push((item, point, rect, line_height, k));
+        }
+        // Drop old pixels before loading the next viewport. Multiple occurrences
+        // of the same file share one allocation and one reservation.
+        let mut budget = IMAGE_BUDGET;
+        for image in &self.preview {
+            image.retain_visible(&mut budget);
+        }
+        for (item, point, rect, line_height, k) in visible {
+            let (x, y, w, h) = (
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            );
             if item.inline {
                 let after = position(edit, item.at.end);
                 let end = if after.y == point.y {
@@ -315,6 +358,13 @@ impl Objects {
                 }
                 Object::Picture(pic) => {
                     pic.paint(dc, x, y, w, h);
+                }
+                Object::Preview(image, alt) => {
+                    if let Some(pic) = image.pixels(self, &mut budget) {
+                        pic.paint(dc, x, y, w, h);
+                    } else {
+                        preview::fallback(dc, rect, p, alt);
+                    }
                 }
             }
         }

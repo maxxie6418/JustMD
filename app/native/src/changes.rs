@@ -1,14 +1,20 @@
 //! Read-only disk probes and bounded, plain-text comparisons for both shells.
-use crate::{FILE_LIMIT, projection::frontmatter_end, read_snapshot};
-use justmd_core::storage::decode_markdown;
+use crate::{
+    open_checked, projection::frontmatter_end, read_error, read_limited, size_error,
+    windowed::READ_LIMIT,
+};
+use justmd_core::{disk::utf8_content_revision, storage::decode_markdown};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use similar::{Algorithm, DiffTag, TextDiff};
 use std::{borrow::Cow, fmt::Write, path::Path, time::Duration};
 
 pub fn file_revision(path: &Path) -> Result<u64, String> {
-    let (_, bytes, revision) = read_snapshot(path)?;
-    std::str::from_utf8(&bytes).map_err(|_| "该文件不是有效的 UTF-8 文本。")?;
-    Ok(revision)
+    let (_, _, mut input) = open_checked(path, READ_LIMIT)?;
+    let revision = utf8_content_revision(&mut input).map_err(read_error)?;
+    if input.limit() == 0 {
+        return Err(size_error(READ_LIMIT));
+    }
+    revision.ok_or_else(|| "该文件不是有效的 UTF-8 文本。".into())
 }
 
 /// Pass the original Markdown without BOM. The returned revision and right
@@ -18,10 +24,10 @@ pub fn compare_file(
     current: &str,
     source: bool,
 ) -> Result<(u64, String, String), String> {
-    if current.len() as u64 > FILE_LIMIT {
-        return Err("比较文档不能超过 16 MiB。".into());
+    if current.len() as u64 > READ_LIMIT {
+        return Err("比较文档不能超过 128 MiB。".into());
     }
-    let (_, bytes, revision) = read_snapshot(path)?;
+    let (_, bytes, revision) = read_limited(path, READ_LIMIT, |_| {})?;
     let disk = decode_markdown(bytes)?;
     let (left, right) = compare(&normalize(current), &normalize(&disk.text), source);
     Ok((revision, left, right))
@@ -199,6 +205,59 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn probe_matches_snapshot_across_utf8_boundaries_and_rejects_partial_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("文档.MARKDOWN");
+        for split in 1..4 {
+            let raw = format!("\u{feff}{}🌊\r\n尾", "a".repeat(64 * 1024 - 3 - split));
+            fs::write(&path, &raw).unwrap();
+            let (_, _, snapshot) = read_limited(&path, READ_LIMIT, |_| {}).unwrap();
+            assert_eq!(file_revision(&path).unwrap(), snapshot);
+            fs::write(&path, &raw.as_bytes()[..64 * 1024]).unwrap();
+            assert_eq!(
+                file_revision(&path).unwrap_err(),
+                "该文件不是有效的 UTF-8 文本。"
+            );
+        }
+    }
+
+    #[test]
+    fn probe_handles_the_full_read_only_limit_and_growth_after_open() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("limit.md");
+        let mut file = fs::File::create(&path).unwrap();
+        let (_, _, mut bounded) = open_checked(&path, 8).unwrap();
+        file.write_all(b"1234567890").unwrap();
+        assert_eq!(
+            utf8_content_revision(&mut bounded).unwrap(),
+            Some(justmd_core::disk::content_revision(b"123456789"))
+        );
+        assert_eq!(bounded.limit(), 0);
+        file.set_len(READ_LIMIT).unwrap();
+        let bytes = b"1234567890"
+            .as_slice()
+            .chain(std::io::repeat(0).take(READ_LIMIT - 10));
+        assert_eq!(
+            Some(file_revision(&path).unwrap()),
+            utf8_content_revision(bytes).unwrap()
+        );
+        file.set_len(READ_LIMIT + 1).unwrap();
+        assert_eq!(file_revision(&path).unwrap_err(), size_error(READ_LIMIT));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_checks_the_canonical_target_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("plain.txt");
+        let link = dir.path().join("disguised.md");
+        fs::write(&target, "text").unwrap();
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        assert!(file_revision(&link).unwrap_err().contains(".md"));
+    }
+
+    #[test]
     fn probe_tracks_exact_original_bytes_and_same_size_replacements() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("🌲.md");
@@ -252,9 +311,9 @@ mod tests {
         check("UTF-8");
         fs::File::create(&path)
             .unwrap()
-            .set_len(FILE_LIMIT + 1)
+            .set_len(READ_LIMIT + 1)
             .unwrap();
-        check("16 MiB");
+        check("128 MiB");
         fs::remove_file(&path).unwrap();
         check("无法读取");
         fs::create_dir(&path).unwrap();

@@ -3,10 +3,7 @@
 //! write baseline. The host must never attach this preview to an editable tab.
 use super::*;
 
-fn stable_prefix(text: &str) -> Option<&str> {
-    if text.len() < 96 * 1024 {
-        return None;
-    }
+pub(super) fn stable_prefix(text: &str) -> Option<&str> {
     let scan = text.get(..text.floor_char_boundary(16 * 1024))?;
     let (i, n) = [("\n\n", 2), ("\r\n\r\n", 4), ("\r\r", 2)]
         .into_iter()
@@ -39,7 +36,8 @@ impl ReadingDocument {
     ) -> Result<Self, String> {
         let (target, bytes, revision) = read_snapshot(path)?;
         let file = decode_markdown(bytes)?;
-        if let Some(prefix) = stable_prefix(&file.text)
+        if file.text.len() >= 96 * 1024
+            && let Some(prefix) = stable_prefix(&file.text)
             && let Ok(preview) = Self::project(
                 path,
                 &target,

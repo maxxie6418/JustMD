@@ -2069,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "justmd-native"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64 0.23.1",
  "justmd-core",
@@ -2077,6 +2077,7 @@ dependencies = [
  "png",
  "pulldown-cmark",
  "pulldown-latex",
+ "regex",
  "saphyr-parser",
  "serde_json",
  "similar",

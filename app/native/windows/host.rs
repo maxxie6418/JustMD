@@ -10,6 +10,7 @@ mod images;
 #[cfg(test)]
 mod lifecycle;
 pub(crate) mod navigation;
+mod paging;
 pub(crate) mod placement;
 mod positions;
 mod properties;
@@ -21,7 +22,7 @@ use crate::{
     editing::Draft,
     external::{Event, Notice, Request, Revision, Worker},
     home,
-    markdown::{Target, code_at, target_at},
+    markdown::{Target, target_at},
     preferences::*,
     recent::{LIMIT, Recent},
     safety::{Cache, Mode, Paused, Protection},
@@ -117,6 +118,8 @@ const TAB_FIRST: u16 = 512;
 thread_local! {
     static HAS_CHANGES: Cell<bool> = const { Cell::new(false) };
 }
+pub(super) const PAGE_SCROLL: u32 = WM_APP + 56;
+pub(super) const PAGE_SELECT: u32 = WM_APP + 57;
 pub(super) const COPY_BLOCK: u32 = WM_APP + 55;
 pub(super) const LINK_CLICK: u32 = WM_APP + 3;
 pub(super) const LINK_PRESS: u32 = WM_APP + 4;
@@ -766,13 +769,9 @@ impl Host {
                                     .is_ok()
                             }
                     };
-                    let document = if progressive {
-                        ReadingDocument::open_progressive(&path, |page| {
-                            send(true, Ok(page));
-                        })
-                    } else {
-                        ReadingDocument::open(&path)
-                    };
+                    let document = ReadingDocument::open_windowed(&path, progressive, |page| {
+                        send(true, Ok(page));
+                    });
                     if !send(false, document) {
                         break;
                     }
@@ -840,8 +839,14 @@ impl Host {
             self.dock.checks(self.menu, reading);
             let mode = if reading { MF_ENABLED } else { MF_GRAYED };
             let files = GetSubMenu(self.menu, 0);
+            let large = self
+                .reader
+                .current()
+                .and_then(ReadingDocument::page)
+                .is_some_and(|page| !page.can_edit());
             for cmd in [SAVE, SAVE_COPY, export::MARKDOWN, export::HTML, export::PDF] {
-                let _ = EnableMenuItem(files, cmd.into(), mode);
+                let disabled = large && matches!(cmd, SAVE | export::HTML | export::PDF);
+                let _ = EnableMenuItem(files, cmd.into(), if disabled { MF_GRAYED } else { mode });
             }
             let editing = self.view.as_ref().is_some_and(|v| v.editable);
             self.dock.toolbar.checks(self.menu, editing);
@@ -1065,7 +1070,9 @@ impl Host {
             text::View::reopen(self.window, reader.current().unwrap(), self.prefs, mark)?
         };
         view.dirty = tab.draft.dirty();
-        view.protection_status = tab.protection.status();
+        if !view.page.as_ref().is_some_and(|p| !p.can_edit()) {
+            view.protection_status = tab.protection.status();
+        }
         viewer::close();
         home::hide();
         self.park();
@@ -1263,7 +1270,8 @@ impl Host {
             if self.reader.accept(ticket, doc) {
                 viewer::close();
                 let current = self.reader.current().unwrap();
-                if page.is_none() {
+                let resume = positions::resume_byte(current);
+                if page.is_none() && current.page().is_none() {
                     view.jump(
                         current,
                         positions::resume(current).unwrap_or_else(|| self.reader.resume()),
@@ -1274,7 +1282,16 @@ impl Host {
                 self.view = Some(view);
                 self.recent.opened(current.path());
                 let mode = positions::opening(current.path());
-                if mode != PREVIEW
+                let paged = current.page().is_some();
+                let can_edit = current.page().is_none_or(|p| p.can_edit());
+                if paged
+                    && let Some(byte) = resume.filter(|&byte| byte > 0)
+                    && let Err(e) = self.seek_page(byte..byte, None)
+                {
+                    alert(Some(self.window), &e.to_string());
+                }
+                if can_edit
+                    && mode != PREVIEW
                     && let Err(error) = self.select_mode(mode)
                 {
                     alert(Some(self.window), &error.to_string());
@@ -1411,6 +1428,7 @@ impl Host {
                     self.dock.changed();
                 } else {
                     let mark = view.bookmark();
+                    let top = doc.full_byte(view.top(doc), false).unwrap_or_default();
                     if !self.discard_for_update()? {
                         return self.layout();
                     }
@@ -1420,7 +1438,27 @@ impl Host {
                         self.request(Request::Check)?;
                         return self.layout();
                     }
-                    let replacement = text::View::reopen(self.window, &next, self.prefs, &mark)?;
+                    if mark.source
+                        && let Some(page) = next.page()
+                        && page.can_edit()
+                    {
+                        *next = page
+                            .materialize(self.obsidian)
+                            .map_err(|e| Error::new(E_FAIL, e))?;
+                    }
+                    let replacement = if let Some(page) = next.page() {
+                        let byte = page.text().floor_char_boundary(top.min(page.text().len()));
+                        let mut projected = page
+                            .project(byte, self.obsidian)
+                            .map_err(|e| Error::new(E_FAIL, e))?;
+                        projected.headings = std::mem::take(&mut next.headings);
+                        *next = projected;
+                        let preview = text::View::prepare(self.window, &next, false, self.prefs)?;
+                        preview.restore_anchor(&next, byte, None, byte..byte);
+                        preview
+                    } else {
+                        text::View::reopen(self.window, &next, self.prefs, &mark)?
+                    };
                     let path = next.path().to_owned();
                     viewer::close();
                     let ticket = self.reader.begin_open();
@@ -1462,20 +1500,20 @@ impl Host {
             Some(Target::Image(href)) => {
                 open_image(self.window, &doc.image_path(href).map_err(invalid)?)
             }
-            Some(Target::Link(href)) => match doc.resolve_link(href).map_err(invalid)? {
-                LinkTarget::Web(url) => shell_open(self.window, &url),
-                LinkTarget::Document(file) => self.open(file),
-                LinkTarget::Position(offset) => {
-                    view.jump(doc, offset);
-                    Ok(())
+            Some(Target::Link(href)) => {
+                if let Some(at) = doc.page().and_then(|page| page.note_target(href)) {
+                    return self.seek_page(at..at, None);
                 }
-                LinkTarget::Heading(index) => {
-                    if let Some(heading) = doc.headings.get(index) {
-                        view.jump(doc, heading.offset);
+                match doc.resolve_link(href).map_err(invalid)? {
+                    LinkTarget::Web(url) => shell_open(self.window, &url),
+                    LinkTarget::Document(file) => self.open(file),
+                    LinkTarget::Position(offset) => {
+                        view.jump(doc, offset);
+                        Ok(())
                     }
-                    Ok(())
+                    LinkTarget::Heading(index) => self.seek_heading(index),
                 }
-            },
+            }
             None if click.is_none() && view.toggle_task(None)? => Ok(()),
             None if click.is_none() => Err(Error::new(
                 E_FAIL,
@@ -1609,7 +1647,15 @@ impl Host {
             }
             dock::CASE..=dock::RIGHT | FIND | FIND_NEXT | FIND_PREVIOUS => {
                 if let Some(view) = &self.view {
+                    if view.page.is_some()
+                        && let Some(doc) = self.reader.current()
+                    {
+                        view.search_origin.set(Some(view.absolute_selection(doc)));
+                    }
                     self.dock.run(cmd, view);
+                    if let Some(target) = view.pending_hit.take() {
+                        self.seek_page(target, None)?;
+                    }
                     if !matches!(cmd, dock::INPUT | dock::RESCAN | dock::CHECK) {
                         self.layout()?;
                         self.dock.after_layout(cmd);
@@ -1696,9 +1742,10 @@ impl Host {
                     match cmd {
                         COPY => view.copy(),
                         COPY_CODE => {
-                            let code = code_at(&doc.elements, view.display_position(doc))
+                            let code = doc
+                                .code_contents(view.display_position(doc))
                                 .ok_or_else(|| Error::new(E_FAIL, "请先将光标放到代码块内。"))?;
-                            text::copy_source(self.window, code)?;
+                            text::copy_source(self.window, &code)?;
                             dock::notice(self.window, dock::Level::Normal, "已复制代码块", "");
                         }
                         REFLOW => {
@@ -1721,6 +1768,19 @@ impl Host {
                         {
                             self.restyle(self.prefs)?;
                             self.layout()?;
+                        }
+                        PREV | NEXT if doc.page().is_some() => {
+                            let byte = doc.full_byte(view.top(doc), false).unwrap_or(0);
+                            let i = doc.headings.partition_point(|h| h.source_byte <= byte);
+                            if cmd == NEXT {
+                                self.seek_heading(i)?;
+                            } else if let Some(i) = doc
+                                .headings
+                                .partition_point(|h| h.source_byte < byte)
+                                .checked_sub(1)
+                            {
+                                self.seek_heading(i)?;
+                            }
                         }
                         PREV | NEXT => view.heading(doc, cmd == NEXT),
                         _ => {}
@@ -1818,6 +1878,15 @@ fn dispatch(window: HWND, keys: HACCEL) -> Result<()> {
                 && msg.wParam.0 == VK_ESCAPE.0 as usize
             {
                 if let Err(error) = host.focus() {
+                    alert(Some(window), &error.to_string());
+                }
+            } else if msg.hwnd == window && msg.message == PAGE_SELECT {
+                if let Err(error) = host.extend_page_selection(msg.wParam.0, msg.lParam.0 as usize)
+                {
+                    alert(Some(window), &error.to_string());
+                }
+            } else if msg.hwnd == window && msg.message == PAGE_SCROLL {
+                if let Err(error) = host.shift_page(msg.wParam.0, msg.lParam.0) {
                     alert(Some(window), &error.to_string());
                 }
             } else if msg.hwnd == window && msg.message == COPY_BLOCK {

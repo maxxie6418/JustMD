@@ -11,6 +11,7 @@ mod notes;
 mod obsidian;
 mod opening;
 mod recovery;
+pub mod windowed;
 pub use changes::{compare_file, file_revision};
 pub use editing::{SaveError, restore_endings, save_source};
 pub use instant::{
@@ -62,6 +63,7 @@ pub struct Heading {
 /// One immutable source snapshot and its native text projection. Both AppKit
 /// and Windows consume UTF-16 offsets. Source byte zero follows any UTF-8 BOM.
 pub struct ReadingDocument {
+    page: Option<windowed::Page>,
     obsidian: bool,
     attachments: bool,
     pub(crate) session: DocumentSession,
@@ -78,32 +80,60 @@ pub struct ReadingDocument {
 }
 
 fn read_snapshot(path: &Path) -> Result<(std::path::PathBuf, Vec<u8>, u64), String> {
+    read_limited(path, FILE_LIMIT, |_| {})
+}
+
+fn read_error(error: std::io::Error) -> String {
+    format!("无法读取文件（{error}）。")
+}
+
+fn size_error(limit: u64) -> String {
+    format!("当前操作最多支持 {} MiB 的文档。", limit / 1024 / 1024)
+}
+
+fn open_checked(
+    path: &Path,
+    limit: u64,
+) -> Result<(std::path::PathBuf, u64, std::io::Take<File>), String> {
     let invalid = "请选择 .md 或 .markdown 文件。";
-    let too_large = "原生预览暂时支持最多 16 MiB 的文档。";
-    let io = |error| format!("无法读取文件（{error}）。");
     if !supports_markdown_path(path) {
         return Err(invalid.into());
     }
-    let target = path.canonicalize().map_err(io)?;
+    let target = path.canonicalize().map_err(read_error)?;
     if !supports_markdown_path(&target) || !target.is_file() {
         return Err(invalid.into());
     }
 
     // Check the opened handle and bound the read even if the file grows.
-    let file = File::open(&target).map_err(io)?;
-    let metadata = file.metadata().map_err(io)?;
+    let file = File::open(&target).map_err(read_error)?;
+    let metadata = file.metadata().map_err(read_error)?;
     if !metadata.is_file() {
         return Err(invalid.into());
     }
-    if metadata.len() > FILE_LIMIT {
-        return Err(too_large.into());
+    if metadata.len() > limit {
+        return Err(size_error(limit));
     }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
-    file.take(FILE_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io)?;
-    if bytes.len() as u64 > FILE_LIMIT {
-        return Err(too_large.into());
+    Ok((target, metadata.len(), file.take(limit + 1)))
+}
+
+fn read_limited(
+    path: &Path,
+    limit: u64,
+    preview: impl FnOnce(&[u8]),
+) -> Result<(std::path::PathBuf, Vec<u8>, u64), String> {
+    let (target, len, mut input) = open_checked(path, limit)?;
+    let mut bytes = Vec::with_capacity(len as usize + 1);
+    if len >= windowed::THRESHOLD as u64 {
+        input
+            .by_ref()
+            .take(16 * 1024)
+            .read_to_end(&mut bytes)
+            .map_err(read_error)?;
+        preview(&bytes);
+    }
+    input.read_to_end(&mut bytes).map_err(read_error)?;
+    if bytes.len() as u64 > limit {
+        return Err(size_error(limit));
     }
 
     let rev = justmd_core::disk::content_revision(&bytes);
@@ -170,6 +200,7 @@ impl ReadingDocument {
         let (display, spans, elements) =
             projection::with_headings(&source.text, attachments, base, &headings, false);
         let mut doc = Self {
+            page: None,
             obsidian: false,
             attachments,
             revision,
@@ -196,11 +227,15 @@ impl ReadingDocument {
     }
 
     pub fn source(&self) -> String {
-        self.session.text()
+        self.page
+            .as_ref()
+            .map_or_else(|| self.session.text(), |p| p.text().to_owned())
     }
 
     pub fn characters(&self) -> usize {
-        self.session.characters()
+        self.page
+            .as_ref()
+            .map_or_else(|| self.session.characters(), |p| p.characters())
     }
 
     /// Same estimate as the desktop status capsule.

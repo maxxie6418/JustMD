@@ -27,14 +27,21 @@ impl ReadingDocument {
             return;
         }
         self.obsidian = enabled;
-        let source = self.source();
+        let source = self.session.text();
         if !source.contains("[[") && !source.contains("==") {
             return;
         }
         let base = projection::frontmatter_end(&source);
-        (self.display, self.spans, self.elements) =
-            projection::with_headings(&source, self.attachments, base, &self.headings, enabled);
+        (self.display, self.spans, self.elements) = match self.page() {
+            Some(page) => projection::with_page(&source, base, page, enabled),
+            None => {
+                projection::with_headings(&source, self.attachments, base, &self.headings, enabled)
+            }
+        };
         self.index_source();
+        if self.page.is_some() {
+            return;
+        }
         for i in 0..self.headings.len() {
             let offset = self
                 .display_offset(self.headings[i].source_byte)

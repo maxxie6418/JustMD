@@ -8,10 +8,10 @@ use windows::Win32::System::{
     Ole::{CF_BITMAP, CF_UNICODETEXT},
 };
 
-const CUT: u16 = 1;
-const CLIP_COPY: u16 = 2;
-const PASTE: u16 = 3;
-const ALL: u16 = 4;
+pub(super) const CUT: u16 = 1;
+pub(super) const CLIP_COPY: u16 = 2;
+pub(super) const PASTE: u16 = 3;
+pub(super) const ALL: u16 = 4;
 
 fn entries(
     editable: bool,
@@ -97,6 +97,18 @@ fn block(text: &str, at: usize) -> Range<usize> {
 
 impl Host {
     pub(super) fn document_menu(&mut self, msg: &MSG) -> Result<()> {
+        // An opt-in UI test must prove isolation before even querying which
+        // formats are available. The ordinary fast checks pass a stub instead.
+        #[cfg(test)]
+        station::verify()?;
+        #[cfg(test)]
+        if station::local() {
+            return self.document_menu_using(
+                msg,
+                |_| station::data::available(),
+                chrome::context_menu,
+            );
+        }
         self.document_menu_using(msg, has_paste, chrome::context_menu)
     }
 
@@ -164,6 +176,13 @@ impl Host {
                 .any(|&(_, key, disabled)| key == id && !disabled)
         {
             return Ok(());
+        }
+        #[cfg(test)]
+        if matches!(id, CLIP_COPY | CUT | PASTE) {
+            station::verify()?;
+            if station::local() {
+                return station::data::transfer(view, id);
+            }
         }
         match id {
             CLIP_COPY => {

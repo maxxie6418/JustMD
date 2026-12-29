@@ -3,7 +3,9 @@
 mod about;
 mod appearance;
 #[cfg(test)]
-mod capture;
+pub(super) mod capture;
+#[cfg(test)]
+mod interaction;
 pub(super) use appearance::{radius, topbar};
 mod render;
 mod style;
@@ -13,7 +15,9 @@ use justmd_native::appearance::Palette;
 use std::{cell::RefCell, collections::BTreeMap};
 use windows::Win32::{
     Graphics::Gdi::*,
-    UI::Controls::{DRAWITEMSTRUCT, EM_SETLIMITTEXT, MEASUREITEMSTRUCT, ODS_FOCUS, ODS_SELECTED},
+    UI::Controls::{
+        DRAWITEMSTRUCT, EM_SETLIMITTEXT, MEASUREITEMSTRUCT, ODS_FOCUS, ODS_SELECTED, WM_MOUSELEAVE,
+    },
 };
 
 pub(super) const TREE: u16 = 210;
@@ -356,13 +360,29 @@ impl Children {
     }
 }
 
+// Mouse positions are physical client pixels. Keep the original grab point
+// through relayout instead of snapping every press to the grip's midpoint.
+#[derive(Clone, Copy)]
+struct TreeDrag {
+    x: i32,
+    width: i32,
+    dpi: i32,
+}
+impl TreeDrag {
+    fn width_at(self, x: i32, cap: i32) -> i32 {
+        let delta = (x - self.x) * 96;
+        let change = (delta + delta.signum() * (self.dpi / 2)) / self.dpi;
+        (self.width + change).clamp(180, cap)
+    }
+}
+
 pub(super) struct Navigation {
     appearance: appearance::Appearance,
     children: Children,
     tree: workspace::Tree,
     outline: u16,
     expanded: bool,
-    drag: bool,
+    drag: Option<TreeDrag>,
     grip_hot: bool,
     ruler_drag: Option<(i32, usize)>,
     pub(super) style: bool,
@@ -389,7 +409,7 @@ impl Default for Navigation {
             tree,
             outline,
             expanded: false,
-            drag: false,
+            drag: None,
             grip_hot: false,
             ruler_drag: None,
             style: false,
@@ -405,6 +425,15 @@ impl Default for Navigation {
     }
 }
 impl Navigation {
+    fn stop_drag(&mut self) {
+        if self.drag.take().is_some()
+            && let Some(&grip) = self.children.handles.get(&GRIP)
+            && unsafe { GetCapture() } == grip
+        {
+            let _ = unsafe { ReleaseCapture() };
+        }
+        self.grip_hot = false;
+    }
     pub(super) fn focus_changed(&mut self) {
         self.peek = false;
         self.expanded = false;
@@ -460,13 +489,17 @@ impl Navigation {
         self.sample = None;
         self.tree.open = false;
         self.other_tree = false;
-        self.drag = false;
+        self.stop_drag();
         self.ruler_drag = None;
         HOVER.set(None);
     }
 }
 
 impl Host {
+    pub(super) fn navigation_keyboard_active(&self) -> bool {
+        self.title_keyboard_active() || self.navigation.style || about::open()
+    }
+
     #[cfg(test)]
     pub(super) fn check_navigation(&mut self) -> Result<()> {
         use windows::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_GETRECT};
@@ -594,6 +627,13 @@ impl Host {
                 &mut self.navigation.other_tree,
             );
             self.navigation.drawer = w < 768;
+        }
+        if self.navigation.drawer
+            || !self.navigation.tree.open
+            || self.focused
+            || self.navigation.drag.is_some_and(|drag| drag.dpi != dpi)
+        {
+            self.navigation.stop_drag();
         }
         chrome::update(
             self,
@@ -757,8 +797,14 @@ impl Host {
                 [0, start, side - 6, h - start],
                 false,
             )?;
-            let grip = c.place(window, GRIP, "", [side - 6, top, 6, h - top], nav.drag)?;
-            if nav.grip_hot && !nav.drag {
+            let grip = c.place(
+                window,
+                GRIP,
+                "",
+                [side - 6, top, 6, h - top],
+                nav.drag.is_some(),
+            )?;
+            if nav.grip_hot && nav.drag.is_none() {
                 unsafe {
                     SetWindowLongPtrW(grip, GWLP_USERDATA, 2);
                 }
@@ -787,7 +833,7 @@ impl Host {
                     SendMessageW(list, LB_SETCURSEL, Some(WPARAM(index)), None);
                 }
             }
-            if nav.drag {
+            if nav.drag.is_some() {
                 c.place(
                     window,
                     FOLDER,
@@ -854,12 +900,7 @@ impl Host {
 
     fn jump_heading(&mut self, index: usize) -> Result<()> {
         self.sync()?;
-        if let (Some(view), Some(doc)) = (&self.view, self.reader.current())
-            && let Some(heading) = doc.headings.get(index)
-        {
-            view.jump(doc, heading.offset);
-        }
-        Ok(())
+        self.seek_heading(index)
     }
 
     pub(super) fn navigate(&mut self, id: u16) -> Result<()> {
@@ -966,15 +1007,33 @@ impl Host {
     }
 
     pub(super) fn navigation_message(&mut self, msg: &MSG) -> Result<bool> {
-        if matches!(msg.message, WM_MOUSEMOVE | WM_NCMOUSEMOVE) {
+        let grip = self.navigation.children.handles.get(&GRIP).copied();
+        if self.navigation.drag.is_some()
+            && (matches!(msg.message, WM_CANCELMODE | WM_CAPTURECHANGED)
+                || Some(unsafe { GetCapture() }) != grip)
+        {
+            self.navigation.stop_drag();
+            self.layout()?;
+        }
+        if matches!(msg.message, WM_MOUSEMOVE | WM_NCMOUSEMOVE)
+            || msg.message == WM_MOUSELEAVE && grip == Some(msg.hwnd)
+        {
             let hot =
-                unsafe { GetDlgCtrlID(msg.hwnd) } == i32::from(GRIP) && !self.navigation.drawer;
+                msg.message == WM_MOUSEMOVE && grip == Some(msg.hwnd) && !self.navigation.drawer;
             if hot != self.navigation.grip_hot {
                 self.navigation.grip_hot = hot;
                 if let Some(grip) = visible(self.window, GRIP)
-                    && !self.navigation.drag
+                    && self.navigation.drag.is_none()
                 {
                     unsafe {
+                        if hot && !cfg!(test) {
+                            let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: grip,
+                                ..Default::default()
+                            });
+                        }
                         SetWindowLongPtrW(grip, GWLP_USERDATA, if hot { 2 } else { 0 });
                         let _ = InvalidateRect(Some(grip), None, false);
                     }
@@ -1012,6 +1071,12 @@ impl Host {
                 return Ok(true);
             }
             if id == FILTER {
+                if key == VK_E && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+                    return Ok(false);
+                }
+                if key == VK_TAB {
+                    return Ok(unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0);
+                }
                 if key == VK_RETURN || key == VK_DOWN {
                     if let Some(&list) = nav.children.handles.get(&FILES) {
                         unsafe {
@@ -1036,9 +1101,15 @@ impl Host {
             }
         }
         if msg.message == WM_LBUTTONDOWN {
-            if id == GRIP && !nav.drawer {
-                nav.drag = true;
+            if grip == Some(msg.hwnd) && nav.tree.open && !nav.drawer {
+                let mut point = msg.pt;
                 unsafe {
+                    ScreenToClient(window, &mut point).ok()?;
+                    nav.drag = Some(TreeDrag {
+                        x: point.x,
+                        width: nav.tree.width.min(nav.max_width),
+                        dpi: nav.children.dpi,
+                    });
                     SetWindowLongPtrW(msg.hwnd, GWLP_USERDATA, 1);
                     let _ = InvalidateRect(Some(msg.hwnd), None, false);
                     SetCapture(msg.hwnd);
@@ -1060,19 +1131,23 @@ impl Host {
         if !matches!(msg.message, WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDOWN) {
             return Ok(false);
         }
-        if id == GRIP && !nav.drawer || nav.drag {
-            unsafe {
-                let _ = SetCursor(Some(LoadCursorW(None, IDC_SIZEWE)?));
+        if grip == Some(msg.hwnd) && !nav.drawer {
+            if !cfg!(test) {
+                unsafe {
+                    let _ = SetCursor(Some(LoadCursorW(None, IDC_SIZEWE)?));
+                }
             }
-            if nav.drag {
+            if let Some(drag) = nav.drag {
                 let mut local = msg.pt;
                 unsafe {
                     ScreenToClient(window, &mut local).ok()?;
                 }
-                nav.tree.width = (local.x * 96 / nav.children.dpi + 3).clamp(180, nav.max_width);
-                if msg.message == WM_LBUTTONUP || unsafe { GetCapture() } != msg.hwnd {
-                    nav.drag = false;
-                    let _ = unsafe { ReleaseCapture() };
+                let width = drag.width_at(local.x, nav.max_width);
+                if width != drag.width || nav.tree.width <= nav.max_width {
+                    nav.tree.width = width;
+                }
+                if msg.message == WM_LBUTTONUP {
+                    nav.stop_drag();
                     if !cfg!(test) {
                         registry::write(w!("TreeWidth"), nav.tree.width as u32);
                     }

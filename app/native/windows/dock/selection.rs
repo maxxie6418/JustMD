@@ -13,6 +13,7 @@ pub(super) struct Counter {
     span: Range<usize>,
     selected: usize,
     marked: bool,
+    extended: Option<Range<usize>>,
 }
 
 fn count(edit: HWND, span: Range<usize>) -> usize {
@@ -68,11 +69,20 @@ impl Counter {
         // Multi-cell gestures keep the native anchor fixed. The painted
         // rectangle can grow without changing either RichEdit endpoint.
         let cells = text::grid::selected(owner, span.clone());
-        if owner == self.owner && span == self.span && cells.is_none() && !self.marked {
+        let extended = view.extended_range();
+        if self.extended == extended
+            && owner == self.owner
+            && span == self.span
+            && cells.is_none()
+            && !self.marked
+        {
             return false;
         }
         self.marked = cells.is_some();
-        let selected = if let Some(cells) = cells {
+        self.extended = extended;
+        let selected = if let (Some(page), Some(range)) = (&view.page, &self.extended) {
+            page.selected_characters(range.clone())
+        } else if let Some(cells) = cells {
             cells
                 .blocks
                 .iter()

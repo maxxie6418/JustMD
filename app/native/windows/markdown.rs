@@ -24,6 +24,7 @@ pub fn target_at(elements: &Elements, pos: usize) -> Option<Target<'_>> {
         .map(|image| Target::Image(&image.target))
 }
 
+#[cfg(test)]
 pub fn code_at(elements: &Elements, pos: usize) -> Option<&str> {
     elements
         .code_blocks

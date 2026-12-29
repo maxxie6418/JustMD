@@ -390,7 +390,7 @@ impl super::View {
         at: usize,
     ) -> Option<String> {
         if !self.source() {
-            return crate::markdown::code_at(&doc.elements, at).map(str::to_owned);
+            return doc.code_contents(at).map(|c| c.into_owned());
         }
         let model = self.overlay.as_ref()?;
         if self.overlay_stale || self.composing() || !model.matches(&self.content().ok()?) {

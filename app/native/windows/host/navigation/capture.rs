@@ -154,7 +154,12 @@ fn save(target: &Path, width: i32, height: i32, bytes: &[u8]) {
     println!("Saved {}", target.display());
 }
 
-fn capture(host: &mut Host, width: i32, height: i32, output: &Path) -> Result<()> {
+pub(in crate::host) fn capture(
+    host: &mut Host,
+    width: i32,
+    height: i32,
+    output: &Path,
+) -> Result<()> {
     let window = host.window;
     unsafe {
         let dpi = GetDpiForWindow(window).max(96) as i32;

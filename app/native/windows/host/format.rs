@@ -3,6 +3,8 @@
 mod context;
 pub(super) mod emoji;
 pub(super) mod slash;
+#[cfg(test)]
+mod station;
 use super::*;
 use crate::toolbar::*;
 use justmd_native::commands::{self, Command, Edit};
@@ -22,6 +24,8 @@ fn choose_image(owner: HWND, doc: &std::path::Path) -> Result<Option<PathBuf>> {
         Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR,
         ..Default::default()
     };
+    #[cfg(test)]
+    station::image::prepare(&mut dialog, &mut path)?;
     unsafe {
         if !GetOpenFileNameW(&mut dialog).as_bool() {
             if CommDlgExtendedError().0 != 0 {

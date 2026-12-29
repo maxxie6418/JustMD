@@ -118,7 +118,14 @@ impl Offsets {
         .unwrap_or(0)
     }
 
-    fn source_position(&self, source: usize) -> usize {
+    #[cfg(windows)]
+    pub(crate) fn raw_position(&self, pos: usize) -> usize {
+        pos + self.breaks.as_ref().map_or(0, |indices| {
+            indices.partition_point(|&(_, control)| control <= pos as u32)
+        })
+    }
+
+    pub(crate) fn source_position(&self, source: usize) -> usize {
         source
             - self.breaks.as_ref().map_or(0, |indices| {
                 indices.partition_point(|&(raw, _)| raw <= source as u32)

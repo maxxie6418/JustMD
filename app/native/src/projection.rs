@@ -295,6 +295,26 @@ pub(super) fn with_headings(
     headings: &[crate::Heading],
     obsidian: bool,
 ) -> (String, Vec<Span>, Elements) {
+    render(source, attachments, base, headings, obsidian, None)
+}
+
+pub(super) fn with_page(
+    source: &str,
+    base: usize,
+    page: &crate::windowed::Page,
+    obsidian: bool,
+) -> (String, Vec<Span>, Elements) {
+    render(source, false, base, page.toc(), obsidian, Some(page))
+}
+
+fn render(
+    source: &str,
+    attachments: bool,
+    base: usize,
+    headings: &[crate::Heading],
+    obsidian: bool,
+    page: Option<&crate::windowed::Page>,
+) -> (String, Vec<Span>, Elements) {
     let mut out = Output {
         source,
         display: String::new(),
@@ -309,7 +329,9 @@ pub(super) fn with_headings(
     let mut row_end = 0;
     let mut literal_table = false;
     let mut remaining_cells = 65_536;
-    let mut table_number = 0;
+    // The schema numbers tables across the entire source. A continued
+    // table carries its header and retains its original ordinal.
+    let mut table_number = page.map_or(0, crate::windowed::Page::table_start);
     let mut cell_start = None;
     let mut code_start = (0, 0);
     let mut budget = crate::scene::Budget::default();
@@ -320,10 +342,13 @@ pub(super) fn with_headings(
     if obsidian {
         options |= Options::ENABLE_WIKILINKS;
     }
+    if page.is_some_and(|page| page.has_notes()) {
+        options |= Options::ENABLE_OLD_FOOTNOTES;
+    }
     let schemas = crate::table_schema::read(&source[..base]);
     let mut notes = std::collections::HashMap::<String, (usize, usize)>::new();
     let mut note_budget = 32_768usize;
-    if source[base..].contains("[^") {
+    if page.is_none() && source[base..].contains("[^") {
         // Count in citation order, even if a definition precedes its use.
         let mut nested = 0;
         for event in Parser::new_ext(&source[base..], options) {
@@ -344,11 +369,24 @@ pub(super) fn with_headings(
     }
     let mut seen = std::collections::HashMap::<usize, usize>::new();
     let mut citation_limit = 32_768 - note_budget;
-    let mut generated_budget = 2 * 1024 * 1024usize;
+    let mut generated_budget = if page.is_some() {
+        crate::windowed::TOC_BYTES
+    } else {
+        2 * 1024 * 1024usize
+    };
     let html = crate::inline::boundaries(source, base, options);
     let mut tags = Vec::new();
     let mut in_toc = false;
-    let parser = Parser::new_ext(&source[base..], options).into_offset_iter();
+    let fallback = page.map(|page| {
+        let mut remaining = 1024 * 1024usize;
+        move |link: pulldown_cmark::BrokenLink<'_>| {
+            let (url, title) = page.reference(&link.reference)?;
+            remaining = remaining.checked_sub(url.len() + title.len() + 1)?;
+            Some((url.as_str().into(), title.as_str().into()))
+        }
+    });
+    let parser = Parser::new_with_broken_link_callback(&source[base..], options, fallback)
+        .into_offset_iter();
     for (event, range) in crate::notes::ordered(parser, &notes) {
         let range = range.start + base..range.end + base;
         if in_toc {
@@ -398,7 +436,10 @@ pub(super) fn with_headings(
         }
         let pos = out.position();
         match event {
-            Event::Start(tag) => {
+            Event::Start(mut tag) => {
+                if let Some(page) = page {
+                    page.prefer_first_reference(&mut tag);
+                }
                 let old_style = style;
                 match tag {
                     Tag::Heading { level, .. } => style |= level as u32,
@@ -427,7 +468,11 @@ pub(super) fn with_headings(
                     Tag::FootnoteDefinition(label) => {
                         let start = range.start;
                         let marker = source[range].find("]:").map_or(0, |n| n + 2);
-                        if let Some(&(id, count)) = notes.get(&label.to_lowercase())
+                        let definition = match page {
+                            Some(page) => page.definition(&label, start),
+                            None => notes.get(&label.to_lowercase()).copied(),
+                        };
+                        if let Some((id, count)) = definition
                             && !out.elements.notes.contains_key(&format!("#^note-{id}"))
                         {
                             out.elements
@@ -451,6 +496,13 @@ pub(super) fn with_headings(
                                 });
                             }
                             out.append(" ", style, anchor.end..anchor.end);
+                        } else if page.is_some() && marker > 0 {
+                            out.append(
+                                &source[start..start + marker],
+                                style,
+                                start..start + marker,
+                            );
+                            out.append(" ", style, start + marker..start + marker);
                         } else {
                             out.append(&format!("[{label}] "), style, start..start + marker);
                         }
@@ -722,7 +774,9 @@ pub(super) fn with_headings(
             }
             Event::Code(text) => out.inline_code(&text, style, range),
             Event::FootnoteReference(label) => {
-                if citation_limit > 0
+                let citation = if let Some(page) = page {
+                    page.citation(&label, range.start)
+                } else if citation_limit > 0
                     && image_depth == 0
                     && style & LINK == 0
                     && let Some(&(id, _)) = notes.get(&label.to_lowercase())
@@ -730,6 +784,14 @@ pub(super) fn with_headings(
                     citation_limit -= 1;
                     let n = seen.entry(id).or_default();
                     *n += 1;
+                    Some((id, *n))
+                } else {
+                    None
+                };
+                if image_depth == 0
+                    && style & LINK == 0
+                    && let Some((id, n)) = citation
+                {
                     out.elements.notes.insert(format!("#^back-{id}-{n}"), pos);
                     out.append(&format!("[{id}]"), style | LINK | REFERENCE, range);
                     out.elements.links.push(Link {
@@ -737,6 +799,8 @@ pub(super) fn with_headings(
                         target: format!("#^note-{id}"),
                         title: "查看脚注".into(),
                     });
+                } else if page.is_some() {
+                    out.append(&source[range.clone()], style, range);
                 } else {
                     out.append(&format!("[{label}]"), style, range);
                 }

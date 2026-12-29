@@ -1192,7 +1192,7 @@ impl Dock {
                 return true;
             }
             if key == VK_TAB && !ctrl {
-                if text::reader(self.window).ok() == Some(focused) {
+                if focused == self.window || text::reader(self.window).ok() == Some(focused) {
                     return true;
                 }
                 let mut buttons = vec![];

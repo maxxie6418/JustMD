@@ -855,8 +855,24 @@ impl Host {
     }
 
     pub(super) fn table_message(&mut self, msg: &MSG) -> Result<bool> {
+        let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) < 0 };
+        self.table_input(msg, down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU))
+    }
+
+    fn table_input(&mut self, msg: &MSG, ctrl: bool, shift: bool, alt: bool) -> Result<bool> {
         if viewer::dispatch(msg) {
             return Ok(true);
+        }
+        // F10 navigates the title bar without moving focus off RichEdit.
+        // An active menu or panel must receive Tab before the selected cell.
+        if msg.message == WM_KEYDOWN
+            && !ctrl
+            && !alt
+            && msg.wParam.0 == usize::from(VK_TAB.0)
+            && self.table_editor.is_none()
+            && self.navigation_keyboard_active()
+        {
+            return Ok(false);
         }
         let painted = if matches!(
             msg.message,
@@ -975,10 +991,6 @@ impl Host {
         if handles::message(self, msg)? {
             return Ok(true);
         }
-        let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) < 0 };
-        let ctrl = down(VK_CONTROL);
-        let shift = down(VK_SHIFT);
-        let alt = down(VK_MENU);
         let key = VIRTUAL_KEY(msg.wParam.0 as u16);
         if msg.message == WM_KEYDOWN
             && ctrl
@@ -1324,6 +1336,69 @@ pub(super) fn check(window: HWND, path: &std::path::Path) -> Result<()> {
         example.replace('\n', "\r\n")
     );
     Ok(())
+}
+
+#[cfg(test)]
+impl Host {
+    pub(super) fn check_table_tab(&mut self) -> Result<()> {
+        let handle = self.view.as_ref().unwrap().handle();
+        let msg = |hwnd, key: VIRTUAL_KEY| MSG {
+            hwnd,
+            message: WM_KEYDOWN,
+            wParam: WPARAM(usize::from(key.0)),
+            ..Default::default()
+        };
+        let assert_cell = |host: &Host, row: usize, col: usize| -> Result<()> {
+            let view = host.view.as_ref().unwrap();
+            let cell = grid::cell(&view.content()?, 0, row, col).unwrap();
+            assert_eq!(view.selection(), cell.range);
+            Ok(())
+        };
+        let tab = msg(handle, VK_TAB);
+        assert_cell(self, 1, 0)?;
+        assert!(!self.table_input(&tab, true, false, false)?);
+        assert!(!self.table_input(&tab, false, false, true)?);
+        assert!(self.table_input(&tab, false, true, false)?);
+        assert_cell(self, 1, 0)?;
+        assert!(self.editor_message(&msg(handle, VK_F2))?);
+        let input = self.table_editor.as_ref().unwrap().input;
+        unsafe {
+            SetWindowTextW(input, w!("改后🌊"))?;
+        }
+        assert!(self.editor_message(&msg(input, VK_TAB))?);
+        assert!(self.table_editor.is_none());
+        self.edited(None)?;
+        assert_cell(self, 1, 1)?;
+        let view = self.view.as_ref().unwrap();
+        assert_eq!(
+            grid::cell(&view.content()?, 0, 1, 0).unwrap().text,
+            "改后🌊"
+        );
+        assert!(self.editor_message(&msg(handle, VK_F2))?);
+        let input = self.table_editor.as_ref().unwrap().input;
+        assert!(self.table_input(&msg(input, VK_TAB), false, true, false)?);
+        self.edited(None)?;
+        assert_cell(self, 1, 0)?;
+        for (row, col) in [(1, 1), (2, 0), (2, 1), (2, 1)] {
+            assert!(self.editor_message(&tab)?);
+            assert_cell(self, row, col)?;
+        }
+        for (row, col) in [(2, 0), (1, 1), (1, 0), (1, 0)] {
+            assert!(self.table_input(&tab, false, true, false)?);
+            assert_cell(self, row, col)?;
+        }
+        // Ctrl+E commits the text first and must still reach the accelerator.
+        assert!(self.editor_message(&msg(handle, VK_F2))?);
+        let input = self.table_editor.as_ref().unwrap().input;
+        unsafe {
+            SetWindowTextW(input, w!("确认🌊"))?;
+        }
+        assert!(!self.table_input(&msg(input, VK_E), true, false, false)?);
+        assert!(self.table_editor.is_none());
+        self.edited(None)?;
+        assert!(self.view.as_ref().unwrap().content()?.contains("确认🌊"));
+        Ok(())
+    }
 }
 
 #[cfg(test)]

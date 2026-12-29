@@ -139,22 +139,21 @@ fn progressive_first_page_cannot_be_saved_and_preserves_selection() -> Result<()
 }
 
 #[test]
-#[ignore = "larger Windows RichEdit controls and 100 MiB limit check"]
+#[ignore = "progressive opening and oversize guard"]
 fn progressive_sizes() -> Result<()> {
     for count in [89, 908, 9071] {
         progressive_sample(count)?;
     }
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("100MiB.md");
+    let path = dir.path().join("oversize.md");
     fs::File::create(&path)
         .unwrap()
-        .set_len(100 * 1024 * 1024)
+        .set_len(justmd_native::windowed::READ_LIMIT + 1)
         .unwrap();
-    let failure = ReadingDocument::open_progressive(&path, |_| panic!("partial oversized open"))
+    let failure = ReadingDocument::open_windowed(&path, true, |_| panic!("partial oversized open"))
         .err()
         .unwrap();
-    assert!(failure.contains("16 MiB"));
-    println!("100 MiB: {failure}");
+    assert!(failure.contains("128 MiB"));
     Ok(())
 }
 
@@ -191,8 +190,12 @@ fn progressive_sample(count: usize) -> Result<()> {
         let full = start.elapsed();
         let view = host.view.as_ref().unwrap();
         assert!(host.first_page.is_none() && !view.editable);
-        assert!(view.content()?.contains("完结"));
         assert_eq!(view.selection(), 12..18);
+        if host.reader.current().unwrap().page().is_some() {
+            assert!(view.len().unwrap() < 75_000);
+            host.shift_page(view.handle().0 as usize, 1_000_000)?;
+        }
+        assert!(host.view.as_ref().unwrap().content()?.contains("完结"));
         assert_eq!(host.reader.current().unwrap().source(), sample);
         println!(
             "{} bytes, hidden RichEdit first {first:?}, full {full:?}",

@@ -16,6 +16,7 @@ pub(crate) mod custom;
 mod dividers;
 pub(crate) mod grid;
 mod instant;
+mod paging;
 pub(crate) const CUSTOM_STYLE: u16 = 381;
 pub(crate) use canvas::{PAPER, canvas_command, paper, release_strip};
 pub(crate) mod syntax;
@@ -380,6 +381,38 @@ fn cjk_ranges(text: &[u16], start: usize) -> impl Iterator<Item = Range<usize>> 
         })
 }
 
+// Keep joined emoji, modifiers, keycaps and flag sequences in one shaping
+// run. Text symbols (including task boxes) retain the author's typeface.
+fn emoji_ranges(display: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    static EMOJI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?:(?:[#*0-9]\x{fe0f}?\x{20e3}|\p{Emoji}\x{fe0f}|\p{Emoji_Presentation})",
+            r"(?:\x{200d}\p{Emoji}\x{fe0f}?|[\x{e0020}-\x{e007f}])*)+"
+        ))
+        .expect("valid emoji presentation pattern")
+    });
+    let (mut byte, mut unit) = (0, 0);
+    EMOJI.find_iter(display).map(move |m| {
+        let start = unit + display[byte..m.start()].encode_utf16().count();
+        byte = m.end();
+        unit = start + m.as_str().encode_utf16().count();
+        start..unit
+    })
+}
+
+#[test]
+fn emoji_font_runs_preserve_utf16_positions_and_neighbouring_text() {
+    let sample = "唯一终点 🔭 记录完成\n𠀀☐☑©✌️👩🏽‍💻☀️ 1️⃣";
+    let units: Vec<_> = sample.encode_utf16().collect();
+    let ranges: Vec<_> = emoji_ranges(sample).collect();
+    assert_eq!(ranges[0], 5..7);
+    let runs: Vec<_> = ranges
+        .into_iter()
+        .map(|r| String::from_utf16(&units[r]).unwrap())
+        .collect();
+    assert_eq!(runs, ["🔭", "✌️👩🏽‍💻☀️", "1️⃣"]);
+}
+
 // The automatic keyboard font mapper can override an explicit ZCOOL run.
 // Preserve all other language options and the control's original default.
 fn configure_fonts(edit: HWND, typography: Typography, auto: isize) {
@@ -571,6 +604,22 @@ fn decorate(
         select(edit, range);
         format(edit, SCF_SELECTION, &link)?;
     }
+    // An explicit CJK face can suppress RichEdit's default emoji fallback.
+    // Apply only the face, after all other runs, so selected text and
+    // printing use the same glyphs even without the DirectWrite overlay.
+    let mut emoji = style(0, palette, typography);
+    emoji.Base.dwMask = CFM_FACE;
+    emoji.Base.szFaceName.fill(0);
+    for (unit, slot) in "Segoe UI Emoji"
+        .encode_utf16()
+        .zip(&mut emoji.Base.szFaceName)
+    {
+        *slot = unit;
+    }
+    for range in emoji_ranges(&doc.display) {
+        select(edit, &range);
+        format(edit, SCF_SELECTION, &emoji)?;
+    }
     let mask = send(edit, EM_GETEVENTMASK, 0, 0);
     send(
         edit,
@@ -638,9 +687,16 @@ pub struct Bookmark {
     pub source: bool,
     pub(crate) top: usize,
     pub(crate) selection: Range<usize>,
+    extended: Option<Range<usize>>,
 }
 
+type PagingSelection = Rc<std::cell::RefCell<Option<(Range<usize>, Range<usize>)>>>;
 pub struct View {
+    pub(crate) page: Option<justmd_native::windowed::Page>,
+    pub(crate) obsidian: bool,
+    pub(crate) pending_hit: std::cell::Cell<Option<Range<usize>>>,
+    pub(crate) search_origin: std::cell::Cell<Option<Range<usize>>>,
+    pub(crate) carried: PagingSelection,
     edit: HWND,
     offsets: Offsets,
     rules: Rc<dividers::Rules>,
@@ -675,6 +731,7 @@ impl View {
             source: self.offsets.source(),
             top: self.first_char(),
             selection: self.selection(),
+            extended: self.extended_range(),
         }
     }
 
@@ -690,6 +747,11 @@ impl View {
             mark.top.min(len),
             mark.selection.start.min(len)..mark.selection.end.min(len),
         );
+        if view.page.is_some()
+            && let Some(all) = &mark.extended
+        {
+            view.carried.replace(Some((view.selection(), all.clone())));
+        }
         Ok(view)
     }
 
@@ -717,6 +779,9 @@ impl View {
         prefs: Preferences,
         screen: bool,
     ) -> Result<Self> {
+        if doc.page().is_some() && (source || !screen) {
+            return Err(Error::new(E_FAIL, "分段视图不能直接编辑或打印。"));
+        }
         // Keep the current control alive and visible until its replacement is ready.
         let edit = unsafe {
             CreateWindowExW(
@@ -753,6 +818,11 @@ impl View {
             Ok((offsets, grids)) => {
                 send(edit, EM_SETZOOM, prefs.size as usize, 15);
                 let mut view = Self {
+                    page: doc.page().cloned(),
+                    obsidian: doc.obsidian(),
+                    pending_hit: Default::default(),
+                    search_origin: Default::default(),
+                    carried: Default::default(),
                     edit,
                     offsets,
                     rules: dividers::Rules::attach(
@@ -768,7 +838,11 @@ impl View {
                     editable: false,
                     dirty: false,
                     characters: doc.characters(),
-                    protection_status: "",
+                    protection_status: if doc.page().is_some_and(|p| !p.can_edit()) {
+                        "大文档 · 只读"
+                    } else {
+                        ""
+                    },
                     palette: prefs.theme.palette(system_dark),
                     typography: prefs.typography(),
                     styles: custom::resolved(),
@@ -779,6 +853,9 @@ impl View {
                 };
                 if screen {
                     canvas::attach(edit, doc, source, prefs)?;
+                    if view.page.is_some() {
+                        canvas::bind_selection(edit, Rc::clone(&view.carried));
+                    }
                 }
                 view.reflow(prefs.size);
                 if source {
@@ -859,9 +936,10 @@ impl View {
             if !cfg!(test) && !IsWindowVisible(parent).as_bool() {
                 crate::host::placement::show(parent);
             }
-            // A hidden owner has no keyboard target yet. Taking focus here
-            // starts a TSF/IME session for every background document.
-            if IsWindowVisible(parent).as_bool() {
+            // Replacing a background view must never activate its window.
+            // On a non-input desktop SetFocus can also block for two seconds
+            // while waiting for activation. WM_SETFOCUS handles a later visit.
+            if IsWindowVisible(parent).as_bool() && GetActiveWindow() == parent {
                 // A passive reading surface has no insertion point. Keyboard
                 // navigation is forwarded by the owner until a mouse selection.
                 let _ = SetFocus(Some(if self.source() { self.edit } else { parent }));
@@ -1192,6 +1270,7 @@ impl View {
         view.protection_status = self.protection_status;
         let shown = self.selection();
         view.restore(self.first_char(), shown.clone());
+        view.carried.replace(self.carried.borrow().clone());
         if let Some(exact) = PreviewSelection::observe(self.edit.0 as usize, &shown) {
             view.remember_selection(shown, exact);
         }
@@ -1261,6 +1340,7 @@ impl View {
     }
 
     pub fn set_selection(&self, range: Range<usize>) {
+        self.carried.replace(None);
         grid::unmark(self.edit);
         PreviewSelection::observe(self.edit.0 as usize, &range);
         if self.instant() && !self.composing() {
@@ -1282,9 +1362,17 @@ impl View {
     pub fn select_all(&self) {
         PreviewSelection::forget(self.edit.0 as usize);
         send(self.edit, EM_SETSEL, 0, -1);
+        if let Some(page) = &self.page {
+            self.carried
+                .replace(Some((self.selection(), 0..page.text().len())));
+        }
     }
 
     pub fn copy(&self) {
+        if let Some(text) = self.carried_text() {
+            let _ = copy_source(self.edit, &text);
+            return;
+        }
         send(self.edit, WM_COPY, 0, 0);
     }
 

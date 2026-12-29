@@ -23,6 +23,61 @@ pub(super) fn type_menu(host: &Host, row: usize, anchor: POINT) -> Result<u16> {
 }
 pub(super) use draw::paint;
 
+// Optional native integration checks run only in verify_secondary.py's
+// non-input desktop. A copied screen rectangle alone cannot authorize them.
+#[cfg(test)]
+pub(in crate::host) fn isolated_area(switch: &str) -> Option<RECT> {
+    if std::env::var(switch).as_deref() != Ok("1") {
+        eprintln!("Skipped. To opt in set {switch}=1 and use verify_secondary.py.");
+        return None;
+    }
+    Some(verification_area())
+}
+
+#[cfg(test)]
+pub(in crate::host) fn verification_area() -> RECT {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetThreadDesktop(thread: u32) -> HANDLE;
+        fn GetUserObjectInformationW(
+            handle: HANDLE,
+            index: i32,
+            output: *mut std::ffi::c_void,
+            size: u32,
+            needed: *mut u32,
+        ) -> i32;
+    }
+    let area =
+        crate::host::test_area().expect("Run this isolated check through verify_secondary.py");
+    let mut name = [0u16; 128];
+    const UOI_NAME: i32 = 2;
+    unsafe {
+        let thread = windows::Win32::System::Threading::GetCurrentThreadId();
+        let desktop = GetThreadDesktop(thread);
+        assert!(!desktop.is_invalid());
+        let mut needed = 0;
+        assert_ne!(
+            GetUserObjectInformationW(
+                desktop,
+                UOI_NAME,
+                name.as_mut_ptr().cast(),
+                size_of_val(&name) as u32,
+                &mut needed
+            ),
+            0
+        );
+    }
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    let label = String::from_utf16_lossy(&name[..len]);
+    assert!(
+        label
+            .strip_prefix("JustMDValidation_")
+            .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit())),
+        "A private validation desktop is required"
+    );
+    area
+}
+
 pub(super) fn application_icon() -> HICON {
     static ICON: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     HICON(*ICON.get_or_init(|| unsafe {
@@ -268,7 +323,9 @@ impl Row {
         self.part(right, focus, Some(Command(FOCUS)), "", "enter-focus", 16)
             .active = host.focused;
         let note = view.protection_status;
-        let status = if note.contains("失败") {
+        let status = if note == "大文档 · 只读" {
+            "只读"
+        } else if note.contains("失败") {
             "保存失败"
         } else if note.contains("暂停") {
             "自动保存已暂停"
@@ -304,7 +361,7 @@ impl Row {
                 "status",
                 6,
             )
-            .dirty = view.dirty || !note.is_empty();
+            .dirty = view.dirty || !note.is_empty() && note != "大文档 · 只读";
         }
         if host.multiple {
             let list = (right - x).clamp(12, 24);

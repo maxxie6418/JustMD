@@ -61,6 +61,23 @@ impl Reader {
         self.active.as_ref()
     }
 
+    /// Swap only the bounded projection. Navigation indices, the open ticket
+    /// and the active file identity must survive a window change.
+    pub fn move_window(&mut self, mut next: ReadingDocument) -> bool {
+        let Some(old) = &mut self.active else {
+            return false;
+        };
+        if !old
+            .page()
+            .zip(next.page())
+            .is_some_and(|(a, b)| a.same_book(b))
+        {
+            return false;
+        }
+        next.headings = std::mem::take(&mut old.headings);
+        self.active = Some(next);
+        true
+    }
     pub fn set_obsidian(&mut self, enabled: bool) {
         if let Some(doc) = self.active.as_mut() {
             doc.set_obsidian(enabled);

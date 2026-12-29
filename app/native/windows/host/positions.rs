@@ -82,12 +82,15 @@ pub(super) fn has_offset(path: &Path) -> bool {
 pub(super) fn instant(path: &Path) -> bool {
     find(path).map_or_else(|| last_editor() == INSTANT, |v| v[3] & 1 != 0)
 }
-pub(super) fn resume(doc: &ReadingDocument) -> Option<usize> {
+pub(super) fn resume_byte(doc: &ReadingDocument) -> Option<usize> {
     let [_, revision, byte, _] = find(doc.path())?;
     if revision != doc.revision {
         return None;
     }
-    doc.display_offset(usize::try_from(byte).ok()?)
+    usize::try_from(byte).ok()
+}
+pub(super) fn resume(doc: &ReadingDocument) -> Option<usize> {
+    doc.local_display(resume_byte(doc)?)
 }
 
 // Old entries used bit 0 for the last editor only. A path with no explicit
@@ -127,7 +130,7 @@ pub(super) fn opening(path: &Path) -> u16 {
 }
 
 fn remember(doc: &ReadingDocument, revision: u64, top: usize, mode: Option<bool>) {
-    let Some(byte) = doc.source_offset(top) else {
+    let Some(byte) = doc.full_byte(top, false) else {
         return;
     };
     let key = id(doc.path());
@@ -140,7 +143,11 @@ fn remember(doc: &ReadingDocument, revision: u64, top: usize, mode: Option<bool>
     slots[0] = [
         key,
         revision,
-        if top == 0 { 0 } else { byte as u64 },
+        if top == 0 && doc.page().is_none_or(|p| p.range().start == 0) {
+            0
+        } else {
+            byte as u64
+        },
         (previous & !1) | u64::from(instant),
     ];
     write(slots);

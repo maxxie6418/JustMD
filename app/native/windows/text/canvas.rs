@@ -172,11 +172,15 @@ enum Drag {
     Scroll(i32, i32),
 }
 struct Canvas {
+    page: Option<justmd_native::windowed::Page>,
+    seek: Cell<Option<i32>>,
+    wheel: Cell<i32>,
+    selection: RefCell<Option<PagingSelection>>,
     palette: Cell<Palette>,
     size: Cell<u32>,
     source: bool,
     drag: Cell<Option<Drag>>,
-    hover: Cell<bool>,
+    hover: Cell<i32>,
     marks: RefCell<Vec<(usize, Mark)>>,
     media: RefCell<media::Objects>,
     typeface: lettering::Lettering,
@@ -245,6 +249,10 @@ pub(super) fn attach(
         );
     }
     let data = Canvas {
+        page: doc.page().cloned(),
+        seek: Cell::new(None),
+        wheel: Cell::new(0),
+        selection: RefCell::new(None),
         code: code::Blocks::new(doc, source),
         typeface,
         editing: Cell::new(false),
@@ -253,7 +261,7 @@ pub(super) fn attach(
         size: Cell::new(prefs.size),
         source,
         drag: Cell::new(None),
-        hover: Cell::new(false),
+        hover: Cell::new(0),
         marks: RefCell::new(marks),
         media: RefCell::new(media::Objects::new(doc, source, palette)),
     };
@@ -418,6 +426,27 @@ fn scroll(edit: HWND) -> (i32, i32) {
 }
 
 impl Canvas {
+    fn page_scroll(&self, offset: i32, total: i32, viewport: i32) -> (i32, i32) {
+        let Some(page) = &self.page else {
+            return (offset, total);
+        };
+        // The thumb represents the whole document. Only the local window
+        // needs real line heights from the text engine.
+        let range = page.range();
+        let start = page.fraction(range.start);
+        let end = page.fraction(range.end);
+        let all = (total as f64 / (end - start).max(0.000001))
+            .clamp(viewport as f64 + 1., i32::MAX as f64) as i32;
+        let maximum = all - viewport;
+        let pos = if let Some(drag) = self.seek.get() {
+            (drag as i64 * maximum as i64 / 1_000_000) as i32
+        } else {
+            ((start * all as f64) as i32)
+                .saturating_add(offset)
+                .clamp(0, maximum)
+        };
+        (pos, all)
+    }
     fn paint(&self, edit: HWND, dc: HDC) {
         let p = self.palette.get();
         let body = column(edit);
@@ -434,6 +463,18 @@ impl Canvas {
         let top = px(host::navigation::bar_height(unsafe {
             GetParent(edit).unwrap_or_default()
         }));
+        // RichEdit can paint the last visible line below EM_GETRECT.
+        // Clear only its overflow, before the paper edge and desk are
+        // painted. The selection and text below share the same clip.
+        fill(
+            dc,
+            RECT {
+                top: body.bottom,
+                bottom: client.bottom,
+                ..body
+            },
+            p.background,
+        );
         if paper() || matches!(host::navigation::ui_style(), 1 | 7) {
             let l = a.edge;
             let r = a.end;
@@ -548,11 +589,22 @@ impl Canvas {
                 );
             }
         }
-        if self.hover.get() || matches!(self.drag.get(), Some(Drag::Width(..))) {
-            for x in [a.edge, a.end - 1] {
+        let dragging_width = matches!(self.drag.get(), Some(Drag::Width(..)));
+        if self.hover.get() != 0 || dragging_width {
+            let intensity = if dragging_width { 117 } else { 77 };
+            let backdrop = if paper() || matches!(host::navigation::ui_style(), 1 | 2 | 7) {
+                p.separator
+            } else {
+                p.background
+            };
+            let guide = |alpha| crate::toolbar::icons::mix(backdrop, p.accent, alpha);
+            for (side, x) in [(-1, a.edge), (1, a.end - 1)] {
+                if !dragging_width && self.hover.get() != side {
+                    continue;
+                }
                 let t = body.top - px(16);
                 let b = body.bottom;
-                let fade = px(70).min((b - t) / 2).max(1);
+                let fade = px(48).min((b - t) * 18 / 100).max(1);
                 fill(
                     dc,
                     RECT {
@@ -561,14 +613,10 @@ impl Canvas {
                         right: x + 1,
                         bottom: b - fade,
                     },
-                    p.separator,
+                    guide(intensity),
                 );
                 for d in 0..fade {
-                    let color = crate::toolbar::icons::mix(
-                        p.background,
-                        p.separator,
-                        (255 * d / fade) as u32,
-                    );
+                    let color = guide(intensity * d as u32 / fade as u32);
                     for y in [t + d, b - d - 1] {
                         fill(
                             dc,
@@ -583,7 +631,7 @@ impl Canvas {
                     }
                 }
             }
-            if matches!(self.drag.get(), Some(Drag::Width(..))) {
+            if dragging_width {
                 let mut label = format!("{} px", (a.end - a.edge) * 96 / dpi)
                     .encode_utf16()
                     .collect::<Vec<_>>();
@@ -608,6 +656,7 @@ impl Canvas {
             }
         }
         let viewport = (body.bottom - body.top).max(1);
+        let (offset, total) = self.page_scroll(offset, total, viewport);
         if total > viewport {
             let track = client.bottom - top;
             let height =
@@ -1064,6 +1113,24 @@ impl Canvas {
     }
 }
 
+pub(super) fn bind_selection(edit: HWND, selection: PagingSelection) {
+    if let Some(canvas) = view(edit) {
+        canvas.selection.replace(Some(selection));
+    }
+}
+fn page_message(edit: HWND, request: isize) {
+    unsafe {
+        if let Ok(parent) = GetParent(edit) {
+            let _ = PostMessageW(
+                Some(parent),
+                host::PAGE_SCROLL,
+                WPARAM(edit.0 as usize),
+                LPARAM(request),
+            );
+        }
+    }
+}
+
 unsafe extern "system" fn proc(
     edit: HWND,
     msg: u32,
@@ -1080,6 +1147,99 @@ unsafe extern "system" fn proc(
         let Some(data) = view(edit) else {
             return DefSubclassProc(edit, msg, w, l);
         };
+        // Our paper has no WS_VSCROLL. A wheel detent must still scroll
+        // a read-only story, even if Windows does not move the native caret.
+        // Preserve high-resolution wheel deltas and the system line count.
+        if !data.source && msg == WM_MOUSEWHEEL && w.0 & 12 == 0 {
+            let mut lines = 3u32;
+            let _ = SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                Some((&raw mut lines).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+            let delta = (w.0 >> 16) as i16 as i32;
+            let step = if lines == u32::MAX {
+                1
+            } else {
+                lines.min(100) as i32
+            };
+            let ticks = data.wheel.get() - delta * step;
+            data.wheel.set(ticks % 120);
+            let amount = ticks / 120;
+            if amount != 0 {
+                if lines == u32::MAX {
+                    send(
+                        edit,
+                        WM_VSCROLL,
+                        if amount < 0 {
+                            SB_PAGEUP.0
+                        } else {
+                            SB_PAGEDOWN.0
+                        } as usize,
+                        0,
+                    );
+                } else {
+                    send(edit, EM_LINESCROLL, 0, amount as isize);
+                }
+                let _ = InvalidateRect(Some(edit), None, false);
+                if data.page.is_some() {
+                    page_message(edit, -1);
+                }
+            }
+            return LRESULT(0);
+        }
+        if data.page.is_some() {
+            if msg == WM_LBUTTONDOWN && w.0 & 4 != 0 {
+                let p = POINT {
+                    x: l.0 as i16 as i32,
+                    y: (l.0 >> 16) as i16 as i32,
+                };
+                let at = send(
+                    edit,
+                    windows::Win32::UI::Controls::EM_CHARFROMPOS,
+                    0,
+                    (&raw const p) as isize,
+                );
+                if at >= 0
+                    && let Ok(parent) = GetParent(edit)
+                {
+                    let _ = PostMessageW(
+                        Some(parent),
+                        host::PAGE_SELECT,
+                        WPARAM(edit.0 as usize),
+                        LPARAM(at),
+                    );
+                    return LRESULT(0);
+                }
+            }
+            if (matches!(
+                msg,
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | EM_SETSEL | EM_EXSETSEL
+            ) || msg == WM_KEYDOWN
+                && matches!(w.0, 0x21..=0x28)
+                && GetKeyState(VK_SHIFT.0 as i32) < 0)
+                && let Some(selection) = data.selection.borrow().as_ref()
+            {
+                selection.replace(None);
+            }
+            if msg == WM_KEYDOWN
+                && matches!(w.0, 0x23 | 0x24)
+                && GetKeyState(VK_SHIFT.0 as i32) >= 0
+            {
+                page_message(edit, if w.0 == 0x23 { 1_000_000 } else { 0 });
+                return LRESULT(0);
+            }
+            if matches!(msg, WM_MOUSEWHEEL | WM_VSCROLL)
+                || msg == WM_KEYDOWN && matches!(w.0, 0x21..=0x28)
+            {
+                let result = DefSubclassProc(edit, msg, w, l);
+                if IsWindow(Some(edit)).as_bool() {
+                    page_message(edit, -1);
+                }
+                return result;
+            }
+        }
         match msg {
             WM_PAINT | WM_PRINTCLIENT | WM_PRINT => {
                 let result = DefSubclassProc(edit, msg, w, l);
@@ -1103,6 +1263,11 @@ unsafe extern "system" fn proc(
                 let _ = DestroyCaret();
                 return r;
             }
+            windows::Win32::UI::Controls::WM_MOUSELEAVE => {
+                if data.hover.replace(0) != 0 {
+                    let _ = InvalidateRect(Some(edit), None, false);
+                }
+            }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => {
                 let point = POINT {
                     x: l.0 as i16 as i32,
@@ -1111,13 +1276,31 @@ unsafe extern "system" fn proc(
                 let a = bounds(edit);
                 let dpi = GetDpiForWindow(edit).max(1) as i32;
                 let parent = GetParent(edit).unwrap_or_default();
-                let near = (point.x - a.edge).abs().min((point.x - a.end).abs()) <= 6 * dpi / 96;
-                if data.hover.replace(near) != near {
+                let near = (point.x - a.edge).abs().min((point.x - a.end).abs()) <= 8 * dpi / 96;
+                let side = if !near {
+                    0
+                } else if point.x < a.left {
+                    -1
+                } else {
+                    1
+                };
+                if data.hover.replace(side) != side {
+                    if near && !cfg!(test) {
+                        let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: edit,
+                            ..Default::default()
+                        });
+                    }
                     let _ = InvalidateRect(Some(edit), None, false);
                 }
                 if let Some(drag) = data.drag.get() {
                     if msg == WM_LBUTTONUP {
                         data.drag.set(None);
+                        if let Some(fraction) = data.seek.take() {
+                            page_message(edit, fraction as isize);
+                        }
                         let _ = ReleaseCapture();
                         let _ = InvalidateRect(Some(edit), None, true);
                     } else if msg == WM_MOUSEMOVE {
@@ -1129,10 +1312,22 @@ unsafe extern "system" fn proc(
                                     Some(parent),
                                     host::COMMAND,
                                     WPARAM(RESIZE as usize),
-                                    LPARAM((size * 96 / dpi) as isize),
+                                    LPARAM(((size * 96 + dpi / 2) / dpi) as isize),
                                 );
                             }
                             Drag::Scroll(start, at) => {
+                                if data.page.is_some() {
+                                    let bar = host::navigation::bar_height(parent) * dpi / 96;
+                                    let travel = (client(edit).bottom - bar - 24 * dpi / 96).max(1);
+                                    data.seek.set(Some(
+                                        (at as i64
+                                            + (point.y - start) as i64 * 1_000_000 / travel as i64)
+                                            .clamp(0, 1_000_000)
+                                            as i32,
+                                    ));
+                                    let _ = InvalidateRect(Some(edit), None, false);
+                                    return LRESULT(0);
+                                }
                                 let (_, total) = scroll(edit);
                                 let mut pos = POINT {
                                     x: 0,
@@ -1150,7 +1345,9 @@ unsafe extern "system" fn proc(
                     return LRESULT(0);
                 }
                 if near && GetCapture().is_invalid() {
-                    if let Ok(cursor) = LoadCursorW(None, IDC_SIZEWE) {
+                    if !cfg!(test)
+                        && let Ok(cursor) = LoadCursorW(None, IDC_SIZEWE)
+                    {
                         SetCursor(Some(cursor));
                     }
                     if msg == WM_LBUTTONDBLCLK {
@@ -1161,17 +1358,24 @@ unsafe extern "system" fn proc(
                             LPARAM(-1),
                         );
                     } else if msg == WM_LBUTTONDOWN {
-                        data.drag.set(Some(Drag::Width(
-                            point.x,
-                            a.end - a.edge,
-                            if point.x < a.left { -1 } else { 1 },
-                        )));
+                        data.drag
+                            .set(Some(Drag::Width(point.x, a.end - a.edge, side)));
+                        let _ = InvalidateRect(Some(edit), None, false);
                         SetCapture(edit);
                     }
                     return LRESULT(0);
                 }
                 if msg == WM_LBUTTONDOWN && point.x >= client(edit).right - 8 * dpi / 96 {
-                    data.drag.set(Some(Drag::Scroll(point.y, scroll(edit).0)));
+                    let (offset, total) = scroll(edit);
+                    let at = if data.page.is_some() {
+                        let r = column(edit);
+                        let h = (r.bottom - r.top).max(1);
+                        let (p, t) = data.page_scroll(offset, total, h);
+                        (p as i64 * 1_000_000 / (t - h).max(1) as i64) as i32
+                    } else {
+                        offset
+                    };
+                    data.drag.set(Some(Drag::Scroll(point.y, at)));
                     SetCapture(edit);
                     return LRESULT(0);
                 }
@@ -1227,6 +1431,7 @@ unsafe extern "system" fn proc(
                 }
             }
             WM_CAPTURECHANGED => {
+                data.seek.set(None);
                 data.drag.set(None);
             }
             _ => {}

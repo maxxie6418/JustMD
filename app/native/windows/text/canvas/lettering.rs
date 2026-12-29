@@ -9,6 +9,9 @@ use windows::Win32::Graphics::{
 };
 use windows::Win32::UI::Controls::{EM_GETLINECOUNT, EM_LINELENGTH};
 
+#[cfg(test)]
+mod tests;
+
 struct Surface {
     target: ID2D1DCRenderTarget,
     fonts: IDWriteFactory,
@@ -90,10 +93,9 @@ impl Surface {
             Ok(surface)
         }
     }
-    fn render(&self, dc: HDC, p: Palette, lines: &[Line]) -> Result<()> {
+    fn render(&self, edit: HWND, dc: HDC, p: Palette, lines: &[Line]) -> Result<()> {
         unsafe {
             let mut formats = HashMap::new();
-            let mut draws = Vec::new();
             for line in lines {
                 let key = (&line.family, line.height, line.weight, line.ink);
                 if let std::collections::hash_map::Entry::Vacant(entry) = formats.entry(key) {
@@ -120,63 +122,46 @@ impl Surface {
                     let brush = self.target.CreateSolidColorBrush(&color(line.ink), None)?;
                     entry.insert((format, brush));
                 }
-                let (fmt, _) = &formats[&key];
-                let layout = self.fonts.CreateTextLayout(
-                    &line.text,
-                    fmt,
-                    self.width as f32,
-                    self.height as f32,
-                )?;
-                let mut bounds = DWRITE_TEXT_METRICS::default();
-                layout.GetMetrics(&mut bounds)?;
-                let span = line.rect.right - line.rect.left;
-                if (bounds.widthIncludingTrailingWhitespace - span as f32).abs() <= 3.0 {
-                    draws.push((key, line, DWRITE_MEASURING_MODE_NATURAL))
+                let (fmt, brush) = &formats[&key];
+                let r = line.rect;
+                let height = (r.bottom - r.top) as f32;
+                let mut layout =
+                    self.fonts
+                        .CreateTextLayout(&line.text, fmt, self.width as f32, height)?;
+                let at = |i| position(edit, i);
+                let width = if let Some(width) = line.width(&layout, at) {
+                    width
                 } else {
-                    let gdi = self.fonts.CreateGdiCompatibleTextLayout(
+                    layout = self.fonts.CreateGdiCompatibleTextLayout(
                         &line.text,
                         fmt,
                         self.width as f32,
-                        self.height as f32,
+                        height,
                         1.,
                         None,
                         false,
                     )?;
-                    gdi.GetMetrics(&mut bounds)?;
-                    if (bounds.widthIncludingTrailingWhitespace - span as f32).abs() <= 3.0 {
-                        draws.push((key, line, DWRITE_MEASURING_MODE_GDI_CLASSIC))
-                    }
-                }
-            }
-            if draws.is_empty() {
-                return Ok(());
-            }
-            // Rasterise a line at a time into a reusable strip. Only copy
-            // complete draws, never expose unfinished or lost-device pixels.
-            for (key, line, mode) in draws {
-                let (format, brush) = &formats[&key];
-                let r = line.rect;
+                    let Some(width) = line.width(&layout, at) else {
+                        continue;
+                    };
+                    width
+                };
+                // Draw exactly the checked layout, including its advances.
+                // Only copy complete draws, never expose lost-device pixels.
                 self.target.BeginDraw();
                 self.target.Clear(Some(&color(p.background)));
-                self.target.DrawText(
-                    &line.text,
-                    format,
-                    &D2D_RECT_F {
-                        left: 0.,
-                        top: 0.,
-                        right: self.width as f32,
-                        bottom: (r.bottom - r.top) as f32,
-                    },
+                self.target.DrawTextLayout(
+                    Default::default(),
+                    &layout,
                     brush,
                     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                    mode,
                 );
                 self.target.EndDraw(None, None)?;
                 BitBlt(
                     dc,
                     r.left,
                     r.top,
-                    (r.right - r.left + 4).min(self.width),
+                    (width + 4).min(self.width),
                     r.bottom - r.top,
                     Some(self.dc),
                     0,
@@ -191,10 +176,58 @@ impl Surface {
 struct Line {
     text: Vec<u16>,
     rect: RECT,
+    // At a soft wrap rect.right is the available column edge, not the caret.
+    wrapped: Option<(usize, i32)>,
     family: String,
     height: i32,
     weight: i32,
     ink: u32,
+}
+impl Line {
+    fn width(&self, layout: &IDWriteTextLayout, at: impl FnOnce(usize) -> POINT) -> Option<i32> {
+        let mut bounds = DWRITE_TEXT_METRICS::default();
+        unsafe { layout.GetMetrics(&mut bounds) }.ok()?;
+        let full = bounds.widthIncludingTrailingWhitespace;
+        let available = self.rect.right - self.rect.left;
+        if bounds.lineCount != 1 || full <= 0. {
+            return None;
+        }
+        let Some((start, top)) = self.wrapped else {
+            return ((full - available as f32).abs() <= 3.).then_some(available);
+        };
+        // EM_POSFROMCHAR at a soft line end already refers to the next
+        // line. Compare advances up to the last cluster on this line.
+        // Hit-test UTF-16, then ask RichEdit at the cluster's leading edge,
+        // never at the low surrogate or inside a combining sequence.
+        let mut cluster = DWRITE_HIT_TEST_METRICS::default();
+        let (mut x, mut y) = (0., 0.);
+        unsafe {
+            layout.HitTestTextPosition(
+                (self.text.len() - 1) as u32,
+                false,
+                &mut x,
+                &mut y,
+                &mut cluster,
+            )
+        }
+        .ok()?;
+        let index = cluster.textPosition as usize;
+        if index + cluster.length as usize != self.text.len()
+            || cluster.bidiLevel != 0
+            || (0xdc00..=0xdfff).contains(self.text.get(index)?)
+            || full > available as f32 + 2.
+        {
+            return None;
+        }
+        let anchor = at(start + index);
+        let prefix = anchor.x - self.rect.left;
+        if anchor.y != top || prefix < 0 || (cluster.left - prefix as f32).abs() > 3. {
+            return None;
+        }
+        // Preserve enough of the strip to cover the old native ink even
+        // when the two rasterizers round the final advance differently.
+        Some(full.ceil() as i32 + (prefix - cluster.left.round() as i32).max(0))
+    }
 }
 // A strip is scratch storage, never a document cache. Sharing it across
 // tabs avoids a separate Direct2D device and worker pool per reopened view.
@@ -262,13 +295,17 @@ impl Lettering {
             }
             let origin = position(edit, begin);
             let right = position(edit, limit);
-            if right.y != origin.y || right.x <= origin.x || right.x > body.right + 2 {
+            let wrapped = right.y > origin.y;
+            if right.y < origin.y || !wrapped && (right.x <= origin.x || right.x > body.right + 2) {
                 continue;
             }
-            let Ok(line) = (unsafe { Self::measure(&range, begin..limit, origin, right, scale) })
+            let right = if wrapped { body.right } else { right.x };
+            let Ok(mut line) =
+                (unsafe { Self::measure(&range, begin..limit, origin, right, scale) })
             else {
                 continue;
             };
+            line.wrapped = wrapped.then_some((begin, origin.y));
             max_height = max_height.max(line.rect.bottom - line.rect.top);
             lines.push(line);
         }
@@ -286,7 +323,7 @@ impl Lettering {
                 *current = Surface::new(dc, width + 4, max_height.max(60)).ok();
             }
             if let Some(surface) = current.as_ref()
-                && surface.render(dc, p, &lines).is_err()
+                && surface.render(edit, dc, p, &lines).is_err()
             {
                 *current = None;
             }
@@ -296,7 +333,7 @@ impl Lettering {
         range: &ITextRange,
         at: Range<usize>,
         origin: POINT,
-        right: POINT,
+        right: i32,
         scale: f32,
     ) -> Result<Line> {
         unsafe {
@@ -330,6 +367,7 @@ impl Lettering {
             let family = font.GetName()?.to_string();
             let text = range.GetText()?.to_vec();
             if text.is_empty()
+                || text.len() != at.len()
                 || text.iter().any(|c| matches!(c, 9 | 124 | 0x2610 | 0x2611))
                 || family.is_empty()
                 || !(1..=512).contains(&height)
@@ -338,10 +376,11 @@ impl Lettering {
             }
             Ok(Line {
                 text,
+                wrapped: None,
                 rect: RECT {
                     left: origin.x,
                     top: y,
-                    right: right.x,
+                    right,
                     bottom: y + height,
                 },
                 family,

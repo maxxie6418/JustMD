@@ -28,6 +28,42 @@ pub fn content_revision(bytes: &[u8]) -> u64 {
     short_revision(blake3::hash(bytes))
 }
 
+const REVISION_BUFFER: usize = 64 * 1024;
+
+/// The caller bounds the reader. Return None for malformed UTF-8 and keep
+/// reading to the bound so a size violation or I/O failure takes priority.
+/// Hash each byte once, including any BOM and the original line endings.
+pub fn utf8_content_revision(mut reader: impl Read) -> io::Result<Option<u64>> {
+    let mut bytes = vec![0; REVISION_BUFFER];
+    let mut hash = blake3::Hasher::new();
+    let mut pending = 0;
+    let mut valid = true;
+    loop {
+        let count = match reader.read(&mut bytes[pending..]) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if !valid {
+            continue;
+        }
+        let end = pending + count;
+        hash.update(&bytes[pending..end]);
+        match std::str::from_utf8(&bytes[..end]) {
+            Ok(_) => pending = 0,
+            Err(error) if error.error_len().is_none() => {
+                // A short read may leave up to three bytes of a scalar.
+                // Retain them only for validation, never for a second hash.
+                pending = end - error.valid_up_to();
+                bytes.copy_within(error.valid_up_to()..end, 0);
+            }
+            Err(_) => valid = false,
+        }
+    }
+    Ok((valid && pending == 0).then(|| short_revision(hash.finalize())))
+}
+
 impl DiskStamp {
     pub fn revision(self) -> u64 {
         self.contents.map_or(0, short_revision)
@@ -276,6 +312,80 @@ fn stage(path: &Path, buffer: &SaveBuffer) -> io::Result<(NamedTempFile, blake3:
 mod tests {
     use super::*;
     use crate::document::{DocumentSession, TextEdit, TextPoint};
+
+    #[test]
+    fn streamed_revisions_match_every_utf8_split_and_preserve_bom() {
+        for raw in [
+            "",
+            "\u{feff}",
+            "A\r\nB\rC\n",
+            "\u{feff}α中文🌊\r\n\u{10ffff}\0",
+        ] {
+            let bytes = raw.as_bytes();
+            let expected = content_revision(bytes);
+            for split in 0..=bytes.len() {
+                let (left, right) = bytes.split_at(split);
+                assert_eq!(
+                    utf8_content_revision(left.chain(right)).unwrap(),
+                    Some(expected)
+                );
+            }
+        }
+        for inside in 1..4 {
+            let text = format!(
+                "{}🌊{}",
+                "a".repeat(REVISION_BUFFER - inside),
+                "文".repeat(REVISION_BUFFER)
+            );
+            assert_eq!(
+                utf8_content_revision(text.as_bytes()).unwrap(),
+                Some(content_revision(text.as_bytes()))
+            );
+        }
+    }
+
+    #[test]
+    fn revision_probes_handle_interrupted_short_reads_and_io_failure() {
+        struct Bytes<'a>(&'a [u8], bool);
+        impl Read for Bytes<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                assert!(buf.len() <= REVISION_BUFFER);
+                self.1 = !self.1;
+                if self.1 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                self.0.read(&mut buf[..1])
+            }
+        }
+        let raw = "\u{feff}字😀\r\n".as_bytes();
+        assert_eq!(
+            utf8_content_revision(Bytes(raw, false)).unwrap(),
+            Some(content_revision(raw))
+        );
+        for malformed in [
+            &[0xf0, 0x9f, 0x8c][..],
+            &[0xed, 0xa0, 0x80],
+            &[0xc0, 0x80],
+            &[0xe4, 0x00],
+            &[0x80],
+            &[0xf4, 0x90, 0x80, 0x80],
+        ] {
+            assert_eq!(
+                utf8_content_revision(Bytes(malformed, false)).unwrap(),
+                None
+            );
+        }
+        struct Failed;
+        impl Read for Failed {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::PermissionDenied.into())
+            }
+        }
+        for prefix in [raw, &[0xff][..]] {
+            let error = utf8_content_revision(prefix.chain(Failed)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
 
     #[test]
     fn standalone_tables_allow_only_attribute_free_line_breaks() {

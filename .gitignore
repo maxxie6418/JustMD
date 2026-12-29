@@ -1,6 +1,7 @@
 /app/dist/
 /app/dist-android/
 /app/node_modules/
+__pycache__/
 /app/.misans-*.tmp
 /app/public/fonts/misans-sc.woff2
 /app/public/fonts/misans-latin.woff2

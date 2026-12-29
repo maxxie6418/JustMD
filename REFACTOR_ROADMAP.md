@@ -1,8 +1,8 @@
 # JustMD 2.0 原生重构后续开发路线
 
-**本轮接续**　`dev` · [`ef74028`](https://github.com/maxxie6418/JustMD/commit/ef7402823e90e4b873b39ece77108cc95343fc5d) · 2026-12-29 · 独立预览 0.1.1
+**本轮接续**　`dev` · 2026-12-29 · 原生预览 0.1.3 · [代码 `06f713e`](https://github.com/maxxie6418/JustMD/commit/06f713e042717878baae8e0899aff015c110ccf9) · [验收 `147cf8e`](https://github.com/maxxie6418/JustMD/commit/147cf8eb0be76a37151719a1a94812781704d349)
 
-**接手时先读[本轮验证与剩余项](docs/refactor/verification-0.1.1.md)。** Windows 已在真实 RichEdit 控件上走通选中「旧码头」、工具栏加粗、跨模式撤销重做、保存及重开。优先在 Mac 跑 AppKit 回归，核对桌面真实输入法、表格手势和原型差异，继续长文按视口排版及移动设备验证。旧版入口保持不变。
+**接手时先读[本轮验证与剩余项](docs/refactor/verification-0.1.3.md)。** Windows 已接入按视口排版，512 KiB 起分段阅读，最大支持 128 MiB。编辑及 HTML、PDF 导出上限仍为 16 MiB。正式版 0.7.11 与原文件关联保持不变。
 
 [接续清单](#接续清单) · [当前基础](#当前基础) · [十一步路线](#后续开发顺序) · [性能目标](#性能目标) · [验收与交接](#验收与交接)
 
@@ -10,20 +10,28 @@
 
 ## 接续清单
 
-### 第一个可交付改动
+### 当前进展与下一轮验证
+
+- [x] Windows 隔离副屏复验 [0.1.2 原型审计](docs/refactor/prototype-audit-0.1.2.md)余下八项，逐项记录测试方式及缺口。共通过 254 项离线测试和 1 项官方更新检查，另验 100 个独立进程启退。
+- [x] 100 MiB 热缓存新窗口首屏中位数 20.64 ms，全文就绪中位数 299.56 ms。已核对 200 次跨章跳转、查找、跨段选择、重开定位、10 万行表格、长代码与千图释放。临时副本已验保存失败保留修改、外部冲突阻止覆盖、另存后仍指向原文件。
+- [ ] 补验纯悬停展开导出菜单、跨应用系统剪贴板、默认浏览器下载交接、真实输入法和多屏 DPI。当前核对范围见[逐项记录](docs/refactor/verification-0.1.3.md#八项逐项对照)。
+- [ ] 核对长文复杂嵌套、图片同步解码和持续滚动帧率，继续跟踪 Windows 单文件体积。macOS AppKit、移动端实机和正式升级回退仍待验证。
+- [ ] [思维导图独立原型](docs/ui_design_mindmap.html)对应原型记录 078–081。已整理 [ArcMD 评估](docs/ARCMD_REVIEW.md)与[双向编辑计划](docs/MINDMAP_DEVELOPMENT_PLAN.md)，尚未接入原生桌面端。
+
+### 编辑基础回归
 
 - [x] 在[桌面原型](docs/ui_design.html)和[产品功能清单](docs/PRODUCT_FEATURES.md)中核对编辑工具栏的位置、图标、选中态、快捷键和焦点规则。
 - [x] 从加粗命令开始。选中普通文字后包裹 `**`，已有加粗时支持取消。分别验证空选区、部分选区、跨行和嵌套标记。先确定操作后的光标位置，再接入界面。
 - [ ] 菜单、工具栏和快捷键调用同一编辑命令。两端共用 Markdown 变换规则，原生控件负责输入、选区、焦点与撤销。一次用户操作应能一步撤销，打开工具栏和切换模式不增加撤销记录。
 - [x] 用[北岛观测笔记](app/native/examples/instant.md)的临时副本，选中「旧码头」并加粗。源码应出现 `**旧码头**`。接着跨模式撤销、重做、保存、重新打开，检查文档其余部分和原换行。Windows 已验证，Mac 见下一项。
 - [ ] 检查中文组字时的快捷键、取消操作、切换标签、未保存标记、自动保存和外部冲突。Mac 跑实窗回归，Windows 先跑共享逻辑和构建，再补实机记录。
-- [ ] 本轮形成独立提交并推送到 `dev`。记录测试样本、通过项、未覆盖项和下次入口。
 
 ### 从哪里读代码
 
 | 关注点 | 入口 |
 | --- | --- |
 | 共享样式、语法标记与源码范围 | [即时编辑解析](app/native/src/instant.rs)、[阅读映射](app/native/src/projection.rs)、[文档会话](app/crates/justmd-core/src/document.rs) |
+| 长文阅读与定位 | [分段快照](app/native/src/windowed.rs)、[Windows 视口切换](app/native/windows/host/paging.rs)、[跨段查找](app/native/windows/find_large.rs) |
 | Mac 模式切换、样式和撤销 | [Reader.m](app/native/macos/Reader.m)、[Instant.m](app/native/macos/Instant.m)、[Editing.m](app/native/macos/Editing.m) |
 | Mac 工具栏与菜单 | [Chrome.m](app/native/macos/Chrome.m)、[Menus.m](app/native/macos/Menus.m)、[系统菜单](app/native/macos/main.m) |
 | Windows 命令和原生控件 | [host.rs](app/native/windows/host.rs)、[编辑命令](app/native/windows/host/editor.rs)、[RichEdit 样式](app/native/windows/text/instant.rs)、[选区映射](app/native/windows/offsets.rs) |
@@ -205,9 +213,9 @@
 
 | 环境 | 命令 | 覆盖范围 |
 | --- | --- | --- |
-| 共享逻辑 | `cargo test --locked -p justmd-native` | 解析、位置映射、保存、恢复和本机可执行的逻辑测试 |
+| 共享逻辑 | `cargo test --locked -p justmd-native --lib` | 解析、位置映射、保存、恢复和本机可执行的逻辑测试 |
 | macOS | `sh native/macos/build.sh --check` | 构建临时签名应用，用真实 AppKit 窗口和临时文件回归 |
-| Windows 实机 | `cargo test --locked -p justmd-native --bin justmd-native-windows -- --test-threads=1` | RichEdit 及隐藏窗口测试，另需人工核对输入法、剪贴板、系统对话框、多屏与高 DPI |
+| Windows 隔离副屏 | 按 [0.1.3 复测命令](docs/refactor/verification-0.1.3.md#复测)编译后使用 `verify_secondary.py` | 在独立非输入桌面验证 RichEdit、窗口、图片选择器和长文，保留用户焦点及系统剪贴板 |
 
 每轮交接记录代码提交、变更范围、平台与设备、样本、已执行的验证、未通过项和下次入口。对照提交与测试产物后推送 `dev`，核对远端提交和本地工作区。旧版正式入口保持可用。
 

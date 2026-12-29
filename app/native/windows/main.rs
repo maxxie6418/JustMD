@@ -29,6 +29,8 @@ mod safety;
 #[cfg(windows)]
 mod text;
 #[cfg(windows)]
+mod toolbar;
+#[cfg(windows)]
 mod viewer;
 
 #[cfg(windows)]

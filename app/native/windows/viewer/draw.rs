@@ -132,7 +132,14 @@ pub(super) fn paint(
     }
 }
 
-fn render(dc: HDC, rect: RECT, scene: &Scene, palette: Palette, origin: (f32, f32), scale: f32) {
+pub(crate) fn render(
+    dc: HDC,
+    rect: RECT,
+    scene: &Scene,
+    palette: Palette,
+    origin: (f32, f32),
+    scale: f32,
+) {
     let x = |a: f32| (origin.0 + a * scale).round() as i32;
     let y = |b: f32| (origin.1 + b * scale).round() as i32;
     let pen_width = |stroke: f32| (stroke * scale).round().max(1.) as i32;

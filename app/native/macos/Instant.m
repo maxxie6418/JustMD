@@ -24,11 +24,44 @@ static NSData *parse(NSString *snapshot) {
     return runs;
 }
 
+@interface JMDInstantResult : NSObject
+@property(nonatomic) JMDInstantSnapshot *snapshot;
+@property(nonatomic) NSRange coverage;
+@property(nonatomic) NSData *runs;
+@end
+
+@implementation JMDInstantResult
+- (void)dealloc { jmd_instant_release(_snapshot); }
+@end
+
+static JMDInstantResult *update(NSString *text, JMDInstantResult *previous, NSRange dirty) {
+    NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8) return nil;
+    JMDInstantResult *result = [JMDInstantResult new];
+    NSMutableData *runs = [NSMutableData new];
+    JMDSpan actual = {0,0};
+    NSRange lines = NSMakeRange(0,0);
+    if (previous && dirty.location!=NSNotFound && NSMaxRange(dirty)<=text.length) {
+        NSUInteger first = dirty.location ? dirty.location-1 : 0;
+        NSUInteger end = MIN(text.length,NSMaxRange(dirty)+1);
+        lines = [text lineRangeForRange:NSMakeRange(first,end-first)];
+    }
+    __attribute__((objc_precise_lifetime)) JMDInstantResult *borrowed = previous;
+    result.snapshot = jmd_instant_update(borrowed.snapshot,(JMDBytes){utf8.bytes,utf8.length},
+        (JMDSpan){lines.location,lines.length},&actual,(__bridge void *)runs,appendRun);
+    if (!result.snapshot) return nil;
+    result.coverage = NSMakeRange(actual.start,actual.length);
+    result.runs = runs;
+    return result;
+}
+
 @implementation JMDInstantLayout {
     __weak JMDTextView *_view;
     JMDStyle *_style;
     NSMutableDictionary<NSNumber *,NSDictionary *> *_styles;
     NSRange _focus;
+    NSRange _dirty;
+    JMDInstantResult *_cache;
     NSUInteger _version;
     BOOL _scheduled, _applying;
 }
@@ -39,14 +72,28 @@ static NSData *parse(NSString *snapshot) {
         _style = style;
         _styles = [NSMutableDictionary new];
         _focus = NSMakeRange(NSNotFound,0);
+        _dirty = NSMakeRange(NSNotFound,0);
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(storageChanged:)
+            name:NSTextStorageDidProcessEditingNotification object:view.textStorage];
     }
     return self;
+}
+
+- (void)storageChanged:(NSNotification *)note {
+    NSTextStorage *storage = note.object;
+    if (_applying || !(storage.editedMask & NSTextStorageEditedCharacters)) return;
+    NSRange edit = storage.editedRange;
+    if (_dirty.location == NSNotFound) { _dirty = edit; return; }
+    NSUInteger first = MIN(_dirty.location,edit.location);
+    NSInteger end = MAX((NSInteger)NSMaxRange(edit),(NSInteger)NSMaxRange(_dirty)+storage.changeInLength);
+    _dirty = NSMakeRange(first,end-first);
 }
 
 - (NSDictionary *)attributes:(uint32_t)flags {
     NSDictionary *cached = _styles[@(flags)];
     if (cached) return cached;
-    NSMutableDictionary *attributes = [[_style attributes:flags] mutableCopy];
+    // Marker bits belong to the editable source, never to the reading projection.
+    NSMutableDictionary *attributes = [[_style attributes:(flags & ~JMD_MARKER)] mutableCopy];
     // Blank lines already occupy space in the editable source. Keep the
     // reader's type scale, without adding its full paragraph gaps again.
     NSMutableParagraphStyle *p = [attributes[NSParagraphStyleAttributeName] mutableCopy];
@@ -107,18 +154,23 @@ static NSData *parse(NSString *snapshot) {
     [self paint:storage range:NSMakeRange(start,end-start) flags:0];
 }
 
-- (void)apply:(NSData *)runs {
+- (void)apply:(JMDInstantResult *)result {
     JMDTextView *view = _view;
-    if (view.instantLayout != self || view.hasMarkedText) return;
+    if (!result || view.instantLayout != self || view.hasMarkedText || NSMaxRange(result.coverage)>view.string.length) return;
+    NSData *runs = result.runs;
+    _cache = result;
+    _cache.runs = nil;
+    _dirty = NSMakeRange(NSNotFound,0);
     [self selectionChanged];
     _applying = YES;
     NSTextStorage *storage = view.textStorage;
     [storage beginEditing];
-    NSUInteger position = 0;
+    NSUInteger position = result.coverage.location;
+    NSUInteger end = NSMaxRange(result.coverage);
     const JMDRun *items = runs.bytes;
     for (NSUInteger i=0; i<runs.length/sizeof(JMDRun); ++i) {
         JMDRun run = items[i];
-        if (run.range.location < position || NSMaxRange(run.range) > storage.length) break;
+        if (run.range.location < position || NSMaxRange(run.range) > end) break;
         [self body:storage from:position to:run.range.location];
         if (run.flags & JMD_BULLET_MARKER) {
             // List indentation can form a separate run in the gap.
@@ -137,7 +189,7 @@ static NSData *parse(NSString *snapshot) {
         [self paint:storage range:run.range flags:run.flags];
         position = NSMaxRange(run.range);
     }
-    [self body:storage from:position to:storage.length];
+    [self body:storage from:position to:end];
     [storage endEditing];
     _applying = NO;
 }
@@ -148,7 +200,7 @@ static NSData *parse(NSString *snapshot) {
     NSDictionary *body = [self attributes:0];
     [view.textStorage setAttributes:body range:NSMakeRange(0,view.string.length)];
     view.typingAttributes = body;
-    if (view.string.length < 32768) [self apply:parse(view.string)];
+    if (view.string.length < 32768) [self apply:update(view.string,nil,NSMakeRange(0,0))];
     else [self textChanged];
 }
 
@@ -171,15 +223,17 @@ static NSData *parse(NSString *snapshot) {
         }
         NSString *snapshot = view.string.copy;
         NSUInteger version = owner->_version;
+        JMDInstantResult *previous = owner->_cache;
+        NSRange dirty = owner->_dirty;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
             @autoreleasepool {
-                NSData *runs = parse(snapshot);
+                JMDInstantResult *result = update(snapshot,previous,dirty);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     JMDInstantLayout *current = weak;
                     if (!current) return;
                     current->_scheduled = NO;
                     if (current->_version == version && !current->_view.hasMarkedText)
-                        [current apply:runs];
+                        [current apply:result];
                     else [current textChanged];
                 });
             }

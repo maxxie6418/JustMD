@@ -3,15 +3,17 @@
 use crate::{
     markdown::{Grid, tags},
     offsets::{Offsets, PreviewSelection},
-    preferences::{Preferences, inset},
+    preferences::{Preferences, Typography, inset},
 };
 use justmd_native::appearance::Palette;
+use justmd_native::commands::Edit;
 use justmd_native::{
     BLOCK_CODE, CODE, ColumnKind, EMPHASIS, LINK, LIST_DEPTH_SHIFT, QUOTE, ReadingDocument, STRIKE,
     STRONG,
 };
 mod dividers;
 mod instant;
+pub(crate) mod syntax;
 use std::ops::Range;
 use std::rc::Rc;
 use windows::{
@@ -28,7 +30,7 @@ use windows::{
                 EM_SETSEL, EM_UNDO,
                 RichEdit::*,
             },
-            HiDpi::GetDpiForWindow,
+            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
             Input::KeyboardAndMouse::*,
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
@@ -114,9 +116,13 @@ pub fn resize(parent: HWND, edit: HWND) {
         }
         let _ = MoveWindow(edit, 0, 0, rect.right, rect.bottom, true);
         let dpi = GetDpiForWindow(parent) as i32;
+        // RichEdit can auto-hide its scrollbar after laying out shorter text.
+        // Keep the column and the rail independent of that asynchronous choice.
+        let safe_right = rect.right - GetSystemMetricsForDpi(SM_CXVSCROLL, dpi as u32);
         if GetClientRect(edit, &mut rect).is_err() {
             return;
         }
+        rect.right = rect.right.min(safe_right.max(1));
         let margin = inset(
             rect.right,
             GetWindowLongPtrW(parent, GWLP_USERDATA) as u32,
@@ -135,7 +141,7 @@ pub(super) fn bgr(rgb: u32) -> COLORREF {
     COLORREF(rgb.swap_bytes() >> 8)
 }
 
-fn style(flags: u32, palette: Palette) -> CHARFORMAT2W {
+fn style(flags: u32, palette: Palette, typography: Typography) -> CHARFORMAT2W {
     let heading = (flags & 7) as usize;
     let code = flags & CODE != 0;
     let points = if code {
@@ -143,7 +149,11 @@ fn style(flags: u32, palette: Palette) -> CHARFORMAT2W {
     } else {
         [12, 23, 18, 15, 14, 12, 11][heading]
     };
-    let font = if code { "Consolas" } else { "Segoe UI" };
+    let font = if code {
+        typography.code
+    } else {
+        typography.latin
+    };
     let color = if flags & LINK != 0 {
         palette.accent
     } else if flags & QUOTE != 0 {
@@ -155,7 +165,7 @@ fn style(flags: u32, palette: Palette) -> CHARFORMAT2W {
         cbSize: size_of::<CHARFORMAT2W>() as u32,
         dwMask: CFM_BOLD | CFM_ITALIC | CFM_SIZE | CFM_FACE | CFM_COLOR | CFM_STRIKEOUT,
         yHeight: points * 20,
-        crTextColor: bgr(color),
+        crTextColor: bgr(typography.ink(color, palette.background)),
         ..Default::default()
     };
     if heading != 0 || flags & STRONG != 0 {
@@ -167,7 +177,8 @@ fn style(flags: u32, palette: Palette) -> CHARFORMAT2W {
     if flags & STRIKE != 0 {
         base.dwEffects |= CFE_STRIKEOUT;
     }
-    if code {
+    let highlight = flags & justmd_native::HIGHLIGHT != 0;
+    if code || highlight {
         base.dwMask |= CFM_BACKCOLOR;
     }
     for (unit, slot) in font.encode_utf16().zip(&mut base.szFaceName) {
@@ -175,7 +186,16 @@ fn style(flags: u32, palette: Palette) -> CHARFORMAT2W {
     }
     CHARFORMAT2W {
         Base: base,
-        crBackColor: bgr(palette.chrome),
+        crBackColor: bgr(if highlight {
+            // docs/prototype-obsidian.js mixes amber into the current paper.
+            Typography {
+                opacity: 35,
+                ..typography
+            }
+            .ink(0xf2b535, palette.background)
+        } else {
+            palette.chrome
+        }),
         ..Default::default()
     }
 }
@@ -193,7 +213,7 @@ fn format(edit: HWND, scope: u32, fmt: &CHARFORMAT2W) -> Result<()> {
     Ok(())
 }
 
-fn paragraph(edit: HWND, flags: u32) {
+fn paragraph(edit: HWND, flags: u32, typography: Typography) {
     let depth = ((flags >> LIST_DEPTH_SHIFT) & 15) as i32;
     let code = flags & BLOCK_CODE != 0;
     let indent = if flags & QUOTE != 0 || code { 240 } else { 0 };
@@ -216,11 +236,11 @@ fn paragraph(edit: HWND, flags: u32) {
         } else if heading {
             150
         } else {
-            80
+            typography.gap
         },
         // Rule 5 is a multiple in twentieths of a line.
         bLineSpacingRule: 5,
-        dyLineSpacing: if code { 21 } else { 24 },
+        dyLineSpacing: if code { 21 } else { typography.spacing },
         ..Default::default()
     };
     send(edit, EM_SETPARAFORMAT, 0, (&raw const para) as isize);
@@ -235,11 +255,12 @@ fn style_tables(
     doc: &ReadingDocument,
     text: &[u16],
     palette: Palette,
+    typography: Typography,
     grids: &[Grid],
 ) -> Result<()> {
     // Use the prototype's 12 px typed table and 14 px plain GFM table at
     // 96 dpi. Keep the header transparent and preserve inline styling.
-    let mut body = style(0, palette);
+    let mut body = style(0, palette, typography);
     body.Base.dwMask = CFM_SIZE;
     let mut header = body;
     header.Base.dwMask = CFM_WEIGHT;
@@ -270,7 +291,7 @@ fn style_tables(
             (0xf6eaec, 0x7e444d),
         ]
     };
-    let mut date = style(CODE, palette);
+    let mut date = style(CODE, palette, typography);
     date.Base.dwMask = CFM_FACE;
     let mut tag = body;
     tag.Base.dwMask = CFM_COLOR | CFM_BACKCOLOR;
@@ -309,29 +330,87 @@ fn style_tables(
     Ok(())
 }
 
+fn cjk_ranges(text: &[u16], start: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+    let is_cjk =
+        |c: u16| matches!(c, 0x3000..=0x303f | 0x3400..=0x9fff | 0xf900..=0xfaff | 0xff01..=0xff60);
+    let mut pos = start;
+    text.chunk_by(move |a, b| is_cjk(*a) == is_cjk(*b))
+        .filter_map(move |chunk| {
+            let begin = pos;
+            pos += chunk.len();
+            is_cjk(chunk[0]).then_some(begin..pos)
+        })
+}
+
 fn decorate(
     edit: HWND,
     doc: &ReadingDocument,
     text: &[u16],
     palette: Palette,
+    typography: Typography,
 ) -> Result<Vec<Grid>> {
     send(edit, EM_SETSEL, 0, -1);
-    paragraph(edit, 0);
-    for span in &doc.spans {
-        if span.flags == 0 || span.len == 0 {
+    paragraph(edit, 0, typography);
+    let mut spans = doc.spans.iter().peekable();
+    while let Some(span) = spans.next() {
+        let run = &text[span.start..span.start + span.len];
+        let cjk = span.flags & CODE == 0 && run.iter().any(|unit| (0x3400..=0x9fff).contains(unit));
+        if span.len == 0 || span.flags == 0 && !cjk {
             continue;
         }
-        send(
-            edit,
-            EM_SETSEL,
-            span.start,
-            (span.start + span.len) as isize,
-        );
-        format(edit, SCF_SELECTION, &style(span.flags, palette))?;
+        let mut end = span.start + span.len;
+        // A CJK article can contain thousands of consecutive paragraphs with
+        // exactly the same character format. Applying one selection per line
+        // causes RichEdit to reflow the preceding text thousands of times.
+        // Keep Latin-only runs, list markers and custom mixed fonts distinct.
+        if span.flags == 0 && cjk && !typography.custom_fonts {
+            while let Some(s) = spans.peek() {
+                if s.flags != 0 || s.start != end {
+                    break;
+                }
+                let units = &text[end..end + s.len];
+                if units != [13] && !units.iter().any(|unit| (0x3400..=0x9fff).contains(unit)) {
+                    break;
+                }
+                end += s.len;
+                spans.next();
+            }
+        }
+        send(edit, EM_SETSEL, span.start, end as isize);
+        let mut fmt = style(span.flags, palette, typography);
+        // Keep the symbol fallback used for ☑/☐ out of the neighbouring
+        // CJK run. An explicit face gives RichEdit separate shaping runs.
+        if cjk || span.flags >> LIST_DEPTH_SHIFT != 0 && span.flags & CODE == 0 {
+            let face = if matches!(run, [0x2610 | 0x2611, 32, 32]) {
+                Some("Segoe UI Symbol")
+            } else if cjk && !typography.custom_fonts {
+                Some(typography.cjk)
+            } else {
+                None
+            };
+            if let Some(face) = face {
+                fmt.Base.szFaceName.fill(0);
+                for (unit, slot) in face.encode_utf16().zip(&mut fmt.Base.szFaceName) {
+                    *slot = unit;
+                }
+            }
+        }
+        format(edit, SCF_SELECTION, &fmt)?;
         if (span.start == 0 || text[span.start - 1] == 13)
             && (span.flags & (7 | QUOTE | BLOCK_CODE) != 0 || span.flags >> LIST_DEPTH_SHIFT != 0)
         {
-            paragraph(edit, span.flags);
+            paragraph(edit, span.flags, typography);
+        }
+        if cjk && typography.custom_fonts {
+            fmt.Base.dwMask = CFM_FACE;
+            fmt.Base.szFaceName.fill(0);
+            for (unit, slot) in typography.cjk.encode_utf16().zip(&mut fmt.Base.szFaceName) {
+                *slot = unit;
+            }
+            for range in cjk_ranges(run, span.start) {
+                select(edit, &range);
+                format(edit, SCF_SELECTION, &fmt)?;
+            }
         }
     }
     let grids: Vec<_> = doc
@@ -340,11 +419,32 @@ fn decorate(
         .iter()
         .filter_map(|t| Grid::measure(t, text))
         .collect();
-    style_tables(edit, doc, text, palette, &grids)?;
+    style_tables(edit, doc, text, palette, typography, &grids)?;
+    let mut ink = style(CODE, palette, typography);
+    ink.Base.dwMask = CFM_COLOR;
+    let mut budget = 4096;
+    for block in &doc.elements.code_blocks {
+        if budget == 0 {
+            break;
+        }
+        let start = block.range.start;
+        let Some(units) = text.get(block.range.clone()) else {
+            continue;
+        };
+        for (r, color) in syntax::tokens(units, &block.language, palette)
+            .into_iter()
+            .take(budget)
+        {
+            select(edit, &(start + r.start..start + r.end));
+            ink.Base.crTextColor = bgr(color);
+            format(edit, SCF_SELECTION, &ink)?;
+            budget -= 1;
+        }
+    }
 
     // Keep the literal source searchable and selectable. Successful layouts
     // open a native viewer, malformed or unsupported input stays plain text.
-    let mut figure = style(LINK | CODE, palette);
+    let mut figure = style(LINK | CODE, palette, typography);
     figure.Base.dwMask = CFM_LINK | CFM_COLOR | CFM_BACKCOLOR | CFM_FACE;
     figure.Base.dwEffects = CFE_LINK;
     for item in &doc.elements.figures {
@@ -354,7 +454,7 @@ fn decorate(
 
     // Only explicitly parsed Markdown ranges are links. Never let RichEdit
     // infer/launch a URL from arbitrary text or code on its own.
-    let mut link = style(LINK, palette);
+    let mut link = style(LINK, palette, typography);
     link.Base.dwMask = CFM_LINK | CFM_UNDERLINE | CFM_COLOR;
     link.Base.dwEffects = CFE_LINK | CFE_UNDERLINE;
     let ranges = doc
@@ -377,6 +477,7 @@ fn populate(
     doc: &ReadingDocument,
     source: bool,
     palette: Palette,
+    typography: Typography,
 ) -> Result<(Offsets, Vec<Grid>)> {
     // Insert plain text, even if a code fence contains a literal RTF header.
     let (offsets, text) = Offsets::encode(doc, source);
@@ -402,23 +503,22 @@ fn populate(
     send(edit, EM_SETUNDOLIMIT, 0, 0);
     send(edit, EM_EXLIMITTEXT, 0, i32::MAX as isize - 1);
     send(edit, EM_REPLACESEL, 0, text.as_ptr() as isize);
-    let query = GETTEXTLENGTHEX {
-        flags: GTL_PRECISE | GTL_NUMCHARS,
-        codepage: 1200,
-    };
-    let count = send(edit, EM_GETTEXTLENGTHEX, &query as *const _ as usize, 0);
+    let count = text_length(edit);
     if count != (text.len() - 1) as isize {
         return Err(Error::new(E_FAIL, "文档未能完整显示。"));
     }
     if count > 0 || source {
-        let mut base = style(if source { CODE } else { 0 }, palette);
+        let mut base = style(if source { CODE } else { 0 }, palette, typography);
+        if source {
+            base.Base.crTextColor = bgr(palette.foreground);
+        }
         base.Base.dwMask &= !CFM_BACKCOLOR;
         format(edit, if source { SCF_DEFAULT } else { SCF_ALL }, &base)?;
     }
     let grids = if source || count == 0 {
         Vec::new()
     } else {
-        decorate(edit, doc, &text, palette)?
+        decorate(edit, doc, &text, palette, typography)?
     };
     send(edit, EM_SETSEL, 0, 0);
     Ok((offsets, grids))
@@ -427,8 +527,8 @@ fn populate(
 // Preview controls are rebuilt on demand. Source controls survive tab switches.
 pub struct Bookmark {
     pub source: bool,
-    top: usize,
-    selection: Range<usize>,
+    pub(crate) top: usize,
+    pub(crate) selection: Range<usize>,
 }
 
 pub struct View {
@@ -441,6 +541,7 @@ pub struct View {
     pub characters: usize,
     pub protection_status: &'static str,
     palette: Palette,
+    typography: Typography,
     overlay: Option<crate::instant::Overlay>,
     pub overlay_stale: bool,
     pub styled_once: bool,
@@ -512,7 +613,13 @@ impl View {
         resize(parent, edit);
         let system_dark = prefs.system_dark();
         let dark = prefs.theme.is_dark(system_dark);
-        match populate(edit, doc, source, prefs.theme.palette(system_dark)) {
+        match populate(
+            edit,
+            doc,
+            source,
+            prefs.theme.palette(system_dark),
+            prefs.typography(),
+        ) {
             Ok((offsets, grids)) => {
                 send(edit, EM_SETZOOM, prefs.size as usize, 16);
                 let mut view = Self {
@@ -529,6 +636,7 @@ impl View {
                     characters: doc.characters(),
                     protection_status: "",
                     palette: prefs.theme.palette(system_dark),
+                    typography: prefs.typography(),
                     overlay: None,
                     overlay_stale: false,
                     styled_once: false,
@@ -545,7 +653,12 @@ impl View {
                     send(edit, EM_SETUNDOLIMIT, 256, 0);
                     send(edit, EM_EMPTYUNDOBUFFER, 0, 0);
                     let mask = send(edit, EM_GETEVENTMASK, 0, 0);
-                    send(edit, EM_SETEVENTMASK, 0, mask | ENM_CHANGE as isize);
+                    send(
+                        edit,
+                        EM_SETEVENTMASK,
+                        0,
+                        mask | (ENM_CHANGE | ENM_SELCHANGE) as isize,
+                    );
                 } else if send(edit, EM_SETREADONLY, 1, 0) == 0 {
                     return Err(Error::new(E_FAIL, "无法启用只读模式。"));
                 }
@@ -591,6 +704,10 @@ impl View {
 
     pub fn show(&self, parent: HWND, doc: &ReadingDocument) {
         self.title(parent, doc);
+        self.show_child(parent);
+    }
+
+    pub fn show_child(&self, parent: HWND) {
         unsafe {
             let dark = self.dark as i32;
             let _ = DwmSetWindowAttribute(
@@ -601,7 +718,7 @@ impl View {
             );
             let _ = ShowWindow(self.edit, SW_SHOW);
             if !cfg!(test) && !IsWindowVisible(parent).as_bool() {
-                let _ = ShowWindow(parent, SW_SHOW);
+                crate::host::placement::show(parent);
             }
             let _ = SetFocus(Some(self.edit));
         }
@@ -625,16 +742,7 @@ impl View {
     }
 
     pub fn content(&self) -> Result<String> {
-        let query = GETTEXTLENGTHEX {
-            flags: GTL_PRECISE | GTL_NUMCHARS,
-            codepage: 1200,
-        };
-        let count = send(
-            self.edit,
-            EM_GETTEXTLENGTHEX,
-            (&raw const query) as usize,
-            0,
-        );
+        let count = text_length(self.edit);
         if !(0..=16 * 1024 * 1024).contains(&count) {
             return Err(Error::new(
                 E_FAIL,
@@ -659,6 +767,97 @@ impl View {
         }
         text.pop();
         String::from_utf16(&text).map_err(|_| Error::new(E_FAIL, "当前输入包含不完整的字符。"))
+    }
+
+    pub fn len(&self) -> Option<usize> {
+        text_length(self.edit).try_into().ok()
+    }
+
+    /// One Markdown operation is one RichEdit undo record. In particular,
+    /// navigating to a link target or a neighbouring cell is selection-only.
+    pub fn apply_edit(&self, edit: Edit) -> Result<()> {
+        if !self.editable || self.composing() {
+            return Ok(());
+        }
+        let length = text_length(self.edit);
+        let text = edit.text.replace('\n', "\r");
+        let next = length - edit.range.len() as isize + text.encode_utf16().count() as isize;
+        if length < 0
+            || edit.range.start > edit.range.end
+            || edit.range.end > length as usize
+            || edit.selection.start > edit.selection.end
+            || edit.selection.end > next as usize
+            || next > 16 * 1024 * 1024
+            || text.contains('\0')
+        {
+            return Err(Error::new(E_FAIL, "编辑范围无效或内容超过原生预览限制。"));
+        }
+        self.boundary();
+        if !edit.range.is_empty() || !text.is_empty() {
+            self.set_selection(edit.range.clone());
+            // A protected or folded range must never redirect the change.
+            if self.selection() != edit.range {
+                return Err(Error::new(E_FAIL, "无法完整选中要修改的源码。"));
+            }
+            send(
+                self.edit,
+                EM_REPLACESEL,
+                1,
+                HSTRING::from(text).as_ptr() as isize,
+            );
+            self.boundary();
+            if text_length(self.edit) != next {
+                return Err(Error::new(
+                    E_FAIL,
+                    "编辑控件未能完整写入，请检查文本并撤销。",
+                ));
+            }
+        }
+        self.select_match(edit.selection);
+        unsafe {
+            let _ = SetFocus(Some(self.edit));
+        }
+        Ok(())
+    }
+
+    // Toolbar feedback is bounded even in a document with very long lines.
+    // Keep source coordinates local and don't disturb the live selection.
+    pub fn selection_context(&self) -> Option<(String, Range<usize>)> {
+        let range = self.selection();
+        if range.len() > 2048 || self.composing() {
+            return None;
+        }
+        let start = range.start.saturating_sub(1024);
+        let end = (range.end + 1024).min(text_length(self.edit).max(0) as usize);
+        if end < range.end {
+            return None;
+        }
+        let mut buffer = vec![0; 2 * (end - start) + 1];
+        let mut request = TEXTRANGEW {
+            chrg: CHARRANGE {
+                cpMin: start as i32,
+                cpMax: end as i32,
+            },
+            lpstrText: PWSTR(buffer.as_mut_ptr()),
+        };
+        let n = send(self.edit, EM_GETTEXTRANGE, 0, (&raw mut request) as isize) as usize;
+        if n != end - start {
+            return None;
+        }
+        let from = range.start - start;
+        let to = range.end - start;
+        let left = buffer[..from]
+            .iter()
+            .rposition(|&c| c == 13)
+            .map_or(0, |i| i + 1);
+        let right = buffer[to..n]
+            .iter()
+            .position(|&c| c == 13)
+            .map_or(n, |i| to + i);
+        Some((
+            String::from_utf16_lossy(&buffer[left..right]),
+            from - left..to - left,
+        ))
     }
 
     // Intercept native shortcuts before TranslateMessage, which may
@@ -716,11 +915,12 @@ impl View {
         if self.instant() && self.overlay_stale {
             self.refresh_overlay(self.content()?)?;
         }
-        if self.palette == palette {
+        if self.palette == palette && self.typography == prefs.typography() {
             self.layout(parent, prefs);
             return Ok(());
         }
-        let mut base = style(CODE, palette);
+        let mut base = style(CODE, palette, prefs.typography());
+        base.Base.crTextColor = bgr(palette.foreground);
         base.Base.dwMask &= !CFM_BACKCOLOR;
         send(
             self.edit,
@@ -728,9 +928,9 @@ impl View {
             0,
             bgr(palette.background).0 as isize,
         );
-        format(self.edit, SCF_DEFAULT, &base)?;
+        instant::present(self.edit, |_| format(self.edit, SCF_DEFAULT, &base))?;
         self.dark = prefs.theme.is_dark(system_dark);
-        self.theme(palette)?;
+        self.theme(palette, prefs.typography())?;
         self.layout(parent, prefs);
         Ok(())
     }
@@ -748,7 +948,6 @@ impl View {
         self.offsets.display(doc, self.selection().start)
     }
 
-    #[cfg(test)]
     pub fn handle(&self) -> HWND {
         self.edit
     }
@@ -918,9 +1117,7 @@ impl View {
     }
 
     pub fn selection(&self) -> Range<usize> {
-        let mut range = CHARRANGE::default();
-        send(self.edit, EM_EXGETSEL, 0, &mut range as *mut _ as isize);
-        range.cpMin.max(0) as usize..range.cpMax.max(0) as usize
+        selection(self.edit)
     }
 
     pub fn select_all(&self) {
@@ -973,14 +1170,35 @@ impl View {
 
 // The clipboard receives literal Markdown, including all folded spans.
 // Refuse to cut if RichEdit cannot supply the complete selection.
-fn selected_text(edit: HWND) -> Result<String> {
+// Ctrl+A can include RichEdit's implicit final paragraph mark. It has a
+// character position but no corresponding UTF-16 unit in GT_RAWTEXT.
+fn selection(edit: HWND) -> Range<usize> {
     let mut range = CHARRANGE::default();
     send(edit, EM_EXGETSEL, 0, (&raw mut range) as isize);
-    let count = range.cpMax.saturating_sub(range.cpMin);
+    let mut end = range.cpMax.max(0) as usize;
+    if range.cpMin < range.cpMax {
+        let length = text_length(edit);
+        if length >= 0 {
+            end = end.min(length as usize);
+        }
+    }
+    (range.cpMin.max(0) as usize).min(end)..end
+}
+
+fn text_length(edit: HWND) -> isize {
+    let query = GETTEXTLENGTHEX {
+        flags: GTL_PRECISE | GTL_NUMCHARS,
+        codepage: 1200,
+    };
+    send(edit, EM_GETTEXTLENGTHEX, (&raw const query) as usize, 0)
+}
+
+fn selected_text(edit: HWND) -> Result<String> {
+    let count = selection(edit).len();
     if !(0..=16 * 1024 * 1024).contains(&count) {
         return Err(Error::new(E_FAIL, "选区过大。"));
     }
-    let mut units = vec![0u16; count as usize + 1];
+    let mut units = vec![0u16; count + 1];
     let query = GETTEXTEX {
         cb: (units.len() * 2) as u32,
         flags: GETTEXTEX_FLAGS(GT_SELECTION.0 | GT_RAWTEXT.0),
@@ -1037,6 +1255,7 @@ fn rich_edit_preview_and_source_roundtrip_without_showing_a_window() {
     crate::host::with_window(|parent, _| {
         crate::home::check_hidden(parent)?;
         instant::check(parent,&doc,&path)?;
+        crate::host::check_format(parent,&path)?;
         {
             let boundary=dir.path().join("selection.md");
             let prefix="🧭".repeat(256);
@@ -1165,6 +1384,7 @@ fn rich_edit_preview_and_source_roundtrip_without_showing_a_window() {
         let block = &md.elements.code_blocks[0];
         let ink = effects(&(block.range.start..block.range.start+3));
         assert!(ink.Base.dwMask.contains(CFM_BACKCOLOR));
+        assert_eq!({ink.Base.crTextColor},bgr(if styled.dark {0xcba8f5}else{0x804599}));
         assert_eq!(send(styled.edit, EM_GETEVENTMASK, 0, 0) as u32 & ENM_LINK,ENM_LINK);
         Ok(())
     })

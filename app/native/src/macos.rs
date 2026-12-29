@@ -1,7 +1,11 @@
 //! AppKit owns one Reader per window, accessed only on the main thread.
 //! jmd_load runs on a worker. Its result is consumed once by jmd_accept.
 //! All callbacks synchronously copy the borrowed UTF-8 bytes.
+mod commands;
+mod instant;
 mod recovery;
+#[cfg(test)]
+mod tests;
 use crate::{Reader, ReadingDocument};
 use std::{
     ffi::{CStr, OsStr, c_char, c_void},
@@ -46,6 +50,7 @@ unsafe fn file_path(path: *const c_char) -> std::path::PathBuf {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn jmd_load(
     path: *const c_char,
+    obsidian: bool,
     context: *mut c_void,
     append: Append,
     heading: Heading,
@@ -53,23 +58,25 @@ unsafe extern "C" fn jmd_load(
 ) -> *mut ReadingDocument {
     let path = unsafe { file_path(path) };
     let result = ReadingDocument::open_with_attachments(&path, true);
-    emit_load(result, context, append, heading, error)
+    emit_load(result, obsidian, context, append, heading, error)
 }
 
 fn emit_load(
     result: Result<ReadingDocument, String>,
+    obsidian: bool,
     context: *mut c_void,
     append: Append,
     heading: Heading,
     error: Text,
 ) -> *mut ReadingDocument {
-    let doc = match result {
+    let mut doc = match result {
         Ok(doc) => doc,
         Err(message) => {
             error(context, message.as_ptr(), message.len());
             return std::ptr::null_mut();
         }
     };
+    doc.set_obsidian(obsidian);
     for span in &doc.spans {
         let text = doc.span_text(span);
         append(context, text.as_ptr(), text.len(), span.flags);
@@ -111,6 +118,7 @@ unsafe extern "C" fn jmd_edited(
     edited: Bytes,
     bom: bool,
     revision: u64,
+    obsidian: bool,
     context: *mut c_void,
     append: Append,
     heading: Heading,
@@ -121,7 +129,7 @@ unsafe extern "C" fn jmd_edited(
     let result = unsafe { edited.text() }.and_then(|text| {
         ReadingDocument::project_edited(&path, text.to_owned(), bom, revision, true)
     });
-    emit_load(result, context, append, heading, error)
+    emit_load(result, obsidian, context, append, heading, error)
 }
 
 #[unsafe(no_mangle)]
@@ -173,6 +181,16 @@ unsafe extern "C" fn jmd_accept(
 #[unsafe(no_mangle)]
 extern "C" fn jmd_resume(reader: &Reader) -> usize {
     reader.resume()
+}
+
+// Only a lookup key for the bounded list of viewport positions. Never
+// substitute this for the file revision that guards actual writes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn jmd_position_key(path: *const c_char) -> u64 {
+    if path.is_null() {
+        return 0;
+    }
+    justmd_core::disk::content_revision(unsafe { CStr::from_ptr(path) }.to_bytes()).max(1)
 }
 
 #[unsafe(no_mangle)]
@@ -488,6 +506,7 @@ extern "C" fn jmd_resolve_link(
         return;
     };
     match doc.resolve_link(&link.target) {
+        Ok(LinkTarget::Position(offset)) => callback(ctx, 4, offset, "".into()),
         Ok(LinkTarget::Heading(i)) => callback(ctx, 1, i, "".into()),
         Ok(LinkTarget::Document(path)) => {
             callback(ctx, 2, 0, path.to_string_lossy().as_ref().into())

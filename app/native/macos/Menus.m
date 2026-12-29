@@ -12,6 +12,13 @@ static NSMenu *submenu(NSMenu *parent, NSString *label) {
     return menu;
 }
 
+void JMDAddExportItems(NSMenu *parent, id target) {
+    NSMenu *menu = submenu(parent,@"导出");
+    item(menu,@"Markdown 副本…",target,@selector(exportDocument:),nil).tag = 0;
+    item(menu,@"独立 HTML…",target,@selector(exportDocument:),nil).tag = 1;
+    item(menu,@"PDF…",target,@selector(exportDocument:),nil).tag = 2;
+}
+
 void JMDAddModeItems(NSMenu *menu, id target) {
     [menu addItem:NSMenuItem.separatorItem];
     item(menu,@"预览",target,@selector(previewDocument:),nil);
@@ -27,6 +34,22 @@ void JMDAddModeItems(NSMenu *menu, id target) {
 static BOOL validateMode(NSMenuItem *entry, JMDReader *reader) {
     SEL action = entry.action;
     BOOL available = reader.text && !reader.home;
+    if (action == @selector(exportDocument:))
+        return available && !reader.text.hasMarkedText && !reader.window.attachedSheet;
+    if (action == @selector(formatMarkdown:)) {
+        return reader.canFormat && reader.window.firstResponder == reader.text;
+    }
+    if (action == @selector(chooseToolbar:)) {
+        entry.state = entry.tag == [reader.defaults integerForKey:@"toolbarMode"];
+        return available && !reader.focused && !reader.text.hasMarkedText && !reader.window.attachedSheet;
+    }
+    if (action == @selector(toggleTree:)) {
+        // The native preview historically used ⌘B to show the tree. Keep it
+        // available outside the editor. Inside, ⌘B belongs to bold.
+        BOOL editing = available && reader.showingSource && reader.window.firstResponder == reader.text;
+        entry.keyEquivalentModifierMask = NSEventModifierFlagCommand | (editing ? NSEventModifierFlagOption : 0);
+        return !reader.text.hasMarkedText;
+    }
     if (action == @selector(previewDocument:)) entry.state = available && !reader.showingSource;
     else if (action == @selector(editInstant:)) entry.state = available && reader.showingSource && reader.instant;
     else if (action == @selector(editSource:)) entry.state = available && reader.showingSource && !reader.instant;
@@ -69,6 +92,7 @@ static BOOL validateMode(NSMenuItem *entry, JMDReader *reader) {
 }
 - (void)clearRecent:(id)sender {
     [self.defaults removeObjectForKey:@"recent"];
+    [self clearPositions];
     [NSNotificationCenter.defaultCenter postNotificationName:@"JMDRecentChanged" object:self.defaults];
 }
 - (void)toggle:(NSMenu *)menu title:(NSString *)title key:(NSString *)key inverted:(BOOL)inverted {
@@ -135,6 +159,7 @@ static BOOL validateMode(NSMenuItem *entry, JMDReader *reader) {
             item(menu,@"保存",self,@selector(saveDocument:),@"s");
             item(menu,self.window.representedURL ? @"另存为副本…" : @"保存到…",self,@selector(saveDocumentAs:),@"S");
             item(menu,@"拷贝 Markdown 源码",self,@selector(copySource:),@"C");
+            JMDAddExportItems(menu,self);
             [menu addItem:NSMenuItem.separatorItem];
         }
         BOOL tab = !self.home && self.multiple;
@@ -144,12 +169,16 @@ static BOOL validateMode(NSMenuItem *entry, JMDReader *reader) {
         [self options:submenu(menu,@"文档属性") key:@"propertiesAtTop" labels:@[@"状态胶囊",@"文档顶部"]
                 values:nil current:[self.defaults boolForKey:@"propertiesAtTop"]];
         [self toggle:menu title:@"字数胶囊" key:@"focusStatus" inverted:NO];
+        [self toggle:menu title:@"底部浮动工具栏" key:@"focusToolbar" inverted:NO];
         [self toggle:menu title:@"大纲视图" key:@"focusOutline" inverted:NO];
     } else if (command == JMDPreferences) {
         [self options:submenu(menu,@"文档打开方式") key:@"multiTab" labels:@[@"单文档",@"多标签"]
                 values:nil current:self.multiple];
         [self autosaveOptions:menu];
         [self toggle:menu title:@"首页显示最近文档" key:@"hideRecent" inverted:YES];
+        NSMenu *extensions = submenu(menu,@"扩展");
+        [self toggle:extensions title:@"交互表格" key:@"interactiveTables" inverted:NO];
+        [self toggle:extensions title:@"Obsidian 兼容语法" key:@"obsidian" inverted:NO];
         [menu addItem:NSMenuItem.separatorItem];
         item(menu,@"主题风格…",self,@selector(toggleAppearance:),@",").state = self.appearanceOpen;
         [self themeOptions:menu];
@@ -166,6 +195,8 @@ static BOOL validateMode(NSMenuItem *entry, JMDReader *reader) {
             return menu;
         }
         JMDAddModeItems(menu,self);
+        JMDAddToolbarItems(menu,self);
+        if (self.showingSource) JMDAddFormatItems(submenu(menu,@"格式"),self);
         item(menu,@"返回首页",self,@selector(showHome:),@"H");
         [menu addItem:NSMenuItem.separatorItem];
         [self options:submenu(menu,@"正文宽度") key:@"width"

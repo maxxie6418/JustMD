@@ -6,4 +6,5 @@
 @property(nonatomic, copy) void (^onClose)(void);
 - (void)updateStyle:(JMDStyle *)style defaults:(NSUserDefaults *)defaults;
 - (void)focusCloseButton;
+- (void)focusFontSize;
 @end

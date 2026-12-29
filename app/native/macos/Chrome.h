@@ -6,6 +6,7 @@ typedef NS_ENUM(NSInteger, JMDCommand) {
 };
 
 void JMDAddModeItems(NSMenu *menu, id target);
+void JMDAddExportItems(NSMenu *menu, id target);
 
 @interface JMDWindow : NSWindow
 @property(nonatomic, copy) BOOL (^onEscape)(void);

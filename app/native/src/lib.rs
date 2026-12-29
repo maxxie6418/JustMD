@@ -1,18 +1,26 @@
 pub mod appearance;
 mod changes;
+pub mod commands;
 mod editing;
+mod export;
+pub use export::export_html;
 mod instant;
 mod metadata;
+mod obsidian;
+mod opening;
 mod recovery;
 pub use changes::{compare_file, file_revision};
 pub use editing::{SaveError, restore_endings, save_source};
-pub use instant::{BULLET_MARKER, InstantSpan, MARKER, TASK_MARKER, instant_spans};
+pub use instant::{
+    BULLET_MARKER, InstantSpan, MARKER, TASK_MARKER, instant_spans, update_instant_spans,
+};
 pub use metadata::Property;
 pub use recovery::{Recovery, RecoveryData, RecoveryEntry, autosave_delay};
 mod elements;
 mod formula;
 mod mermaid;
 mod scene;
+pub mod table_edit;
 mod table_schema;
 pub use scene::*;
 #[cfg(target_os = "macos")]
@@ -30,7 +38,7 @@ use justmd_core::{
     storage::{LineEnding, LoadedMarkdown, decode_markdown, supports_markdown_path},
 };
 pub use projection::{
-    BLOCK_CODE, CODE, EMPHASIS, LINK, LIST_DEPTH_SHIFT, QUOTE, STRIKE, STRONG, Span,
+    BLOCK_CODE, CODE, EMPHASIS, HIGHLIGHT, LINK, LIST_DEPTH_SHIFT, QUOTE, STRIKE, STRONG, Span,
 };
 pub use reader::Reader;
 
@@ -50,6 +58,8 @@ pub struct Heading {
 /// One immutable source snapshot and its native text projection. Both AppKit
 /// and Windows consume UTF-16 offsets. Source byte zero follows any UTF-8 BOM.
 pub struct ReadingDocument {
+    obsidian: bool,
+    attachments: bool,
     pub(crate) session: DocumentSession,
     pub display: String,
     pub properties: Vec<Property>,
@@ -133,11 +143,33 @@ impl ReadingDocument {
         let source_len = source.text.len();
         let base = projection::frontmatter_end(&source.text);
         let properties = metadata::read(&source.text[..base]);
-        let (display, spans, elements) = projection::project(&source.text, attachments, base);
+        let session = DocumentSession::from_loaded(path.to_owned(), &source);
+        let mut headings: Vec<_> = session
+            .headings()
+            .iter()
+            .filter(|h| h.byte >= base)
+            .filter_map(|h| {
+                Some(Heading {
+                    title: h.text.clone(),
+                    id: h.id.clone(),
+                    level: h.level,
+                    offset: 0,
+                    source_byte: h.byte,
+                    source_utf16: session.byte_to_utf16(h.byte)?,
+                })
+            })
+            .collect();
+        if session.headings().first().is_some_and(|h| h.byte < base) {
+            assign_visible_heading_ids(&mut headings);
+        }
+        let (display, spans, elements) =
+            projection::with_headings(&source.text, attachments, base, &headings, false);
         let mut doc = Self {
+            obsidian: false,
+            attachments,
             revision,
             properties,
-            session: DocumentSession::new(path.to_owned(), source),
+            session,
             display,
             spans,
             headings: Vec::new(),
@@ -145,32 +177,10 @@ impl ReadingDocument {
             root: target.parent().ok_or("找不到文件夹。")?.to_owned(),
             source_len,
         };
-        doc.headings = doc
-            .session
-            .headings()
-            .iter()
-            // Markdown may interpret YAML comments as headings, especially
-            // if a blank line immediately follows the opening delimiter.
-            .filter(|h| h.byte >= base)
-            .filter_map(|h| {
-                Some(Heading {
-                    title: h.text.clone(),
-                    id: h.id.clone(),
-                    level: h.level,
-                    offset: doc.display_offset(h.byte)?,
-                    source_byte: h.byte,
-                    source_utf16: doc.session.byte_to_utf16(h.byte)?,
-                })
-            })
-            .collect();
-        if doc
-            .session
-            .headings()
-            .first()
-            .is_some_and(|h| h.byte < base)
-        {
-            assign_visible_heading_ids(&mut doc.headings);
+        for h in &mut headings {
+            h.offset = doc.display_offset(h.source_byte).ok_or("标题定位失败。")?;
         }
+        doc.headings = headings;
         Ok(doc)
     }
 
@@ -381,6 +391,36 @@ mod tests {
         let path = dir.path().join("test.md");
         fs::write(&path, source).unwrap();
         ReadingDocument::open(&path).unwrap()
+    }
+
+    #[test]
+    fn native_toc_and_repeated_notes_keep_real_source_positions() {
+        let src = "---\ntitle: 海\n---\n[TOC]\n\n# 海岸\n\n第一次[^a]，第二次[^a]。\n\n## 海岸\n\n[^a]: 这里是脚注\n";
+        let doc = open(src);
+        assert_eq!(doc.source(), src);
+        assert!(doc.display.starts_with("海岸\n  海岸\n海岸\n"));
+        let links = &doc.elements.links;
+        assert_eq!(links.len(), 6);
+        for (i, link) in links.iter().take(2).enumerate() {
+            assert_eq!(doc.resolve_link(&link.target), Ok(LinkTarget::Heading(i)));
+            assert_eq!(doc.source_offset(link.range.start), src.find("[TOC]"));
+        }
+        for i in 0..2 {
+            assert_eq!(
+                doc.resolve_link(&links[2 + i].target),
+                Ok(LinkTarget::Position(links[4].range.start))
+            );
+            assert_eq!(
+                doc.resolve_link(&links[4 + i].target),
+                Ok(LinkTarget::Position(links[2 + i].range.start))
+            );
+        }
+        assert_eq!(doc.display_offset(src.find("[TOC]").unwrap()), Some(0));
+        assert_eq!(
+            doc.display_offset(src.find("## 海岸").unwrap()),
+            Some(doc.headings[1].offset)
+        );
+        assert!(open("```\n[TOC]\n```\n\n# 文字").display.contains("[TOC]"));
     }
 
     #[test]

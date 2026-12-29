@@ -22,7 +22,7 @@
 @property(nonatomic, strong) NSMutableAttributedString *body;
 @property(nonatomic, strong) JMDMarkup *markup;
 @property(nonatomic, strong) NSString *error;
-@property(nonatomic) BOOL prepared, collapsed, bom;
+@property(nonatomic) BOOL prepared, collapsed, bom, obsidian, interactiveTables;
 @property(nonatomic) NSMutableArray<NSDictionary *> *fields;
 @property(nonatomic) uint64_t revision;
 @property(nonatomic) JMDFileWatch *watch;
@@ -32,6 +32,7 @@
 @end
 
 static NSString *const JMDPreferencesChanged = @"JMDPreferencesChanged";
+static NSString *const JMDReadingPositions = @"readingPositionsV1";
 
 static NSDictionary *attributes(JMDDocument *doc, uint32_t flags) {
     if (!doc.styles[@(flags)]) doc.styles[@(flags)] = [doc.style attributes:flags];
@@ -84,15 +85,15 @@ static JMDLoad *prepare(JMDDocument *doc, NSURL *url, NSString *edited) {
         NSData *text = [edited dataUsingEncoding:NSUTF8StringEncoding];
         if (text) {
             loaded = jmd_edited(url.fileSystemRepresentation,
-                (JMDBytes){text.bytes,text.length},doc.bom,doc.revision,(__bridge void *)doc,append,heading,fail);
+                (JMDBytes){text.bytes,text.length},doc.bom,doc.revision,doc.obsidian,(__bridge void *)doc,append,heading,fail);
         } else doc.error = @"源码无法转换为 UTF-8。";
     } else {
         doc.watch = [[JMDFileWatch alloc] initWithURL:url];
-        loaded = jmd_load(url.fileSystemRepresentation,(__bridge void *)doc,append,heading,fail);
+        loaded = jmd_load(url.fileSystemRepresentation,doc.obsidian,(__bridge void *)doc,append,heading,fail);
     }
     [doc.body endEditing];
     if (loaded) {
-        doc.markup = [[JMDMarkup alloc] initWithLoad:loaded];
+        doc.markup = [[JMDMarkup alloc] initWithLoad:loaded interactiveTables:doc.interactiveTables];
         doc.fields = [NSMutableArray array];
         doc.revision = jmd_metadata(loaded,(__bridge void *)doc,property);
         doc.bom = jmd_bom(loaded);
@@ -218,6 +219,7 @@ static NSURL *fileKey(NSURL *url) {
     return NO;
 }
 - (void)openURL:(NSURL *)url {
+    if (_text.cellEditor && ![_text finishCell:YES]) return;
     if (_window.attachedSheet || _text.hasMarkedText || _saving || _reviewing) { NSBeep(); return; }
     if (!self.multiple && self.dirty) {
         if ([self activateURL:url]) return;
@@ -248,16 +250,20 @@ static NSURL *fileKey(NSURL *url) {
     __weak JMDReader *weakSelf = self;
     __weak JMDTab *weakTab = task;
     JMDStyle *style = _style;
+    BOOL obsidian = [_defaults boolForKey:@"obsidian"];
+    BOOL interactive = [_defaults boolForKey:@"interactiveTables"];
     [_loads addOperationWithBlock:^{
         @autoreleasepool {
             JMDDocument *doc = [JMDDocument new];
             doc.style = style;
+            doc.obsidian = obsidian;
+            doc.interactiveTables = interactive;
             JMDLoad *loaded = prepare(doc,url,nil);
             dispatch_async(dispatch_get_main_queue(), ^{
                 JMDReader *reader = weakSelf;
                 JMDTab *tab = weakTab;
                 BOOL current = reader && tab && tab.ticket == ticket && tab.pending;
-                BOOL composing = current && reader->_tab == tab && reader.text.hasMarkedText;
+                BOOL composing = current && reader->_tab == tab && (reader.text.hasMarkedText || reader.text.cellEditor);
                 BOOL replacing = current && tab == reader->_tab && !expected;
                 if (current && (composing || (replacing && reader.window.attachedSheet) ||
                         (expected && (reader->_tab != tab || reader.home || doc.revision != expected)))) {
@@ -270,6 +276,7 @@ static NSURL *fileKey(NSURL *url) {
                     return;
                 }
                 NSUInteger anchor = expected && current ? reader.topOffset : 0;
+                if (loaded && replacing && !expected) [reader rememberPosition];
                 // The Rust side consumes the result even after cancellation.
                 if (loaded && !jmd_accept(current ? tab.state : NULL, ticket, loaded,
                         current && tab == reader->_tab ? reader.displayAnchor : 0)) return;
@@ -278,6 +285,7 @@ static NSURL *fileKey(NSURL *url) {
                 tab.pending = nil;
                 if (!loaded) {
                     if (jmd_fail(tab.state,ticket)) [reader showError:doc.error];
+                    [reader refreshExtension];
                     return;
                 }
                 [reader forgetDraft:tab];
@@ -289,14 +297,15 @@ static NSURL *fileKey(NSURL *url) {
                 tab.document = doc;
                 tab.source = expected && reader.showingSource;
                 tab.instant = expected && tab.instant;
-                tab.anchor = expected ? MIN(anchor,tab.source ? [reader projectedSource:tab].length : doc.body.length) : jmd_resume(tab.state);
+                tab.anchor = expected ? MIN(anchor,tab.source ? [reader projectedSource:tab].length : doc.body.length)
+                                      : [reader restoredAnchor:tab];
                 tab.selection = NSMakeRange(tab.anchor,0);
                 if (![reader->_tabs containsObject:tab]) [reader->_tabs addObject:tab];
                 // Show the first usable window promptly. For a batch, avoid
                 // laying out intermediate tabs, or stealing focus after the
                 // user has selected a different document.
                 if (expected || replacing || !reader->_active || (reader->_activatePending && !reader->_pending.count &&
-                        !reader.text.hasMarkedText && !reader.window.attachedSheet)) {
+                        !reader.text.hasMarkedText && !reader.text.cellEditor && !reader.window.attachedSheet)) {
                     [reader displayTab:tab];
                     if (expected) [reader finishResolution:YES];
                 } else {
@@ -319,6 +328,7 @@ static NSURL *draftURL(void) {
 }
 
 - (JMDReader *)draftWindow {
+    if (_text.cellEditor && ![_text finishCell:YES]) return nil;
     if (_window.attachedSheet || _text.hasMarkedText || _saving || _reviewing) { NSBeep(); return nil; }
     if (!self.multiple && (_tab || _pending.count)) {
         if ([NSApp.delegate isKindOfClass:JMDApplication.class])
@@ -337,6 +347,8 @@ static NSURL *draftURL(void) {
     tab.document = [JMDDocument new];
     if (!target->_style) target->_style = [[JMDStyle alloc] initWithDefaults:target.defaults];
     tab.document.style = target.style;
+    tab.document.obsidian = [target.defaults boolForKey:@"obsidian"];
+    tab.document.interactiveTables = [target.defaults boolForKey:@"interactiveTables"];
     JMDLoad *loaded = prepare(tab.document,tab.url,@"");
     if (!loaded || !jmd_accept(tab.state,jmd_begin(tab.state),loaded,0)) {
         [target showError:tab.document.error ?: @"无法新建文档。"];
@@ -403,6 +415,8 @@ static NSURL *draftURL(void) {
     doc.style = _style;
     doc.revision = entry.revision;
     doc.bom = entry.bom;
+    doc.obsidian = [_defaults boolForKey:@"obsidian"];
+    doc.interactiveTables = [_defaults boolForKey:@"interactiveTables"];
     [_loads addOperationWithBlock:^{
         @autoreleasepool {
             if (entry.url) doc.watch = [[JMDFileWatch alloc] initWithURL:url];
@@ -481,6 +495,7 @@ static NSURL *draftURL(void) {
     _text.delegate = self;
     __weak JMDReader *weak = self;
     _text.onFind = ^(NSMenuItem *sender) { [weak find:sender]; };
+    _text.onImage = ^(NSURL *url, NSData *bitmap) { [weak insertImage:url bitmap:bitmap]; };
     _text.onInstant = ^(NSRange selection) {
         JMDReader *reader = weak;
         if (!reader || reader.home || reader.showingSource || NSMaxRange(selection)>reader.text.string.length) return;
@@ -567,6 +582,7 @@ static NSURL *draftURL(void) {
 }
 
 - (void)showHome:(id)sender {
+    if (_text.cellEditor && ![_text finishCell:YES]) return;
     if (_text.hasMarkedText || _window.attachedSheet || _saving || _reviewing) { NSBeep(); return; }
     [self presentHome];
 }
@@ -663,6 +679,10 @@ static NSURL *draftURL(void) {
     if (close) [_window makeFirstResponder:_home ? (NSView *)_welcome : _text];
     else [_panel focusCloseButton];
 }
+- (void)showFontSize {
+    if (!self.appearanceOpen) [self toggleAppearance:nil];
+    [_panel focusFontSize];
+}
 - (void)showDrop:(BOOL)visible {
     if (visible && !_overlay) {
         _overlay = [JMDDropOverlay new];
@@ -681,6 +701,7 @@ static NSURL *draftURL(void) {
     [self updateSaveIndicator];
 }
 - (void)selectTab:(NSUInteger)index {
+    if (_text.cellEditor && ![_text finishCell:YES]) return;
     if (index >= _tabs.count) return;
     _activatePending = NO;
     if (_window.miniaturized) [_window deminiaturize:nil];
@@ -689,6 +710,7 @@ static NSURL *draftURL(void) {
     else [_window makeKeyAndOrderFront:nil];
 }
 - (void)closeTab:(NSUInteger)index {
+    if (_text.cellEditor && ![_text finishCell:YES]) return;
     if (index >= _tabs.count) return;
     if (_text.hasMarkedText || _window.attachedSheet || _saving || _reviewing) { NSBeep(); return; }
     JMDTab *tab = _tabs[index];
@@ -702,6 +724,7 @@ static NSURL *draftURL(void) {
     NSUInteger index = [_tabs indexOfObjectIdenticalTo:tab];
     if (index == NSNotFound) return;
     BOOL active = _tab == tab;
+    if (active) [self rememberPosition];
     [self forgetDraft:tab];
     [_tabs removeObjectAtIndex:index];
     if (!active) { [self refreshTabs]; return; }
@@ -722,6 +745,7 @@ static NSURL *draftURL(void) {
 }
 - (void)rememberTab {
     if (!_tab || _home) return;
+    [self rememberPosition];
     if (_showingSource) {
         [_text breakUndoCoalescing];
         _tab.editor.text = _text.string;
@@ -729,6 +753,45 @@ static NSURL *draftURL(void) {
     _tab.anchor = self.topOffset;
     _tab.selection = _text.selectedRange;
     _tab.source = _showingSource;
+}
+
+// Save only the UTF-16 source anchor and view choice, with separate path
+// and byte fingerprints. No bookmark, extra pathname or text in preferences.
+static NSString *positionId(NSURL *url) {
+    uint64_t key = jmd_position_key(url.URLByStandardizingPath.fileSystemRepresentation);
+    return key ? [@(key) stringValue] : nil;
+}
+- (void)clearPositions { [_defaults removeObjectForKey:JMDReadingPositions]; }
+- (void)rememberPosition {
+    if (!_tab || _home || ![_tabs containsObject:_tab] || _tab.untitled || _tab.recovered ||
+        !_active.revision || _tab.editor.dirty || _text.hasMarkedText || _text.cellEditor) return;
+    NSString *key = positionId(_tab.url);
+    if (!key) return;
+    NSUInteger top = self.topOffset;
+    NSUInteger source = top && !_showingSource ? jmd_map(_tab.state,top,true,false) : top;
+    NSDictionary *latest = @{@"id":key, @"revision":[@(_active.revision) stringValue],
+                             @"source":@(source), @"instant":@(_tab.instant)};
+    NSArray *saved = [_defaults arrayForKey:JMDReadingPositions];
+    NSMutableArray *slots = [NSMutableArray arrayWithObject:latest];
+    for (NSDictionary *item in saved) {
+        if ([item isKindOfClass:NSDictionary.class] && ![item[@"id"] isEqual:key]) [slots addObject:item];
+        if (slots.count==32) break;
+    }
+    if (![slots isEqualToArray:saved]) [_defaults setObject:slots forKey:JMDReadingPositions];
+}
+- (NSUInteger)restoredAnchor:(JMDTab *)tab {
+    NSString *key = positionId(tab.url);
+    for (NSDictionary *item in [_defaults arrayForKey:JMDReadingPositions]) {
+        if (![item isKindOfClass:NSDictionary.class] || ![item[@"id"] isEqual:key]) continue;
+        tab.instant = [item[@"instant"] isEqual:@YES];
+        if (![item[@"revision"] isEqual:[@(tab.document.revision) stringValue]] ||
+            ![item[@"source"] isKindOfClass:NSNumber.class]) return 0;
+        NSUInteger source = [item[@"source"] unsignedIntegerValue];
+        if (!source || source>16*1024*1024) return 0;
+        NSUInteger offset = jmd_map(tab.state,source,false,false);
+        return offset <= tab.document.body.length ? offset : 0;
+    }
+    return jmd_resume(tab.state);
 }
 - (void)displayTab:(JMDTab *)tab {
     if (!_window) {
@@ -773,7 +836,8 @@ static NSURL *draftURL(void) {
     doc.watch.onChange = ^{ [weak diskChanged]; };
     [doc.watch start:doc.revision];
     if (tab.recovered) [doc.watch recheck];
-    if (tab.editor.needsPreview) [self scheduleProjection];
+    if (![self usesCurrentExtensions:doc]) [self refreshExtension];
+    else if (tab.editor.needsPreview) [self scheduleProjection];
 }
 - (void)rememberRecent:(NSURL *)url {
     NSMutableArray *recent = [[_defaults stringArrayForKey:@"recent"] mutableCopy] ?: [NSMutableArray array];
@@ -837,6 +901,11 @@ static NSURL *draftURL(void) {
 
 - (void)settingsChanged:(NSNotification *)note {
     NSString *key = note.userInfo[@"key"];
+    if ([key isEqual:@"obsidian"] || [key isEqual:@"interactiveTables"]) {
+        [_text clearTableHover];
+        [self refreshExtension];
+        return;
+    }
     if ([key isEqual:@"autoSaveMode"]) {
         for (JMDTab *tab in _tabs) [self scheduleAutosave:tab];
         [self updateSaveIndicator];
@@ -886,7 +955,7 @@ static NSURL *draftURL(void) {
 - (void)updateInset:(NSNotification *)note {
     if (!_pageWidth) return;
     CGFloat inset = MAX(12, (NSWidth(_scroll.contentView.bounds)-_pageWidth)/2);
-    BOOL show = !_home && !_showingSource && _active.fields.count && [_defaults boolForKey:@"propertiesAtTop"];
+    BOOL show = !_home && (!_showingSource || self.instant) && _active.fields.count && [_defaults boolForKey:@"propertiesAtTop"];
     BOOL finding = _findBar && !_findBar.hidden;
     CGFloat y = finding ? 52 : 42;
     if (show) {
@@ -898,6 +967,9 @@ static NSURL *draftURL(void) {
             _properties.onToggle = ^(BOOL expanded) { [weak expandProperties:expanded]; };
             [_text addSubview:_properties];
         }
+        __weak JMDReader *owner = self;
+        if (self.instant) _properties.onEdit = ^(NSButton *sender) { [owner propertyMenu:sender]; };
+        else _properties.onEdit = nil;
         [_properties updateStyle:_style fields:_active.fields];
         if (_properties.expanded == _active.collapsed) _properties.expanded = !_active.collapsed;
         CGFloat cap = MAX(78,floor(NSHeight(_scroll.contentView.bounds)*.45));
@@ -926,6 +998,18 @@ static NSURL *draftURL(void) {
     // overlay the tree. Neither the tree nor the rail can reflow the page.
     BOOL narrow = width < 768;
     BOOL panel = self.appearanceOpen;
+    NSInteger toolbar = _focused ? ([_defaults boolForKey:@"focusToolbar"] ? JMDToolbarFloat : JMDToolbarHidden) :
+        [_defaults integerForKey:@"toolbarMode"];
+    BOOL editing = _showingSource && !_home && !(narrow && (_treeVisible && !_focused));
+    BOOL pinned = editing && toolbar == JMDToolbarTop;
+    BOOL floating = editing && toolbar == JMDToolbarFloat;
+    if ((pinned || floating) && !_formatBar) {
+        _formatBar = [JMDFormatBar new];
+        _formatBar.reader = self;
+        [_canvas addSubview:_formatBar positioned:NSWindowBelow relativeTo:_header];
+    }
+    _formatBar.hidden = !(pinned || floating);
+    if (pinned) available -= 34;
     // In a narrow window keep the sample above the scrollable controls.
     CGFloat base = 0;
     if (panel) {
@@ -944,7 +1028,7 @@ static NSURL *draftURL(void) {
     // both pills. An incoming notice never changes the viewport.
     _status.hidden = _home || panel || (_focused ? ![_defaults boolForKey:@"focusStatus"] : [_defaults boolForKey:@"hideStatus"]);
     BOOL dock = narrow || _treeVisible || _pageLeft < 390;
-    CGFloat bottom = base+(dock && !_status.hidden ? 44 : 0);
+    CGFloat bottom = base+(floating ? 50 : (dock && !_status.hidden ? 44 : 0));
     NSRect frame = NSMakeRect(scrollLeft,bottom,width-scrollLeft,available-bottom);
     if (!NSEqualRects(frame,_scroll.frame)) {
         _scroll.frame = frame;
@@ -963,7 +1047,8 @@ static NSURL *draftURL(void) {
     _workspace.frame = NSMakeRect(0,0,treeWidth,available);
     if (narrow && !_workspace.hidden) _status.hidden = YES;
     [_status setFrameOrigin:NSMakePoint(14+(_workspace.hidden ? 0 : treeWidth),14)];
-    _outline.frame = NSMakeRect(width-262,base+16,240,available-32-base);
+    CGFloat railBase = base + (floating ? 38 : 0);
+    _outline.frame = NSMakeRect(width-262,railBase+16,240,available-32-railBase);
     NSInteger mode = [_defaults integerForKey:@"outline"];
     if (_focused) mode = [_defaults boolForKey:@"focusOutline"] ? (mode == 2 ? 0 : mode) : 2;
     if (_outline.mode != mode) {
@@ -991,6 +1076,19 @@ static NSURL *draftURL(void) {
     }
     _widthHint.frame = NSMakeRect(floor(_pageLeft+_pageWidth/2)-45,available-32,90,24);
     [self updateControls];
+    if (pinned || floating) {
+        CGFloat first = _workspace.hidden ? 0 : treeWidth;
+        if (panel && !narrow) first = NSMaxX(_panel.frame)+8;
+        if (pinned) {
+            _formatBar.frame = NSMakeRect(first,available,width-first,34);
+        } else {
+            first = MAX(first+8, _status.hidden ? 8 : NSMaxX(_status.frame)+8);
+            CGFloat w = MIN(536,MIN(_pageWidth,width-first-8));
+            CGFloat x = MAX(first,MIN(width-w-8,floor(_pageLeft+(_pageWidth-w)/2)));
+            _formatBar.frame = NSMakeRect(x,base+8,w,34);
+        }
+        [_formatBar updateStyle:_style pinned:pinned];
+    }
     [self positionFind];
     [self updateNotice];
 }
@@ -1042,6 +1140,11 @@ static NSURL *draftURL(void) {
     else [self openURL:url];
 }
 - (BOOL)escape {
+    [_text cancelContinuation];
+    if (_text.cellEditor) {
+        if ([_text finishCell:NO]) [_window makeFirstResponder:_text];
+        return YES;
+    }
     if ([_status escape]) return YES;
     if (_findBar && !_findBar.hidden) [_findBar dismiss];
     else if (self.appearanceOpen) [self toggleAppearance:nil];
@@ -1136,11 +1239,12 @@ static NSURL *draftURL(void) {
     // there invalidates earlier discard approvals, including on Cmd+Q.
     NSMutableArray *validate = [NSMutableArray array];
     for (JMDReader *reader in readers) {
+        if (reader.text.cellEditor && ![reader.text finishCell:YES]) { done(NO); return; }
         NSUInteger serial = reader->_edits;
         JMDTab *retained = reader->_tab;
         NSArray *tabs = reader->_tabs.copy;
         [validate addObject:[^BOOL{
-            return !reader.saving && !reader.text.hasMarkedText && !reader->_reviewing &&
+            return !reader.saving && !reader.text.hasMarkedText && !reader.text.cellEditor && !reader->_reviewing &&
                 reader->_edits == serial && [reader->_tabs isEqualToArray:tabs] &&
                 (!keep || retained == reader->_tab);
         } copy]];
@@ -1176,6 +1280,7 @@ static NSURL *draftURL(void) {
     }];
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
+    if (_text.cellEditor && ![_text finishCell:YES]) return NO;
     if (_saving || _reviewing || _text.hasMarkedText || sender.attachedSheet) { NSBeep(); return NO; }
     if (!self.hasChanges) return YES;
     [self reviewTabs:_tabs.copy completion:^(BOOL ok) {
@@ -1185,6 +1290,7 @@ static NSURL *draftURL(void) {
 }
 
 - (void)windowWillClose:(NSNotification *)note {
+    [self rememberPosition];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     if (!_window.zoomed && !(_window.styleMask & NSWindowStyleMaskFullScreen)) [_window saveFrameUsingName:@"NativeReader"];
     [self cancelLoads];
@@ -1276,6 +1382,13 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
             if (!url || ![NSWorkspace.sharedWorkspace openURL:url]) [self showError:@"无法打开网页。"];
             break;
         }
+        case 4: {
+            if (result.heading > view.string.length) { [self showError:@"没有找到文档内的位置。"]; break; }
+            view.selectedRange = NSMakeRange(result.heading,0);
+            [self scrollTo:result.heading];
+            [_window makeFirstResponder:view];
+            break;
+        }
         default: [self showError:result.value ?: @"无法打开链接。"];
     }
     return YES;
@@ -1306,6 +1419,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     return view == _text && _showingSource && !_home ? _tab.editor.undo : nil;
 }
 - (void)styleEditor {
+    [_text clearTableHover];
     if (_text.hasMarkedText) {
         // Preferences can change in a different window while an IME owns
         // this view. Restyle once it gives the buffer back, even on cancel.
@@ -1319,6 +1433,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
         });
         return;
     }
+    [_text cancelContinuation];
     if (self.instant) {
         _text.instantLayout = [[JMDInstantLayout alloc] initWithView:_text style:_style];
         [_text.instantLayout refresh];
@@ -1330,6 +1445,8 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 }
 - (void)installText {
     _installing = YES;
+    [_text clearTableHover];
+    [_text cancelContinuation];
     _text.instantLayout = nil;
     _text.markup = nil;
     if (_showingSource && !_tab.editor)
@@ -1352,9 +1469,11 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 
 - (void)textViewDidChangeSelection:(NSNotification *)note {
     if (_installing || note.object != _text) return;
+    if (!NSEqualRanges(_text.selectedRange,NSMakeRange(_text.string.length,0))) [_text cancelContinuation];
     if (!_showingSource && !NSEqualRanges(_text.selectedRange,_tab.editor.previewSelection))
         _tab.editor.hasSelectionPair = NO;
     [_text.instantLayout selectionChanged];
+    [_formatBar refreshSelection];
 }
 
 - (NSInteger)autosaveMode {
@@ -1533,17 +1652,33 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     // discard before the read is not consent to discard these new edits.
     if (_tab.pending) [self cancelLoads];
     _edits++;
+    [_text clearTableHover];
     [_tab.editor changed:_text.string];
     // NSTextView restores attributed text during undo, possibly from a
     // different editor or theme. Retain the characters and current style.
     if (_tab.editor.undo.isUndoing || _tab.editor.undo.isRedoing) [self styleEditor];
     else [_text.instantLayout textChanged];
+    [_formatBar refreshSelection];
     [self trackChanges:_tab];
     [self updateSaveIndicator];
     [self updateNotice];
     if (!_text.hasMarkedText) [_findBar refresh];
     [self scheduleProjection];
 }
+- (BOOL)usesCurrentExtensions:(JMDDocument *)doc {
+    return doc.obsidian == [_defaults boolForKey:@"obsidian"] &&
+           doc.interactiveTables == [_defaults boolForKey:@"interactiveTables"];
+}
+- (void)refreshExtension {
+    if (!_active || _home || [self usesCurrentExtensions:_active]) return;
+    // Do not reinstall an active source view or interrupt an IME. The
+    // preview request will use the same buffer, BOM and baseline revision.
+    if (_showingSource) {
+        _tab.editor.needsPreview = YES;
+        [self scheduleProjection];
+    } else [self projectSource:NO];
+}
+
 - (void)scheduleProjection {
     NSUInteger request = ++_projection;
     __weak JMDReader *weak = self;
@@ -1558,6 +1693,9 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 // Work on an immutable string without touching the typing storage or its
 // undo stack. Only the latest projection for the visible tab may publish.
 - (void)projectSource:(BOOL)switchToPreview {
+    [self projectSource:switchToPreview then:nil];
+}
+- (void)projectSource:(BOOL)switchToPreview then:(dispatch_block_t)completion {
     if (_tab.pending || _home || _text.hasMarkedText) return;
     NSUInteger request = ++_projection;
     NSString *snapshot = self.sourceText;
@@ -1566,14 +1704,19 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     doc.style = _style;
     doc.bom = _active.bom;
     doc.revision = _active.revision;
+    doc.obsidian = [_defaults boolForKey:@"obsidian"];
+    doc.interactiveTables = [_defaults boolForKey:@"interactiveTables"];
     __weak JMDReader *weak = self;
     [_loads addOperationWithBlock:^{
         @autoreleasepool {
             JMDLoad *loaded = prepare(doc,url,snapshot);
             dispatch_async(dispatch_get_main_queue(), ^{
                 JMDReader *owner = weak;
-                if (!owner || request != owner->_projection || owner->_tab.pending || owner.text.hasMarkedText) {
+                if (!owner || request != owner->_projection || owner->_tab.pending || owner.text.hasMarkedText ||
+                    ![owner usesCurrentExtensions:doc]) {
                     if (loaded) jmd_accept(NULL,0,loaded,0);
+                    if (owner && request == owner->_projection && owner.text.hasMarkedText)
+                        [owner scheduleProjection];
                     return;
                 }
                 if (!loaded) {
@@ -1581,6 +1724,17 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
                     return;
                 }
                 JMDTab *tab = owner->_tab;
+                NSUInteger top = 0, from = 0, until = 0;
+                if (!owner.showingSource) {
+                    // Display lengths can change when aliases and ==markers==
+                    // appear. Map the live viewport through the previous source
+                    // before the new projection consumes the old reader.
+                    NSRange selected = owner.text.selectedRange;
+                    NSUInteger visible = owner.topOffset;
+                    top = visible ? jmd_map(tab.state,visible,true,false) : 0;
+                    from = jmd_map(tab.state,selected.location,true,false);
+                    until = selected.length ? jmd_map(tab.state,NSMaxRange(selected),true,true) : from;
+                }
                 if (!jmd_accept(tab.state,jmd_begin(tab.state),loaded,0)) return;
                 doc.watch = tab.document.watch;
                 doc.collapsed = tab.document.collapsed;
@@ -1593,14 +1747,64 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
                 [owner.outline setTitles:[doc.headings valueForKey:@"title"] levels:[doc.headings valueForKey:@"level"]];
                 [owner updateStatistics];
                 [owner updateControls];
-                [owner scrolled:nil];
+                if (owner.instant) [owner updateInset:nil];
                 if (!owner.showingSource) {
-                    [owner rememberTab];
-                    [owner displayTab:tab];
+                    if (doc.style != owner.style) [owner restyle];
+                    else [doc.markup styleBody:doc.body style:owner.style width:owner->_pageWidth];
+                    doc.prepared = YES;
+                    NSUInteger start = jmd_map(tab.state,from,false,false);
+                    NSUInteger end = until>from ? jmd_map(tab.state,until,false,true) : start;
+                    tab.anchor = top ? jmd_map(tab.state,top,false,false) : 0;
+                    tab.selection = NSMakeRange(start,MAX(start,end)-start);
+                    tab.editor.hasSelectionPair = NO;
+                    [owner installText];
+                    [owner layout];
+                    owner.text.selectedRange = tab.selection;
+                    [owner.findBar refresh];
+                    [owner scrollTo:tab.anchor];
                 } else if (switchToPreview) [owner toggleSource:nil];
+                [owner scrolled:nil];
+                if (completion) completion();
             });
         }
     }];
+}
+- (void)viewTable:(NSUInteger)number {
+    if (!self.instant || !self.canFormat || _tab.pending) return;
+    NSRange selection = _text.selectedRange;
+    JMDTab *tab = _tab;
+    NSUInteger edits = _edits;
+    __weak JMDReader *weak = self;
+    BOOL (^current)(void) = ^BOOL{
+        JMDReader *owner = weak;
+        return owner && owner->_tab == tab && owner->_edits == edits && owner.instant &&
+               !tab.pending && NSEqualRanges(owner.text.selectedRange,selection);
+    };
+    if (tab.editor.needsPreview || ![self usesCurrentExtensions:_active]) {
+        [self projectSource:NO then:^{
+            if (current()) [weak viewTable:number];
+        }];
+        return;
+    }
+    if (number >= _active.markup.tables.count) { NSBeep(); return; }
+    if (!_active.prepared) {
+        [_active.markup styleBody:_active.body style:_style width:_pageWidth];
+        _active.prepared = YES;
+    }
+    JMDTable *table = _active.markup.tables[number];
+    JMDTableViewer *viewer = [_active.markup viewerForTable:table text:_active.body.string];
+    if (!viewer) { NSBeep(); return; }
+    JMDMarkup *markup = _active.markup;
+    viewer.openLinkAt = ^(NSUInteger at) {
+        if (current()) JMDOpenTableAddress([markup linkAt:at]);
+    };
+    viewer.jumpToCell = ^(NSUInteger row, NSUInteger column) {
+        if (!current() || !weak.canFormat) return;
+        [weak.window makeFirstResponder:weak.text];
+        NSString *position = [NSString stringWithFormat:@"%lu,%lu",row,column];
+        if (![weak.text runTable:JMDJumpToCell argument:position]) NSBeep();
+    };
+    [viewer showInWindow:_window];
 }
 - (void)copySource:(id)sender {
     if (!_active || _home) return;
@@ -1616,6 +1820,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 - (void)editInstant:(id)sender { [self enterEditor:YES]; }
 - (void)editSource:(id)sender { [self enterEditor:NO]; }
 - (BOOL)canChangeMode {
+    if (_text.cellEditor && ![_text finishCell:YES]) return NO;
     return _active && !_home && !_text.hasMarkedText && !_window.attachedSheet && !_tab.pending;
 }
 - (void)previewDocument:(id)sender {
@@ -1640,6 +1845,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     [self styleEditor];
     _text.selectedRange = selection;
     [self updateControls];
+    [self updateInset:nil];
     [self scrollTo:top];
     [_window makeFirstResponder:_text];
 }
@@ -1718,6 +1924,51 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     [self scrollTo:0];
     [_window makeFirstResponder:_text];
 }
+- (void)propertyMenu:(NSButton *)sender {
+    if (!self.instant || !self.canFormat) return;
+    if (_tab.editor.needsPreview) { [self projectSource:NO]; NSBeep(); return; }
+    NSMenu *menu = [NSMenu new];
+    for (NSDictionary *field in _active.fields) {
+        if ([field[@"kind"] integerValue] > 1) continue;
+        NSMenuItem *item = [menu addItemWithTitle:field[@"key"] action:@selector(changeProperty:) keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = field;
+    }
+    if (menu.numberOfItems) [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"查看源码" action:@selector(propertySource:) keyEquivalent:@""].target = self;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,-4) inView:sender];
+}
+- (void)propertySource:(id)sender { [self showPropertiesSource]; }
+- (void)changeProperty:(NSMenuItem *)item {
+    if (!self.canFormat || !self.instant || _tab.editor.needsPreview) return;
+    NSDictionary *field = item.representedObject;
+    NSString *key = field[@"key"];
+    BOOL tags = [field[@"kind"] integerValue] == 1;
+    NSAlert *dialog = [NSAlert new];
+    dialog.messageText = [@"编辑属性 · " stringByAppendingString:key];
+    dialog.informativeText = tags ? @"每行一个标签。" : @"修改当前字段并保留原有注释。";
+    [dialog addButtonWithTitle:@"应用"];
+    [dialog addButtonWithTitle:@"取消"].keyEquivalent = @"\e";
+    NSScrollView *box = [NSTextView scrollableTextView];
+    box.frame = NSMakeRect(0,0,320,tags ? 110 : 54);
+    NSTextView *text = box.documentView;
+    text.richText = NO;
+    text.automaticQuoteSubstitutionEnabled = NO;
+    text.automaticDashSubstitutionEnabled = NO;
+    text.font = [NSFont systemFontOfSize:14];
+    text.string = field[@"value"];
+    dialog.accessoryView = box;
+    dialog.window.initialFirstResponder = text;
+    JMDTab *tab = _tab;
+    NSUInteger version = _edits;
+    [dialog beginSheetModalForWindow:_window completionHandler:^(NSModalResponse result) {
+        if (result != NSAlertFirstButtonReturn || text.hasMarkedText || self->_tab != tab ||
+            self->_edits != version || [text.string isEqual:field[@"value"]]) return;
+        [self.window makeFirstResponder:self.text];
+        if (![self.text editProperty:key value:text.string])
+            [self editingError:@"无法安全修改此字段，请检查内容或在源码模式编辑。"];
+    }];
+}
 - (void)findVisibilityChanged {
     CGFloat before = _text.textContainerOrigin.y;
     CGFloat top = NSMinY(_text.visibleRect);
@@ -1727,6 +1978,8 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
 - (void)positionFind {
     CGFloat width = NSWidth(_canvas.bounds);
     CGFloat y = NSHeight(_canvas.bounds) - (_header.hidden ? 0 : 38);
+    if (_formatBar && !_formatBar.hidden && !_focused && [_defaults integerForKey:@"toolbarMode"] == JMDToolbarTop)
+        y -= 34;
     CGFloat right = _focused ? 78 : 12;
     CGFloat w = MIN(322,width-right-8);
     _findBar.frame = NSMakeRect(width-w-right,y-46,w,40);
@@ -1759,8 +2012,10 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     _notice.dirty = self.dirty;
     [_notice updateStyle:_style error:watch.error];
     CGFloat x = _status.hidden ? NSMinX(_status.frame) : NSMaxX(_status.frame)+8;
-    BOOL stack = x + NSWidth(_notice.frame) > width-12;
-    [_notice setFrameOrigin:NSMakePoint(stack ? NSMinX(_status.frame) : x,stack ? 48 : 12)];
+    BOOL floating = _formatBar && !_formatBar.hidden && NSMinY(_formatBar.frame)<48;
+    CGFloat limit = floating ? NSMinX(_formatBar.frame)-8 : width-12;
+    BOOL stack = x + NSWidth(_notice.frame) > limit;
+    [_notice setFrameOrigin:NSMakePoint(stack ? NSMinX(_status.frame) : x,stack ? 50 : 12)];
 }
 - (void)editingError:(NSString *)message {
     NSAlert *alert = [NSAlert new];
@@ -1777,12 +2032,176 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     if (done) done(ok);
 }
 - (void)saveDocument:(id)sender {
+    if (_text.cellEditor && ![_text finishCell:YES]) return;
     if (_reviewing || _saving || _home || !_active || _window.attachedSheet) return;
     [self writeToCopy:nil expected:_active.revision];
 }
 - (void)saveDocumentAs:(id)sender {
+    if (_text.cellEditor && ![_text finishCell:YES]) return;
     if (_reviewing || _saving || _home || !_active || _text.hasMarkedText || _window.attachedSheet) return;
     [self chooseCopy];
+}
+
+// Reuse first save, including create-only semantics and cancellation. The
+// selection and document may change while a save or image decode is pending.
+- (void)insertImage:(NSURL *)url bitmap:(NSData *)bitmap {
+    if (!self.canFormat || !_active || _saving || _reviewing || _pending.count || _resolution) {
+        NSBeep();
+        return;
+    }
+    NSRange selection = _text.selectedRange;
+    if ((url && !url.isFileURL) || (!url && !bitmap.length) ||
+        [_text.string rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet options:0 range:selection].location!=NSNotFound) {
+        [self editingError:@"请在同一段内选择图片的替代文字，或将光标置于插入位置。"];
+        return;
+    }
+    __weak JMDReader *weak = self;
+    __weak JMDTab *tab = _tab;
+    NSUInteger serial = _edits;
+    BOOL (^current)(void) = ^BOOL {
+        JMDReader *owner = weak;
+        return owner && owner->_tab == tab && owner->_edits == serial && owner.canFormat &&
+            !owner->_pending.count && !owner->_reviewing && owner.window.representedURL &&
+            NSEqualRanges(owner.text.selectedRange,selection);
+    };
+    void (^insert)(BOOL) = ^(BOOL saved) {
+        if (saved && current()) [weak insertSavedImage:url bitmap:bitmap current:current];
+    };
+    if (_tab.untitled) {
+        _resolution = insert;
+        [self chooseCopy];
+    } else insert(YES);
+}
+
+// Save an independent PDF, never print to the configured physical printer.
+// The staging directory and print view belong only to this export. Publish
+// by moving the completed PDF to a new file, without replacing an existing one.
+static NSString *writePDF(JMDDocument *document, NSURL *target) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSError *error = nil;
+    NSURL *directory = [files URLForDirectory:NSItemReplacementDirectory inDomain:NSUserDomainMask
+                            appropriateForURL:target create:YES error:&error];
+    if (!directory) return error.localizedDescription ?: @"无法准备 PDF 临时目录。";
+    NSURL *staged = [directory URLByAppendingPathComponent:@"JustMD.pdf"];
+    @try {
+        NSPrintInfo *info = NSPrintInfo.sharedPrintInfo.copy;
+        info.jobDisposition = NSPrintSaveJob;
+        info.dictionary[NSPrintJobSavingURL] = staged;
+        info.dictionary[NSPrintAllPages] = @YES;
+        info.paperSize = NSMakeSize(595.28,841.89);
+        info.leftMargin = info.rightMargin = 42;
+        info.topMargin = info.bottomMargin = 42;
+        info.horizontalPagination = NSPrintingPaginationModeFit;
+        info.verticalPagination = NSPrintingPaginationModeAutomatic;
+        info.verticallyCentered = NO;
+        CGFloat width = floor(info.paperSize.width-info.leftMargin-info.rightMargin);
+        [document.markup styleBody:document.body style:document.style width:width];
+        JMDTextView *view = [[JMDTextView alloc] initWithFrame:NSMakeRect(0,0,width,1)];
+        view.drawsBackground = view.editable = view.selectable = NO;
+        view.textContainerInset = NSZeroSize;
+        view.textContainer.lineFragmentPadding = 0;
+        view.textContainer.containerSize = NSMakeSize(width,CGFLOAT_MAX);
+        view.layoutManager.delegate = view;
+        view.markup = document.markup;
+        [view.textStorage setAttributedString:document.body];
+        [view.layoutManager ensureLayoutForTextContainer:view.textContainer];
+        CGFloat h = ceil(NSMaxY([view.layoutManager usedRectForTextContainer:view.textContainer]));
+        [view setFrameSize:NSMakeSize(width,MAX(1,h))];
+        NSPrintOperation *job = [NSPrintOperation printOperationWithView:view printInfo:info];
+        job.showsPrintPanel = job.showsProgressPanel = NO;
+        if (![job.printInfo.jobDisposition isEqual:NSPrintSaveJob] ||
+            ![job.printInfo.dictionary[NSPrintJobSavingURL] isEqual:staged] || ![job runOperation])
+            return @"PDF 排版或写入失败。";
+        CGPDFDocumentRef pdf = CGPDFDocumentCreateWithURL((__bridge CFURLRef)staged);
+        BOOL valid = pdf && CGPDFDocumentGetNumberOfPages(pdf)>0;
+        if (pdf) CGPDFDocumentRelease(pdf);
+        if (!valid) return @"生成的 PDF 不可读。";
+        if (![files moveItemAtURL:staged toURL:target error:&error])
+            return error.localizedDescription ?: @"无法保存 PDF。";
+    } @catch (NSException *exception) {
+        return exception.reason ?: @"PDF 排版失败。";
+    } @finally {
+        [files removeItemAtURL:directory error:NULL];
+    }
+    return nil;
+}
+
+- (NSOperationQueue *)saveQueue {
+    if (!_writes) {
+        _writes = [NSOperationQueue new];
+        _writes.maxConcurrentOperationCount = 1;
+        _writes.qualityOfService = NSQualityOfServiceUserInitiated;
+    }
+    return _writes;
+}
+- (void)exportSnapshot:(NSString *)snapshot from:(NSURL *)source to:(NSURL *)target
+            completion:(void (^)(NSString *error))completion {
+    NSString *ext = target.pathExtension.lowercaseString;
+    BOOL pdf = [ext isEqual:@"pdf"];
+    BOOL markdown = [ext isEqual:@"md"] || [ext isEqual:@"markdown"];
+    if (!source.fileSystemRepresentation || !target.fileSystemRepresentation ||
+        (!pdf && !markdown && ![ext isEqual:@"html"]) || [source isEqual:target] ||
+        [NSFileManager.defaultManager fileExistsAtPath:target.path]) {
+        completion(@"请选择未使用的 Markdown、HTML 或 PDF 文件名。");
+        return;
+    }
+    if (markdown) {
+        JMDWriteSource(self.saveQueue,source,snapshot,_active.bom,0,target,^(uint64_t revision, NSString *error) {
+            completion(revision ? nil : error ?: @"无法导出 Markdown 副本。");
+        });
+        return;
+    }
+    JMDDocument *document = [JMDDocument new];
+    document.obsidian = [_defaults boolForKey:@"obsidian"];
+    document.interactiveTables = [_defaults boolForKey:@"interactiveTables"];
+    if (pdf) document.style = [[JMDStyle alloc] initForPrintWithDefaults:_defaults];
+    // No save, tab change, source revision update or preview switch.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        @autoreleasepool {
+            if (pdf) {
+                JMDLoad *loaded = prepare(document,source,snapshot);
+                if (loaded) {
+                    jmd_accept(NULL,0,loaded,0);
+                    [document.markup loadPrintImages];
+                } else if (!document.error) document.error = @"PDF 内容准备失败。";
+            } else {
+                NSData *bytes = [snapshot dataUsingEncoding:NSUTF8StringEncoding];
+                if (!bytes || !jmd_export_html(source.fileSystemRepresentation,(JMDBytes){bytes.bytes,bytes.length},
+                        target.fileSystemRepresentation,(__bridge void *)document,fail))
+                    document.error = document.error ?: @"无法导出 HTML。";
+            }
+            dispatch_async(dispatch_get_main_queue(),^{
+                completion(document.error ?: (pdf ? writePDF(document,target) : nil));
+            });
+        }
+    });
+}
+- (void)exportDocument:(id)sender {
+    if (!_active || _home || _window.attachedSheet || _text.hasMarkedText || ![_text finishCell:YES]) return;
+    BOOL pdf = [sender tag] == 2, markdown = [sender tag] == 0;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.title = markdown ? @"导出 Markdown 副本" : pdf ? @"导出 PDF" : @"导出独立 HTML";
+    panel.allowedContentTypes = @[markdown ? [UTType typeWithFilenameExtension:@"md"] : pdf ? UTTypePDF : UTTypeHTML];
+    panel.message = @"导出当前内容到新文件，保留原文档及其保存状态。";
+    NSURL *source = _tab.url;
+    NSString *snapshot = self.sourceText;
+    if (!_tab.untitled) panel.directoryURL = source.URLByDeletingLastPathComponent;
+    NSString *ext = markdown ? @"md" : pdf ? @"pdf" : @"html";
+    NSString *base = source.lastPathComponent.stringByDeletingPathExtension;
+    if (markdown) base = [base stringByAppendingString:@" - 副本"];
+    panel.nameFieldStringValue = [base stringByAppendingPathExtension:ext];
+    [panel beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK) return;
+        NSURL *target = panel.URL;
+        if (![target.pathExtension.lowercaseString isEqual:ext]) {
+            [self editingError:@"请选择对应的导出格式。"];
+            return;
+        }
+        [self exportSnapshot:snapshot from:source to:target completion:^(NSString *error) {
+            if (error) [self editingError:error];
+            else [self showCopyFeedback:target];
+        }];
+    }];
 }
 - (void)chooseCopy {
     NSSavePanel *panel = [NSSavePanel savePanel];
@@ -1839,12 +2258,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
     _saving = YES;
     _writingTab = tab;
     [self updateSaveIndicator];
-    if (!_writes) {
-        _writes = [NSOperationQueue new];
-        _writes.maxConcurrentOperationCount = 1;
-        _writes.qualityOfService = NSQualityOfServiceUserInitiated;
-    }
-    JMDWriteSource(_writes,tab.url,snapshot,tab.document.bom,expected,copy,^(uint64_t revision, NSString *error) {
+    JMDWriteSource(self.saveQueue,tab.url,snapshot,tab.document.bom,expected,copy,^(uint64_t revision, NSString *error) {
         self->_saving = NO;
         self->_writingTab = nil;
         if (!self.window || ![self->_tabs containsObject:tab]) { [self finishResolution:NO]; return; }
@@ -1965,6 +2379,7 @@ static void resolved(void *context, uint8_t kind, size_t index, JMDBytes value) 
         perform:^{ [self writeToCopy:nil expected:expected]; }];
 }
 - (void)updateFromDisk {
+    if (_text.cellEditor && ![_text finishCell:YES]) return;
     if (_text.hasMarkedText || _saving || _tab.pending) return;
     BOOL comparing = _comparison.sheet != nil;
     if (comparing && (!_comparison.ready || _comparison.stale)) return;

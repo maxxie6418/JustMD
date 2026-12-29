@@ -101,10 +101,11 @@ impl Host {
         let draft = &mut self.tabs[self.current].draft;
         let doc = self.reader.current().unwrap();
         let text = view.content()?;
-        if let Some(next) = draft
+        if let Some(mut next) = draft
             .project(doc, &text)
             .map_err(|s| Error::new(E_FAIL, s))?
         {
+            next.set_obsidian(self.obsidian);
             view.remap(&next);
             let ticket = self.reader.begin_open();
             self.reader.accept(ticket, next);
@@ -137,10 +138,10 @@ impl Host {
         let instant = if current.source() {
             current.instant()
         } else {
-            self.tabs[self.current]
-                .editor
-                .as_ref()
-                .is_some_and(|v| v.instant())
+            self.tabs[self.current].editor.as_ref().map_or_else(
+                || positions::instant(&self.tabs[self.current].path),
+                |v| v.instant(),
+            )
         };
         let to_preview = cmd == PREVIEW || cmd == TOGGLE && current.source();
         let to_instant = match cmd {
@@ -274,19 +275,31 @@ impl Host {
     /// A true result is the only write outcome that permits closing the tab.
     /// A copy never changes document ownership, dirtiness or conflict state.
     pub(super) fn save(&mut self, cmd: u16) -> Result<bool> {
+        self.save_using(cmd, choose_copy)
+    }
+
+    fn save_using(
+        &mut self,
+        cmd: u16,
+        choose_copy: impl FnOnce(HWND, &std::path::Path, bool) -> Result<Option<PathBuf>>,
+    ) -> Result<bool> {
         self.sync()?;
         let (Some(view), Some(doc)) = (&self.view, self.reader.current()) else {
             return Ok(false);
         };
         let tab = &self.tabs[self.current];
-        if tab.protection.untitled {
+        let copy_requested = matches!(cmd, SAVE_COPY | dock::SAVE_AS);
+        if tab.protection.untitled && !copy_requested {
+            if cmd != SAVE {
+                return Ok(false);
+            }
             let Some(path) = choose_copy(self.window, &tab.path, true)? else {
                 return Ok(false);
             };
             return self.publish(path);
         }
         let baseline = tab.draft.baseline(doc);
-        let copy = if cmd == SAVE_COPY || cmd == dock::SAVE_AS {
+        let copy = if copy_requested {
             let Some(path) = choose_copy(self.window, &tab.path, false)? else {
                 return Ok(false);
             };
@@ -323,13 +336,21 @@ impl Host {
         let tab = &mut self.tabs[self.current];
         match tab.draft.write(doc, accepted, copy.as_deref()) {
             Ok(()) if copy.is_some() => {
-                unsafe {
-                    MessageBoxW(
-                        Some(self.window),
-                        w!("副本已保存。当前文档仍关联原文件，修改和原文件的冲突状态会保留。"),
-                        w!("JustMD"),
-                        MB_OK | MB_ICONINFORMATION,
-                    );
+                if !cfg!(test) {
+                    unsafe {
+                        MessageBoxW(
+                            Some(self.window),
+                            if tab.protection.untitled {
+                                w!("副本已保存。当前草稿仍未命名，继续编辑不会改写副本。")
+                            } else {
+                                w!(
+                                    "副本已保存。当前文档仍关联原文件，修改和原文件的冲突状态会保留。"
+                                )
+                            },
+                            w!("JustMD"),
+                            MB_OK | MB_ICONINFORMATION,
+                        );
+                    }
                 }
                 Ok(false)
             }
@@ -416,7 +437,9 @@ impl Host {
 
     pub(super) fn close_window(&mut self) -> Result<()> {
         if self.confirm_tabs(None)? {
+            self.remember_visible();
             self.retire_except(None);
+            placement::save(self.window);
             unsafe {
                 DestroyWindow(self.window)?;
             }
@@ -530,6 +553,27 @@ pub(crate) fn check_editor(window: HWND, path: &std::path::Path) -> Result<()> {
     replace(&host, "第一份草稿");
     host.sync()?;
     assert!(host.tabs[1].protection.autosave(Mode::OnChange).is_none());
+    let snapshot = path.with_file_name("未命名副本.md");
+    assert!(!host.save_using(SAVE_COPY, |_, _, publish| {
+        assert!(!publish);
+        Ok(None)
+    })?);
+    assert!(!host.save_using(SAVE_COPY, |_, _, publish| {
+        assert!(!publish);
+        Ok(Some(snapshot.clone()))
+    })?);
+    assert!(
+        host.save_using(dock::SAVE_AS, |_, _, publish| {
+            assert!(!publish);
+            Ok(Some(snapshot.clone()))
+        })
+        .is_err()
+    );
+    assert!(host.tabs[1].protection.untitled && host.tabs[1].draft.dirty());
+    assert_eq!(host.tabs[1].path, synthetic);
+    assert_eq!(host.reader.current().unwrap().path(), synthetic);
+    assert!(host.tabs[1].protection.autosave(Mode::OnChange).is_none());
+    assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), "第一份草稿");
     let target = path.with_file_name("正式.md");
     std::fs::write(&target, "不可覆盖").unwrap();
     assert!(host.publish(target.clone()).is_err());
@@ -555,6 +599,7 @@ pub(crate) fn check_editor(window: HWND, path: &std::path::Path) -> Result<()> {
     assert_eq!(host.current, 2);
     assert!(host.tabs[2].protection.untitled);
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
+    assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), "第一份草稿");
     assert!(!host.tabs[1].draft.dirty());
     host.switch(1)?;
     host.command(REDO, 0)?;

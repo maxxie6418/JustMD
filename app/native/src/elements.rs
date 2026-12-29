@@ -6,6 +6,7 @@ use std::ops::Range;
 
 #[derive(Debug, Default)]
 pub struct Elements {
+    pub(crate) notes: std::collections::HashMap<String, usize>,
     pub tables: Vec<Table>,
     pub links: Vec<Link>,
     pub images: Vec<Image>,

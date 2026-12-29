@@ -18,7 +18,7 @@ fn document(edit: HWND) -> Result<ITextDocument> {
 
 // Suspend recording only for presentation. Never disable or empty the
 // user's undo queue. Suppress synthetic EN_CHANGE during these calls.
-fn present(edit: HWND, body: impl FnOnce(&ITextDocument) -> Result<()>) -> Result<()> {
+pub(super) fn present(edit: HWND, body: impl FnOnce(&ITextDocument) -> Result<()>) -> Result<()> {
     let doc = document(edit)?;
     unsafe {
         doc.Undo(tomSuspend.0)?;
@@ -38,8 +38,14 @@ fn present(edit: HWND, body: impl FnOnce(&ITextDocument) -> Result<()>) -> Resul
 
 // Assemble detached font values before applying them. The same style is
 // shared across disjoint runs without using EM_SETSEL and losing direction.
-fn font(template: &ITextFont, flags: u32, palette: Palette, hidden: bool) -> Result<ITextFont> {
-    let style = style(flags, palette);
+fn font(
+    template: &ITextFont,
+    flags: u32,
+    palette: Palette,
+    typography: Typography,
+    hidden: bool,
+) -> Result<ITextFont> {
+    let style = style(flags, palette, typography);
     let effects = style.Base.dwEffects;
     let code = flags & CODE != 0;
     let color = if flags & MARKER != 0 {
@@ -51,14 +57,18 @@ fn font(template: &ITextFont, flags: u32, palette: Palette, hidden: bool) -> Res
     };
     unsafe {
         let value = template.GetDuplicate()?;
-        value.SetName(&BSTR::from(if code { "Consolas" } else { "Segoe UI" }))?;
+        value.SetName(&BSTR::from(if code {
+            typography.code
+        } else {
+            typography.latin
+        }))?;
         value.SetSize(style.Base.yHeight as f32 / 20.)?;
         value.SetBold(-i32::from(effects.contains(CFE_BOLD)))?;
         value.SetItalic(-i32::from(effects.contains(CFE_ITALIC)))?;
         value.SetStrikeThrough(-i32::from(effects.contains(CFE_STRIKEOUT)))?;
         value.SetForeColor(color.0 as i32)?;
-        value.SetBackColor(if code {
-            bgr(palette.chrome).0 as i32
+        value.SetBackColor(if style.Base.dwMask.contains(CFM_BACKCOLOR) {
+            style.crBackColor.0 as i32
         } else {
             tomAutoColor.0
         })?;
@@ -67,28 +77,77 @@ fn font(template: &ITextFont, flags: u32, palette: Palette, hidden: bool) -> Res
     }
 }
 
-fn paint(edit: HWND, palette: Palette, model: &Overlay, region: Range<usize>) -> Result<()> {
+fn layout_paragraphs(range: &ITextRange, typography: Typography) -> Result<()> {
+    // Preserve the source editor's single-spaced layout until a reader
+    // explicitly changes line or paragraph spacing.
+    unsafe {
+        let para = range.GetPara()?;
+        if typography.spacing == 24 {
+            para.SetLineSpacing(tomLineSpaceSingle.0, 0.)?;
+        } else {
+            para.SetLineSpacing(tomLineSpaceMultiple.0, typography.spacing as f32 / 20.)?;
+        }
+        para.SetSpaceAfter(if typography.gap == 80 {
+            0.
+        } else {
+            typography.gap as f32 / 20.
+        })
+    }
+}
+
+fn paint(
+    edit: HWND,
+    palette: Palette,
+    typography: Typography,
+    model: &Overlay,
+    mut region: Range<usize>,
+) -> Result<()> {
+    let tokens = syntax::instant(model, &mut region, palette);
     present(edit, |doc| unsafe {
         let range = doc.Range(region.start as i32, region.end as i32)?;
         let template = range.GetFont()?.GetDuplicate()?;
-        range.SetFont(&font(&template, 0, palette, false)?)?;
+        let cjk = if typography.custom_fonts {
+            Some(range.GetText()?)
+        } else {
+            None
+        };
+        range.SetFont(&font(&template, 0, palette, typography, false)?)?;
+        if typography.spacing != 24 || typography.gap != 80 || region == (0..model.len) {
+            layout_paragraphs(&range, typography)?;
+        }
         let mut fonts = std::collections::HashMap::new();
-        for span in model.spans(region) {
+        for span in model.spans(region.clone()) {
             let hidden = span.flags & MARKER != 0 && !model.active.contains(&span.start);
             let key = (span.flags, hidden);
             if let std::collections::hash_map::Entry::Vacant(entry) = fonts.entry(key) {
-                entry.insert(font(&template, span.flags, palette, hidden)?);
+                entry.insert(font(&template, span.flags, palette, typography, hidden)?);
             }
             range.SetRange(span.start as i32, (span.start + span.length) as i32)?;
             range.SetFont(&fonts[&key])?;
+        }
+        if let Some(units) = cjk
+            && units.len() == region.len()
+        {
+            let name = BSTR::from(typography.cjk);
+            for part in cjk_ranges(&units, region.start) {
+                range.SetRange(part.start as i32, part.end as i32)?;
+                range.GetFont()?.SetName(&name)?;
+            }
+        }
+        for (token, color) in tokens {
+            range.SetRange(token.start as i32, token.end as i32)?;
+            range.GetFont()?.SetForeColor(bgr(color).0 as i32)?;
         }
         Ok(())
     })
 }
 
-fn plain(edit: HWND, palette: Palette) -> Result<()> {
-    present(edit, |_| {
-        let mut base = style(CODE, palette);
+fn plain(edit: HWND, palette: Palette, typography: Typography) -> Result<()> {
+    present(edit, |doc| {
+        let mut base = style(CODE, palette, typography);
+        base.Base.crTextColor = bgr(palette.foreground);
+        let range = unsafe { doc.Range(0, text_length(edit) as i32)? };
+        layout_paragraphs(&range, Preferences::default().typography())?;
         base.Base.dwMask |= CFM_HIDDEN | CFM_UNDERLINE;
         base.Base.dwEffects |= CFE_AUTOBACKCOLOR;
         format(edit, SCF_ALL, &base)
@@ -112,9 +171,9 @@ impl View {
         let mask = send(edit, EM_GETEVENTMASK, 0, 0) as u32;
         if on {
             let model = Overlay::parse(self.content()?, self.selection());
-            if let Err(error) = paint(edit, self.palette, &model, 0..model.len) {
+            if let Err(error) = paint(edit, self.palette, self.typography, &model, 0..model.len) {
                 // A host without TOM must not leave a partially hidden source.
-                let _ = plain(edit, self.palette);
+                let _ = plain(edit, self.palette, self.typography);
                 self.overlay = None;
                 return Err(error);
             }
@@ -122,9 +181,9 @@ impl View {
             self.styled_once = true;
             send(edit, EM_SETEVENTMASK, 0, (mask | ENM_SELCHANGE) as isize);
         } else if self.instant() {
-            plain(edit, self.palette)?;
+            plain(edit, self.palette, self.typography)?;
             self.overlay = None;
-            send(edit, EM_SETEVENTMASK, 0, (mask & !ENM_SELCHANGE) as isize);
+            send(edit, EM_SETEVENTMASK, 0, (mask | ENM_SELCHANGE) as isize);
         }
         self.overlay_stale = false;
         let line = send(edit, EM_EXLINEFROMCHAR, 0, top as isize);
@@ -135,13 +194,13 @@ impl View {
 
     pub fn refresh_overlay(&mut self, text: String) -> Result<()> {
         if let Some(previous) = &self.overlay {
-            let next = Overlay::parse(text, self.selection());
+            let next = Overlay::rebuild(text, self.selection(), Some(previous));
             let region = next.changed(previous);
-            paint(self.edit, self.palette, &next, region)?;
+            paint(self.edit, self.palette, self.typography, &next, region)?;
             self.overlay = Some(next);
         } else if self.overlay_stale {
             // Undo can reinsert a formerly styled range in raw source mode.
-            plain(self.edit, self.palette)?;
+            plain(self.edit, self.palette, self.typography)?;
         }
         self.overlay_stale = false;
         Ok(())
@@ -250,13 +309,14 @@ impl View {
         Ok(true)
     }
 
-    pub(super) fn theme(&mut self, palette: Palette) -> Result<()> {
+    pub(super) fn theme(&mut self, palette: Palette, typography: Typography) -> Result<()> {
         if let Some(model) = &self.overlay {
-            paint(self.edit, palette, model, 0..model.len)?;
+            paint(self.edit, palette, typography, model, 0..model.len)?;
         } else if self.editable {
-            plain(self.edit, palette)?;
+            plain(self.edit, palette, typography)?;
         }
         self.palette = palette;
+        self.typography = typography;
         Ok(())
     }
 }
@@ -347,5 +407,21 @@ pub(super) fn check(parent: HWND, doc: &ReadingDocument, path: &std::path::Path)
     assert_eq!(view.content()?, "- [ ] 待办\r\r普通 [x]");
     view.set_selection(13..13);
     assert!(!view.toggle_task(None)?);
+    let code = path.with_file_name("语法高亮.md");
+    std::fs::write(&code, "~~~rust\nlet x = 12;\n~~~").unwrap();
+    let doc = ReadingDocument::open(&code).unwrap();
+    let mut view = View::prepare(parent, &doc, true, Preferences::default())?;
+    view.set_instant(true)?;
+    let range = unsafe { document(view.handle())?.Range(8, 11)? };
+    let kw = if view.dark { 0xcba8f5 } else { 0x804599 };
+    assert_eq!(
+        unsafe { range.GetFont()?.GetForeColor()? },
+        bgr(kw).0 as i32
+    );
+    assert_eq!(
+        send(view.handle(), EM_CANUNDO, 0, 0),
+        0,
+        "code colours cannot add an edit"
+    );
     Ok(())
 }

@@ -100,6 +100,7 @@
 - (void)openInNewWindow:(id)sender { [self pickReplacing:nil]; }
 - (void)saveDocument:(id)sender { [self.current saveDocument:sender]; }
 - (void)saveDocumentAs:(id)sender { [self.current saveDocumentAs:sender]; }
+- (void)exportDocument:(id)sender { [self.current exportDocument:sender]; }
 - (void)copySource:(id)sender { [self.current copySource:sender]; }
 - (void)copyCode:(id)sender { [self.current copyCode:sender]; }
 - (void)find:(id)sender { [self.current find:sender]; }
@@ -107,6 +108,8 @@
 - (void)toggleEditor:(id)sender { [self.current toggleEditor:sender]; }
 - (void)editInstant:(id)sender { [self.current editInstant:sender]; }
 - (void)editSource:(id)sender { [self.current editSource:sender]; }
+- (void)formatMarkdown:(id)sender { [self.current formatMarkdown:sender]; }
+- (void)chooseToolbar:(id)sender { [self.current chooseToolbar:sender]; }
 - (void)previewDocument:(id)sender { [self.current previewDocument:sender]; }
 - (void)toggleOutline:(id)sender { [self.current toggleOutline:sender]; }
 
@@ -120,6 +123,7 @@
     if (_reviewingQuit) return NSTerminateCancel;
     BOOL needsReview = NO;
     for (JMDReader *reader in _windows) {
+        if (reader.text.cellEditor && ![reader.text finishCell:YES]) return NSTerminateCancel;
         if (reader.saving || reader.text.hasMarkedText || reader.window.attachedSheet) return NSTerminateCancel;
         if (reader.hasChanges) needsReview = YES;
     }
@@ -142,6 +146,7 @@
 }
 
 - (void)applicationWillTerminate:(NSNotification *)note {
+    for (JMDReader *reader in self.readers) [reader rememberPosition];
     // "Don't Save" is provisional until all windows have approved quitting.
     if (_approvedQuit) for (JMDReader *reader in self.readers) [reader clearApprovedDrafts];
     [JMDCheckpoint flush];

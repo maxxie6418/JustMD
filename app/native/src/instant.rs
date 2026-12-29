@@ -15,16 +15,19 @@ pub const MARKER: u32 = 1 << 10;
 pub const TASK_MARKER: u32 = 1 << 16;
 pub const BULLET_MARKER: u32 = 1 << 17;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstantSpan {
     pub start: usize,
     pub length: usize,
     pub flags: u32,
 }
 
+mod incremental;
+pub use incremental::update_instant_spans;
+
 // RichEdit uses bare CR. Some block scans in pulldown-cmark look for LF,
 // notably the scan for a closing fence. Maintain byte and UTF-16 offsets.
-fn parser_input(source: &str) -> Cow<'_, str> {
+pub(crate) fn parser_input(source: &str) -> Cow<'_, str> {
     let mut copy = None;
     for (i, _) in source.match_indices('\r') {
         if source.as_bytes().get(i + 1) != Some(&b'\n') {

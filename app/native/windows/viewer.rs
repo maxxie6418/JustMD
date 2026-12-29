@@ -20,6 +20,7 @@ use windows::{
 };
 
 mod draw;
+pub(crate) use draw::render as render_print;
 
 thread_local! {
     static ACTIVE: RefCell<Option<Rc<Viewer>>> = const { RefCell::new(None) };

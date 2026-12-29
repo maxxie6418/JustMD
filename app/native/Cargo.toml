@@ -1,6 +1,6 @@
 [package]
 name = "justmd-native"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 publish = false
 license-file = "../../LICENSE"
@@ -9,6 +9,7 @@ license-file = "../../LICENSE"
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
+base64 = "0.23"
 justmd-core = { path = "../crates/justmd-core" }
 percent-encoding = "2"
 url = "2"
@@ -23,9 +24,17 @@ name = "justmd-native-windows"
 path = "windows/main.rs"
 
 [target.'cfg(windows)'.dependencies]
+png = "0.18"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Storage_Xps",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_System_SystemInformation",
+    "Win32_Security",
     "Win32_Graphics_Dwm",
     "Win32_System_Registry",
     "Win32_System_LibraryLoader",

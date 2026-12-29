@@ -61,6 +61,12 @@ pub struct DocumentSession {
 
 impl DocumentSession {
     pub fn new(path: PathBuf, file: LoadedMarkdown) -> Self {
+        Self::from_loaded(path, &file)
+    }
+
+    /// Keep the decoded source available for native projection without
+    /// cloning it or materializing the rope a second time.
+    pub fn from_loaded(path: PathBuf, file: &LoadedMarkdown) -> Self {
         Self {
             path,
             format: file.format,
@@ -225,6 +231,10 @@ impl DocumentSession {
 
     pub fn render_chunk(&self, chunk: usize) -> Option<String> {
         self.markdown.render(&self.text, chunk)
+    }
+
+    pub fn chunk_count(&self) -> usize {
+        self.markdown.chunk_count()
     }
 
     pub fn instant_layout(&self) -> InstantLayout {

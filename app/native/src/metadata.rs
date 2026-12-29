@@ -16,7 +16,7 @@ pub(super) fn read(frontmatter: &str) -> Vec<Property> {
     }
     let header = frontmatter.trim_end();
     let data = header.strip_suffix("---").unwrap_or(header);
-    parse(data).unwrap_or_else(|message| {
+    parse(data, |_, _| {}).unwrap_or_else(|message| {
         vec![Property {
             key: "YAML".into(),
             value: message.into(),
@@ -28,7 +28,10 @@ pub(super) fn read(frontmatter: &str) -> Vec<Property> {
 const INVALID: &str = "格式有误";
 const TOO_LARGE: &str = "属性过多或过大";
 
-fn parse(data: &str) -> Result<Vec<Property>, &'static str> {
+fn parse(
+    data: &str,
+    mut inspect: impl FnMut(&str, &[(Event<'_>, Span)]),
+) -> Result<Vec<Property>, &'static str> {
     if data.len() > 256 * 1024 {
         return Err(TOO_LARGE);
     }
@@ -78,6 +81,7 @@ fn parse(data: &str) -> Result<Vec<Property>, &'static str> {
                     return Err(TOO_LARGE);
                 }
                 let (kind, text) = field(&key, &value).unwrap_or((2, "复杂属性".into()));
+                inspect(&key, &value);
                 fields.push(Property {
                     key: key.into_owned(),
                     value: text,
@@ -88,6 +92,86 @@ fn parse(data: &str) -> Result<Vec<Property>, &'static str> {
         }
     }
     Ok(fields)
+}
+
+/// Report the exact scalar or sequence span, without adjacent comments.
+/// Saphyr offsets are character indices, while edit construction uses bytes.
+pub(crate) fn locate(header: &str, key: &str) -> Option<(Property, std::ops::Range<usize>)> {
+    let header = header.trim_end();
+    let data = header.strip_suffix("---").unwrap_or(header);
+    let mut bounds = None;
+    let fields = parse(data, |name, nodes| {
+        if name != key {
+            return;
+        }
+        let start = nodes[0].1.start.index();
+        let mut last = nodes.last().unwrap().1;
+        if last.is_empty() && nodes.len() > 2 {
+            last = nodes[nodes.len() - 2].1;
+        }
+        bounds = Some(start..last.end.index());
+    })
+    .ok()?;
+    let field = fields.into_iter().find(|p| p.key == key)?;
+    let span = bounds?;
+    let index = |i: usize| {
+        data.char_indices()
+            .map(|(b, _)| b)
+            .chain([data.len()])
+            .nth(i)
+    };
+    let mut r = index(span.start)?..index(span.end)?;
+    let raw = data.get(r.clone())?;
+    // Quoted tokens can include trailing whitespace and the rest of the
+    // comment in Saphyr's source span. Stop at the closing quote instead.
+    if raw.starts_with(['\'', '"']) {
+        let quote = raw.as_bytes()[0];
+        let mut i = 1;
+        while i < raw.len() {
+            if quote == b'"' && raw.as_bytes()[i] == b'\\'
+                || quote == b'\'' && raw.as_bytes()[i..].starts_with(b"''")
+            {
+                i += 2;
+            } else if raw.as_bytes()[i] == quote {
+                r.end = r.start + i + 1;
+                break;
+            } else {
+                i += 1;
+            }
+        }
+    } else if field.kind == 0 {
+        let end = raw
+            .match_indices('#')
+            .find(|(at, _)| raw[..*at].ends_with([' ', '\t']))
+            .map_or(raw.len(), |(i, _)| i);
+        r.end = r.start + raw[..end].trim_end().len();
+    } else if raw.starts_with('[') {
+        // A flat sequence can contain literal brackets in quoted tag names.
+        let mut quote = None;
+        let mut chars = raw.char_indices().peekable();
+        let mut close = None;
+        while let Some((i, c)) = chars.next() {
+            match (quote, c) {
+                (Some('"'), '\\') => {
+                    chars.next();
+                }
+                (Some('\''), '\'') if chars.peek().is_some_and(|(_, c)| *c == '\'') => {
+                    chars.next();
+                }
+                (Some(q), c) if c == q => quote = None,
+                (None, '\'' | '"') => quote = Some(c),
+                (None, ']') => {
+                    close = Some(i + 1);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        r.end = r.start + close?;
+    } else if raw.contains('#') {
+        return None;
+    }
+    Some((field, r))
 }
 
 fn scalar<'a>((event, span): &'a (Event<'_>, Span), string_only: bool) -> Option<&'a str> {

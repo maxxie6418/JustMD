@@ -6,6 +6,7 @@ use crate::{
     host::{COMMAND, FIND, FIND_NEXT, FIND_PREVIOUS},
     preferences::{Preferences, registry},
     text::{self, View, bgr},
+    toolbar::{self, Toolbar},
 };
 use justmd_native::{ReadingDocument, appearance::Palette};
 use std::cell::Cell;
@@ -52,7 +53,8 @@ const LEFT: u16 = 95;
 pub const RIGHT: u16 = 96;
 pub const OVERWRITE: u16 = 97;
 pub const SAVE_AS: u16 = 98;
-pub const LAST: u16 = SAVE_AS;
+pub const EDIT_PROPERTY: u16 = 99;
+pub const LAST: u16 = EDIT_PROPERTY;
 const TIMER: usize = 0x5271;
 
 thread_local! {
@@ -64,17 +66,24 @@ pub fn insets(parent: HWND) -> (i32, i32) {
         GetDlgItem(Some(parent), id as i32)
             .is_ok_and(|hwnd| GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE.0 as isize != 0)
     };
-    let top = if visible(INPUT) || visible(HEADER) {
+    let mut top = if visible(INPUT) || visible(HEADER) {
         46
     } else {
         26
     };
-    let bottom = if visible(NOTICE) || visible(STATUS) {
+    let mut bottom = if visible(NOTICE) || visible(STATUS) {
         48
     } else {
         26
     };
-    (top, bottom)
+    if visible(toolbar::FLOATING) {
+        top += 36;
+    } else if visible(toolbar::TOP) {
+        // Reserve the same space before and after the drawer moves, or a
+        // new source-file notice would scroll the current paragraph.
+        bottom = 96;
+    }
+    (top + crate::host::navigation::bar_height(parent), bottom)
 }
 
 fn paint(item: &DRAWITEMSTRUCT, p: Palette) {
@@ -133,6 +142,9 @@ fn paint(item: &DRAWITEMSTRUCT, p: Palette) {
 }
 
 pub unsafe fn message(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+    if let Some(result) = toolbar::message(window, msg, w, l, COLORS.get()) {
+        return Some(result);
+    }
     let post = |cmd: u16, tag: LPARAM| unsafe {
         let _ = PostMessageW(Some(window), COMMAND, WPARAM(cmd as usize), tag);
     };
@@ -208,6 +220,7 @@ impl Controls {
                     CLOSE => "×",
                     OVERWRITE => "覆盖更新",
                     SAVE_AS => "另存为…",
+                    EDIT_PROPERTY => "编辑属性",
                     IGNORE => "忽略",
                     REFRESH => "刷新对比",
                     CHANGED => "源文件再次变化",
@@ -315,6 +328,7 @@ enum Info {
 
 pub struct Dock {
     window: HWND,
+    pub toolbar: Toolbar,
     controls: Controls,
     info: Info,
     find: Find,
@@ -331,6 +345,7 @@ impl Dock {
     pub fn new(window: HWND) -> Self {
         Self {
             window,
+            toolbar: Toolbar::default(),
             controls: Controls::default(),
             info: Info::Closed,
             find: Find::default(),
@@ -391,6 +406,7 @@ impl Dock {
         self.find = Find::default();
         self.find.flags = flags;
         self.controls.hide();
+        self.toolbar.hide();
         if let Ok(reader) = text::reader(self.window) {
             text::resize(self.window, reader);
         }
@@ -480,8 +496,11 @@ impl Dock {
         COLORS.set(Some(prefs.theme.palette(prefs.system_dark())));
         c.install(self.window, dpi)?;
         let px = |x: i32| x * dpi / 96;
-        let w = rect.right * 96 / dpi - 18;
-        let h = rect.bottom * 96 / dpi;
+        let top = crate::host::navigation::bar_height(self.window);
+        let width = rect.right * 96 / dpi - 18;
+        let left = crate::host::navigation::side_margin(self.window).min((width - 292).max(0));
+        let w = width - left;
+        let h = rect.bottom * 96 / dpi - top;
         let mut visible = [false; (LAST - STATUS + 1) as usize];
         let mut place = |id: u16, x: i32, y: i32, width: i32, height: i32| unsafe {
             visible[(id - STATUS) as usize] = true;
@@ -490,8 +509,8 @@ impl Dock {
             let _ = SetWindowPos(
                 hwnd,
                 Some(HWND_TOP),
-                px(x),
-                px(y),
+                px(x + left),
+                px(y + top),
                 px(width.max(1)),
                 px(height.max(1)),
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
@@ -499,13 +518,17 @@ impl Dock {
             let _ = InvalidateRect(Some(hwnd), None, true);
         };
         let bottom = h - 39;
+        let pending = notice.is_some() || self.stale || self.conflict;
+        let bar = self
+            .toolbar
+            .layout(self.window, view, dpi, self.tag, self.comparing, pending)?;
         if self.find.visible {
             let x = (w - 450).max(8);
             let count = (w / 4).clamp(66, 108);
-            place(INPUT, x, 9, w - x - 105 - count, 26);
-            place(COUNT, w - 102 - count, 9, count, 26);
+            place(INPUT, x, 9 + bar, w - x - 105 - count, 26);
+            place(COUNT, w - 102 - count, 9 + bar, count, 26);
             for (i, id) in [PREVIOUS, NEXT, CLOSE].into_iter().enumerate() {
-                place(id, w - 99 + i as i32 * 32, 9, 28, 26);
+                place(id, w - 99 + i as i32 * 32, 9 + bar, 28, 26);
             }
         } else if self.show_header && !doc.properties.is_empty() {
             let caret = if self.info == Info::Header {
@@ -517,9 +540,11 @@ impl Dock {
                 HEADER,
                 &format!("{caret}  文档属性  ·  {}", doc.properties.len()),
             );
-            place(HEADER, 12, 9, 144, 27);
+            place(HEADER, 12, 9 + bar, 144, 27);
+            if view.instant() && view.editable && !self.comparing && w >= 250 {
+                place(EDIT_PROPERTY, 160, 9 + bar, 82, 27);
+            }
         }
-        let pending = notice.is_some() || self.stale || self.conflict;
         let small = pending && w < 440;
         let is_file = matches!(notice, Some(Revision::File(_)));
         for (id, enabled) in [
@@ -613,8 +638,12 @@ impl Dock {
             place(RIGHT, w / 2 + 2, y, w / 2 - 10, h - y - 50);
         } else if self.info != Info::Closed {
             let header = self.info == Info::Header;
-            let height = (h - 100).min(if header { 260 } else { 360 });
-            let y = if header { 42 } else { bottom - height - 5 };
+            let height = (h - 100 - bar).min(if header { 260 } else { 360 });
+            let y = if header {
+                42 + bar
+            } else {
+                bottom - height - 5
+            };
             place(
                 INFO,
                 12,
@@ -647,6 +676,7 @@ impl Dock {
     }
 
     pub fn pointer(&mut self, msg: &MSG) -> bool {
+        self.toolbar.pointer(msg);
         if self.controls.handles.len() != (LAST - STATUS + 1) as usize || self.comparing {
             return false;
         }
@@ -737,8 +767,22 @@ impl Dock {
             if key == VK_TAB && !ctrl {
                 let mut buttons = vec![];
                 for id in [
-                    INPUT, PREVIOUS, NEXT, CLOSE, HEADER, INFO, LEFT, RIGHT, STATUS, UPDATE,
-                    IGNORE, DETAILS, REFRESH, OVERWRITE, SAVE_AS,
+                    INPUT,
+                    PREVIOUS,
+                    NEXT,
+                    CLOSE,
+                    HEADER,
+                    EDIT_PROPERTY,
+                    INFO,
+                    LEFT,
+                    RIGHT,
+                    STATUS,
+                    UPDATE,
+                    IGNORE,
+                    DETAILS,
+                    REFRESH,
+                    OVERWRITE,
+                    SAVE_AS,
                 ] {
                     let handle = self.controls.get(id);
                     if IsWindowVisible(handle).as_bool() && IsWindowEnabled(handle).as_bool() {
@@ -757,8 +801,18 @@ impl Dock {
             if key == VK_RETURN
                 && !ctrl
                 && [
-                    PREVIOUS, NEXT, CLOSE, HEADER, STATUS, UPDATE, IGNORE, DETAILS, REFRESH,
-                    OVERWRITE, SAVE_AS,
+                    PREVIOUS,
+                    NEXT,
+                    CLOSE,
+                    HEADER,
+                    EDIT_PROPERTY,
+                    STATUS,
+                    UPDATE,
+                    IGNORE,
+                    DETAILS,
+                    REFRESH,
+                    OVERWRITE,
+                    SAVE_AS,
                 ]
                 .iter()
                 .any(|id| self.controls.get(*id) == focused)

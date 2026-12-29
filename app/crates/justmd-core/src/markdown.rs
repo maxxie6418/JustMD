@@ -248,6 +248,10 @@ impl MarkdownIndex {
         true
     }
 
+    pub(super) fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
     pub fn preview_chunks(&self, text: &Rope) -> Vec<PreviewChunk> {
         self.chunks
             .iter()
@@ -405,6 +409,7 @@ impl MarkdownIndex {
             .iter()
             .peekable();
         let mut table_ids = Vec::new();
+        let mut in_cell = false;
         let mut depth = 0;
         let mut toc = false;
         let mut note_depth = None;
@@ -491,6 +496,22 @@ impl MarkdownIndex {
             })
             .map(|(event, range, marker)| match event {
                 Event::Html(_) if marker => event,
+                Event::Start(Tag::TableCell) | Event::End(TagEnd::TableCell) => {
+                    in_cell = matches!(event, Event::Start(_));
+                    event
+                }
+                // Export only. Footnotes also render without line markers in
+                // the live preview, so leave their shared path untouched.
+                Event::InlineHtml(value)
+                    if !mark_lines
+                        && !note_body
+                        && in_cell
+                        && ["<br>", "<br/>", "<br />"]
+                            .iter()
+                            .any(|tag| value.eq_ignore_ascii_case(tag)) =>
+                {
+                    Event::InlineHtml("<br>".into())
+                }
                 Event::Html(value) | Event::InlineHtml(value) => Event::Text(value),
                 Event::FootnoteReference(_) => {
                     let raw = &source[range.clone()];

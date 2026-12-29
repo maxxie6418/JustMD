@@ -1,14 +1,10 @@
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
+use std::{io::Read, path::Path, sync::Mutex};
 
 use jni::{
     JNIEnv, JavaVM,
     objects::{JObject, JString},
 };
-use justmd_core::{document::DocumentSession, storage::decode_markdown};
+use justmd_core::mobile::{MAX_ATTACHMENT_BYTES, MobileDocument};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Url};
 use tauri_plugin_dialog::DialogExt;
@@ -17,10 +13,11 @@ use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
 use crate::android_attachment::{Format, first_supported};
 use crate::android_reading_memory::{self, ReadingMemory};
 
-const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
-
 #[derive(Default)]
 struct PendingAttachment(Mutex<Vec<Url>>);
+
+#[derive(Default)]
+struct Attachments(Mutex<crate::android_attachment::Sessions>);
 
 #[derive(Serialize)]
 struct Attachment {
@@ -28,6 +25,8 @@ struct Attachment {
     name: String,
     format: Format,
     content: String,
+    session: u32,
+    count: usize,
 }
 
 #[tauri::command]
@@ -93,18 +92,23 @@ fn read_attachment(
     if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
         return Err("附件超过 32 MB。".into());
     }
-    let id = blake3::hash(&bytes).to_hex().to_string();
-    let content = match format {
-        Format::Markdown => {
-            DocumentSession::new(PathBuf::from(&name), decode_markdown(bytes)?).render_search_html()
-        }
-        Format::Text => decode_attachment_text(&bytes)?,
-    };
+    let doc = MobileDocument::open(&name, bytes, format == Format::Markdown)?;
+    let id = doc.id().to_owned();
+    let count = doc.count();
+    let content = doc.chunk(0).ok_or("无法读取附件首段。")?;
+    let session = app
+        .state::<Attachments>()
+        .0
+        .lock()
+        .map_err(|_| "附件会话不可用。")?
+        .open(doc);
     Ok(Attachment {
         id,
         name,
         format,
         content,
+        session,
+        count,
     })
 }
 
@@ -119,33 +123,26 @@ fn file_name(path: &Path) -> Option<String> {
     )
 }
 
-fn decode_attachment_text(bytes: &[u8]) -> Result<String, String> {
-    let invalid = || "无法识别编码，请使用 UTF-8 或带 BOM 的 UTF-16 文本。".to_owned();
-    if let [first, second, rest @ ..] = bytes
-        && matches!((*first, *second), (0xfe, 0xff) | (0xff, 0xfe))
-    {
-        if rest.len() % 2 != 0 {
-            return Err(invalid());
-        }
-        let big_endian = *first == 0xfe;
-        return char::decode_utf16(rest.chunks_exact(2).map(|pair| {
-            let pair = [pair[0], pair[1]];
-            if big_endian {
-                u16::from_be_bytes(pair)
-            } else {
-                u16::from_le_bytes(pair)
-            }
-        }))
-        .collect::<Result<String, _>>()
-        .map_err(|_| invalid());
+#[tauri::command]
+async fn attachment_chunk(app: AppHandle, session: u32, index: usize) -> Result<String, String> {
+    let doc = app
+        .state::<Attachments>()
+        .0
+        .lock()
+        .map_err(|_| "附件会话不可用。")?
+        .get(session)
+        .ok_or("附件已关闭，请重新打开。")?;
+    tauri::async_runtime::spawn_blocking(move || doc.chunk(index))
+        .await
+        .map_err(|_| "无法读取附件。")?
+        .ok_or_else(|| "无效的附件位置。".into())
+}
+
+#[tauri::command]
+fn release_attachment(app: AppHandle, session: u32) {
+    if let Ok(mut sessions) = app.state::<Attachments>().0.lock() {
+        sessions.release(session);
     }
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    if bytes.contains(&0) {
-        return Err(invalid());
-    }
-    std::str::from_utf8(bytes)
-        .map(str::to_owned)
-        .map_err(|_| invalid())
 }
 
 fn content_metadata(uri: &Url) -> jni::errors::Result<(Option<String>, Option<String>)> {
@@ -256,6 +253,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(PendingAttachment::default())
+        .manage(Attachments::default())
         .setup(|app| {
             let path = app.path().app_data_dir()?.join("reading-positions.json");
             app.manage(ReadingMemory::load(path));
@@ -264,6 +262,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             pick_attachment,
             receive_attachment,
+            attachment_chunk,
+            release_attachment,
             android_reading_memory::reading_positions,
             android_reading_memory::store_reading_position,
         ])

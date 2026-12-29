@@ -139,6 +139,27 @@ impl SaveBuffer {
     }
 }
 
+/// Identical standalone layout and content policy in the installed app and native preview.
+pub fn export_html(title: &str, content: &str) -> String {
+    let title = title
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:\"><title>{title}</title><style>\
+      body{{font:16px/1.7 system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1.2rem;color:#18181b}}\
+      h1,h2,h3{{line-height:1.3}} a{{color:#2457aa}} img{{max-width:100%}}\
+      table{{border-collapse:collapse;max-width:100%}}th,td{{border:1px solid #d4d4d8;padding:.3rem .6rem}}\
+      pre{{white-space:pre-wrap;overflow-wrap:anywhere;padding:.65rem;background:#f4f4f5}} blockquote{{margin-left:0;border-left:3px solid #2457aa;padding-left:1rem}}\
+      math{{font-family:'Cambria Math',math}}.document-math-block{{display:block;text-align:center;margin:.8em 0;padding-block:.25em;overflow-x:auto;overflow-y:hidden}}\
+      .document-toc ol{{list-style:none;padding:0}}.document-toc li{{margin-inline-start:calc(var(--toc-indent,0)*.9em)}}\
+      .document-footnotes{{margin-top:2em;border-top:1px solid #d4d4d8;padding-top:.75em}}\
+      .document-footnotes li>p:last-of-type{{display:inline}}.document-alert-title{{font-weight:650}}\
+      @media print{{body{{max-width:none;margin:0}}h1,h2,h3{{break-after:avoid}}tr{{break-inside:avoid}}}}\
+      </style></head><body>{content}</body></html>"
+    )
+}
+
 pub enum CheckedWrite {
     Written(DiskStamp),
     Changed(DiskSnapshot),
@@ -255,6 +276,23 @@ fn stage(path: &Path, buffer: &SaveBuffer) -> io::Result<(NamedTempFile, blake3:
 mod tests {
     use super::*;
     use crate::document::{DocumentSession, TextEdit, TextPoint};
+
+    #[test]
+    fn standalone_tables_allow_only_attribute_free_line_breaks() {
+        let raw = "| A<br>B | C |\n|---|---|\n| D<BR/>E<br />F | `<br>` &lt;br&gt; <br onmouseover=x> |\n\nOutside<br>table\n";
+        let file = decode_markdown(raw.as_bytes().to_vec()).unwrap();
+        let doc = DocumentSession::new("breaks.md".into(), file);
+        let preview = doc.preview_layout().first_html;
+        assert!(preview.contains("A&lt;br&gt;B"));
+        assert!(!preview.contains("<br>"));
+        let body = doc.save_buffer().render_html(|_| None);
+        assert!(body.contains("A<br>B"));
+        assert!(body.contains("D<br>E<br>F"));
+        assert!(body.contains("<code>&lt;br&gt;</code> &lt;br&gt; &lt;br onmouseover=x&gt;"));
+        assert!(body.contains("Outside&lt;br&gt;table"));
+        assert_eq!(body.matches("<br>").count(), 3);
+        assert_eq!(doc.text(), raw);
+    }
 
     #[test]
     fn html_export_resolves_reference_images_without_rewriting_links() {

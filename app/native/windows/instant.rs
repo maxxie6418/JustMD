@@ -12,7 +12,13 @@ pub struct Overlay {
 }
 
 impl Overlay {
+    #[cfg(windows)]
+    pub fn raw(&self)->&str {&self.text}
     pub fn parse(text: String, selection: Range<usize>) -> Self {
+        Self::rebuild(text, selection, None)
+    }
+
+    pub fn rebuild(text: String, selection: Range<usize>, previous: Option<&Self>) -> Self {
         let mut starts = vec![0];
         let mut len = 0;
         for unit in text.encode_utf16() {
@@ -21,7 +27,10 @@ impl Overlay {
                 starts.push(len as u32);
             }
         }
-        let spans = instant_spans(&text);
+        let spans = match previous {
+            Some(old) => justmd_native::update_instant_spans(&old.text, &old.spans, &text),
+            None => instant_spans(&text),
+        };
         let mut this = Self {
             text,
             starts,

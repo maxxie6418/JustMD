@@ -1,28 +1,137 @@
 #import "FindBar.h"
 #import "Style.h"
+#import "Commands.h"
 #import "Instant.h"
 #import "Core.h"
 #import "Markup.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 
 @implementation JMDTextView {
     NSTrackingArea *_rowTracking;
     NSRect _hoveredRow;
+    NSUInteger _continuationLines, _continuationEnd, _markedGap;
+    NSRect _continuationCaret;
+}
+
+// A click below the document is navigation only. The real selection stays
+// at EOF. Commit the gap together with the next insertion as a single edit.
+- (BOOL)placeContinuationAtPoint:(NSPoint)point {
+    NSUInteger end = self.string.length;
+    if (!self.editable || !self.sourceLineBreak.length || self.hasMarkedText || self.cellEditor ||
+        !NSEqualRanges(self.selectedRange,NSMakeRange(end,0)) || !NSPointInRect(point,self.visibleRect)) return NO;
+    NSPoint origin = self.textContainerOrigin;
+    if (point.x < origin.x || point.x >= origin.x+self.textContainer.containerSize.width) return NO;
+    NSLayoutManager *layout = self.layoutManager;
+    NSFont *font = self.typingAttributes[NSFontAttributeName] ?: self.font ?: [NSFont systemFontOfSize:16];
+    NSParagraphStyle *style = self.typingAttributes[NSParagraphStyleAttributeName];
+    CGFloat height = MAX(1,MAX(style.minimumLineHeight,[layout defaultLineHeightForFont:font]));
+    CGFloat bottom = origin.y+height;
+    if (end) {
+        [layout ensureLayoutForCharacterRange:NSMakeRange(end-1,1)];
+        NSUInteger last = [layout glyphIndexForCharacterAtIndex:end-1];
+        NSRect line = [layout lineFragmentRectForGlyphAtIndex:last effectiveRange:NULL];
+        bottom = origin.y+NSMaxY(line);
+        if ([NSCharacterSet.newlineCharacterSet characterIsMember:[self.string characterAtIndex:end-1]])
+            bottom += NSHeight(layout.extraLineFragmentRect) ?: height;
+    }
+    if (point.y < bottom) return NO;
+    [self cancelContinuation];
+    _continuationEnd = end;
+    _continuationLines = 1+(NSUInteger)floor((point.y-bottom)/height);
+    _continuationCaret = NSMakeRect(round(origin.x),round(bottom+(_continuationLines-1)*height),1.5,ceil(height));
+    [self updateInsertionPointStateAndRestartTimer:NO];
+    [self setNeedsDisplayInRect:self.visibleRect];
+    return YES;
+}
+- (void)cancelContinuation {
+    if (!self.hasMarkedText) _markedGap = 0;
+    if (!_continuationLines) return;
+    _continuationLines = 0;
+    [self setNeedsDisplayInRect:_continuationCaret];
+    [self updateInsertionPointStateAndRestartTimer:YES];
+}
+- (BOOL)shouldDrawInsertionPoint {
+    return !_continuationLines && [super shouldDrawInsertionPoint];
+}
+- (BOOL)resignFirstResponder {
+    [self cancelContinuation];
+    return [super resignFirstResponder];
+}
+- (void)doCommandBySelector:(SEL)command {
+    if (command != @selector(insertNewline:) && command != @selector(paste:)) [self cancelContinuation];
+    [super doCommandBySelector:command];
+}
+- (void)setMarkedText:(id)value selectedRange:(NSRange)selection replacementRange:(NSRange)replacement {
+    // The input method owns the real selection. Never prepend virtual
+    // characters to its transient buffer or move its candidate window.
+    if (!self.hasMarkedText) {
+        NSUInteger lines = _continuationLines;
+        [self cancelContinuation];
+        _markedGap = lines;
+    }
+    [super setMarkedText:value selectedRange:selection replacementRange:replacement];
+    if (!self.hasMarkedText) _markedGap = 0;
+}
+- (void)unmarkText {
+    _markedGap = 0;
+    [super unmarkText];
 }
 
 // Keep the existing line endings in the document. Convert only inserted
 // text, never the surrounding text, marked text or an undo replacement.
 - (void)insertText:(id)value replacementRange:(NSRange)replacement {
+    if (_markedGap && self.hasMarkedText && self.editable && self.sourceLineBreak.length &&
+        self.markedRange.location==_continuationEnd && NSMaxRange(self.markedRange)==self.string.length &&
+        (replacement.location==NSNotFound || NSEqualRanges(replacement,self.markedRange))) {
+        NSString *s = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
+        if ([s isKindOfClass:NSString.class] && s.length) {
+            NSString *gap = [@"" stringByPaddingToLength:_markedGap*self.sourceLineBreak.length
+                                              withString:self.sourceLineBreak startingAtIndex:0];
+            value = [gap stringByAppendingString:s];
+        }
+    }
+    _markedGap = 0;
     if (self.editable && self.sourceLineBreak && !self.hasMarkedText) {
         NSString *s = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
         if ([s isKindOfClass:NSString.class] && ([s containsString:@"\n"] || [s containsString:@"\r"])) {
             s = [s stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
             s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
-            value = [s stringByReplacingOccurrencesOfString:@"\n" withString:self.sourceLineBreak];
+            value = s = [s stringByReplacingOccurrencesOfString:@"\n" withString:self.sourceLineBreak];
+        }
+        if (_continuationLines && [s isKindOfClass:NSString.class] && s.length &&
+            _continuationEnd == self.string.length && NSEqualRanges(self.selectedRange,NSMakeRange(_continuationEnd,0)) &&
+            (replacement.location == NSNotFound || NSEqualRanges(replacement,self.selectedRange))) {
+            NSString *gap = [@"" stringByPaddingToLength:_continuationLines*self.sourceLineBreak.length
+                                              withString:self.sourceLineBreak startingAtIndex:0];
+            [self cancelContinuation];
+            [self breakUndoCoalescing];
+            [super insertText:[gap stringByAppendingString:s] replacementRange:replacement];
+            [self breakUndoCoalescing];
+            return;
         }
     }
+    [self cancelContinuation];
     [super insertText:value replacementRange:replacement];
+}
+// Rust gives us existing source with local edits, including any mixed line
+// endings in a multiline selection. Bypass the paste/typing normalization.
+- (BOOL)applyReplacement:(NSString *)string range:(NSRange)range selection:(NSRange)selection {
+    if (!self.editable || self.hasMarkedText || self.selectedRanges.count != 1 ||
+        !string || NSMaxRange(range) > self.string.length ||
+        NSMaxRange(selection) > self.string.length - range.length + string.length) return NO;
+    [self cancelContinuation];
+    if (range.length || string.length) {
+        [self breakUndoCoalescing];
+        NSUInteger length = self.string.length - range.length + string.length;
+        [super insertText:string replacementRange:range];
+        [self breakUndoCoalescing];
+        if (self.string.length != length) return NO;
+    }
+    self.selectedRange = selection;
+    [self scrollRangeToVisible:selection];
+    return YES;
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSEventModifierFlags keys = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift |
@@ -32,17 +141,48 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
     return [super performKeyEquivalent:event];
 }
 - (void)insertNewline:(id)sender {
+    if (!_continuationLines && self.editable && !self.hasMarkedText && [self runFormat:JMDFmtEnter]) return;
     if (self.editable && self.sourceLineBreak && !self.hasMarkedText)
         [self insertText:self.sourceLineBreak replacementRange:NSMakeRange(NSNotFound,0)];
     else [super insertNewline:sender];
 }
+- (void)insertTab:(id)sender {
+    if ([self runTable:JMDNextCell argument:nil]) return;
+    if (self.editable && !self.hasMarkedText && [self runFormat:JMDFmtIndent]) return;
+    [super insertTab:sender];
+}
+- (void)insertBacktab:(id)sender {
+    if ([self runTable:JMDPreviousCell argument:nil]) return;
+    if (self.editable && !self.hasMarkedText && [self runFormat:JMDFmtOutdent]) return;
+    [super insertBacktab:sender];
+}
+- (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+    if (item.action == @selector(paste:) && self.editable && self.onImage && !self.hasMarkedText &&
+        [NSPasteboard.generalPasteboard availableTypeFromArray:@[NSPasteboardTypePNG,NSPasteboardTypeTIFF]]) return YES;
+    return [super validateUserInterfaceItem:item];
+}
 - (void)paste:(id)sender {
     if (self.editable && self.sourceLineBreak) {
-        NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        NSPasteboard *board = NSPasteboard.generalPasteboard;
+        if (!self.hasMarkedText && self.onImage) {
+            NSArray<NSURL *> *urls = [board readObjectsForClasses:@[NSURL.class]
+                options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+            if (urls.count == 1 && [[UTType typeWithFilenameExtension:urls.firstObject.pathExtension] conformsToType:UTTypeImage]) {
+                self.onImage(urls.firstObject,nil);
+                return;
+            }
+        }
+        NSString *s = [board stringForType:NSPasteboardTypeString];
         if (s) {
+            if (!_continuationLines && [self pasteCellsIfSelected:s]) return;
             [self breakUndoCoalescing];
             [self insertText:s replacementRange:NSMakeRange(NSNotFound,0)];
             [self breakUndoCoalescing];
+        } else if (!self.hasMarkedText && self.onImage) {
+            NSPasteboardType type = [board availableTypeFromArray:@[NSPasteboardTypePNG,NSPasteboardTypeTIFF]];
+            NSData *bitmap = type ? [board dataForType:type] : nil;
+            if (bitmap.length) self.onImage(nil,bitmap.copy);
+            else NSBeep();
         } else NSBeep();
     } else [super paste:sender];
 }
@@ -201,6 +341,7 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 }
 
 - (void)mouseExited:(NSEvent *)event {
+    [self clearTableHover];
     [self setHoveredRow:NSZeroRect];
     [super mouseExited:event];
 }
@@ -208,6 +349,7 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 - (void)mouseMoved:(NSEvent *)event {
     [super mouseMoved:event];
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (self.instantLayout) [self trackTableAt:p];
     NSUInteger index = self.markup.tables.count ? [self characterAtPoint:p] : NSNotFound;
     NSRect row = NSZeroRect;
     if (index < self.string.length) {
@@ -226,6 +368,10 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 
 - (void)drawRect:(NSRect)rect {
     [self drawCodeInRect:rect];
+    if (_continuationLines && self.window.firstResponder == self && NSIntersectsRect(rect,_continuationCaret)) {
+        [self.insertionPointColor setFill];
+        NSRectFill(_continuationCaret);
+    }
     if (!self.string.length) { [super drawRect:rect]; return; }
     NSPoint origin = self.textContainerOrigin;
     NSLayoutManager *layout = self.layoutManager;
@@ -263,6 +409,7 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
     }
     [_documentFind highlight:visible];
     [super drawRect:rect];
+    if (self.instantLayout) [self drawTableHover];
     if (self.markup.tables.count) [self drawTableIcons:visible];
     // Decorate only visible quote lines without inserting extra characters.
     [self.textStorage enumerateAttribute:JMDQuoteInk inRange:visible options:0
@@ -287,6 +434,10 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 }
 
 - (BOOL)writeSelectionToPasteboard:(NSPasteboard *)board types:(NSArray<NSPasteboardType> *)types {
+    if (self.instantLayout && [types containsObject:NSPasteboardTypeString]) {
+        NSString *cells = [self copyCells];
+        if (cells) return [board setString:cells forType:NSPasteboardTypeString];
+    }
     // NSTextView can still advertise the legacy string type for plain text.
     if (self.markup && self.selectedRange.length && ([types containsObject:NSPasteboardTypeString] ||
         [types containsObject:@"NSStringPboardType"])) {
@@ -320,8 +471,14 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
 }
 - (void)expandFromMenu:(NSMenuItem *)item { [self expandTable:item.representedObject]; }
 - (void)mouseDown:(NSEvent *)event {
+    [self cancelContinuation];
+    if (![self finishCell:YES]) return;
+    if ([self handleTableHover:event]) return;
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     if (event.clickCount == 1 && [_instantLayout toggleTaskAtPoint:point]) return;
+    BOOL cell = self.instantLayout && !self.hasMarkedText &&
+        !(event.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagCommand | NSEventModifierFlagOption));
+    if (cell && event.clickCount == 2 && [self selectCellAt:[self characterAtPoint:point] editing:YES]) return;
     if (self.markup && self.string.length) {
         if (self.markup.tables.count) {
             NSUInteger pos = [self characterAtPoint:NSMakePoint(point.x+26,point.y)];
@@ -358,6 +515,12 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
         }
     }
     [super mouseDown:event];
+    if (event.clickCount == 1 &&
+        !(event.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagCommand | NSEventModifierFlagOption |
+                                 NSEventModifierFlagControl)) && [self placeContinuationAtPoint:point]) return;
+    // Let TextKit handle drags, including partial text within a single cell.
+    if (cell && event.clickCount == 1 && !self.selectedRange.length)
+        [self selectCellAt:self.selectedRange.location editing:NO];
 }
 - (void)copyItem:(NSMenuItem *)sender {
     [NSPasteboard.generalPasteboard clearContents];
@@ -367,6 +530,19 @@ static NSAttributedStringKey const JMDQuoteInk = @"JMDQuoteInk";
     if (self.markup && _onInstant) _onInstant([item.representedObject rangeValue]);
 }
 - (NSMenu *)menuForEvent:(NSEvent *)event {
+    if (self.editable && !self.hasMarkedText &&
+        [self.delegate respondsToSelector:@selector(formatMarkdown:)]) {
+        NSMenu *menu = [[super menuForEvent:event] copy] ?: [NSMenu new];
+        if (self.selectedRange.length) {
+            NSMenuItem *item = [menu insertItemWithTitle:@"格式" action:nil keyEquivalent:@"" atIndex:0];
+            item.submenu = [[NSMenu alloc] initWithTitle:@"格式"];
+            JMDAddFormatItems(item.submenu,self.delegate);
+        }
+        NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+        NSMenu *table = [self cellMenuAt:[self characterAtPoint:point]];
+        if (table) [menu insertItemWithTitle:@"表格" action:nil keyEquivalent:@"" atIndex:0].submenu = table;
+        return menu;
+    }
     if (!self.markup || !self.string.length) return [super menuForEvent:event];
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     NSUInteger index = [self characterAtPoint:point];
@@ -447,8 +623,14 @@ static void addName(void *context, const uint8_t *bytes, size_t length) {
 }
 
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults {
+    return [self initWithDefaults:defaults palette:[defaults integerForKey:@"palette"]];
+}
+- (instancetype)initForPrintWithDefaults:(NSUserDefaults *)defaults {
+    return [self initWithDefaults:defaults palette:1];
+}
+- (instancetype)initWithDefaults:(NSUserDefaults *)defaults palette:(NSInteger)palette {
     if ((self = [super init])) {
-        _theme = [defaults integerForKey:@"palette"];
+        _theme = palette;
         _fontSize = MIN(32, MAX(12, [defaults integerForKey:@"fontSize"] ?: 16));
         _family = [defaults integerForKey:@"family"];
         _lineHeight = MIN(220, MAX(120, [defaults integerForKey:@"lineHeight"] ?: 165));
@@ -495,6 +677,9 @@ static void addName(void *context, const uint8_t *bytes, size_t length) {
     NSMutableDictionary *attributes = [@{NSFontAttributeName:font, NSParagraphStyleAttributeName:p,
         NSForegroundColorAttributeName:color, NSObliquenessAttributeName:@(flags & 16 ? .2 : 0)} mutableCopy];
     if (code && !(flags & 512)) attributes[NSBackgroundColorAttributeName] = _chrome;
+    if (flags & JMD_PREVIEW_HIGHLIGHT)
+        attributes[NSBackgroundColorAttributeName] = [_background blendedColorWithFraction:_dark ? .28 : .38
+            ofColor:[NSColor colorWithSRGBRed:1 green:.79 blue:.25 alpha:1]] ?: _chrome;
     if (flags & 256) attributes[NSStrikethroughStyleAttributeName] = @(NSUnderlineStyleSingle);
     if (flags & 64) attributes[JMDQuoteInk] = _accent;
     return attributes;

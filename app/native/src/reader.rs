@@ -61,6 +61,12 @@ impl Reader {
         self.active.as_ref()
     }
 
+    pub fn set_obsidian(&mut self, enabled: bool) {
+        if let Some(doc) = self.active.as_mut() {
+            doc.set_obsidian(enabled);
+        }
+    }
+
     /// Remember a UTF-16 viewport anchor without retaining inactive sessions.
     pub fn remember(&mut self, offset: usize) {
         let Some(doc) = &self.active else { return };

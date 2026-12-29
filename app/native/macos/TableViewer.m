@@ -193,6 +193,11 @@ static BOOL webAddress(NSString *text) {
     return [NSURLComponents componentsWithString:text].host.length > 0;
 }
 
+BOOL JMDOpenTableAddress(NSString *text) {
+    NSURL *url = webAddress(text) ? [NSURL URLWithString:text] : nil;
+    return url && [NSWorkspace.sharedWorkspace openURL:url];
+}
+
 // Let the system handle ⌘C in the search field. Only intercept it when
 // the table itself is the first responder.
 @interface JMDTableGrid : NSTableView
@@ -216,6 +221,7 @@ static BOOL webAddress(NSString *text) {
     NSPanel *_panel;
     NSTextField *_count;
     NSButton *_copyRows, *_reset;
+    NSUInteger _jumpRow, _jumpColumn;
 }
 
 - (instancetype)initWithTable:(JMDTable *)table values:(NSArray<NSString *> *)values style:(JMDStyle *)style {
@@ -276,6 +282,11 @@ static BOOL webAddress(NSString *text) {
     grid.allowsMultipleSelection = YES;
     grid.allowsColumnReordering = NO;
     grid.allowsColumnResizing = YES;
+    if (_jumpToCell) {
+        grid.target = self;
+        grid.doubleAction = @selector(jump:);
+        grid.toolTip = @"双击定位到原文单元格";
+    }
     grid.columnAutoresizingStyle = NSTableViewNoColumnAutoresizing;
     [grid setAccessibilityLabel:@"只读表格"];
     NSMutableArray *labels = [NSMutableArray new];
@@ -332,7 +343,7 @@ static BOOL webAddress(NSString *text) {
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     _panel.releasedWhenClosed = NO;
     _panel.hidesOnDeactivate = NO;
-    _panel.title = @"查看表格";
+    _panel.title = _jumpToCell ? @"临时排序与筛选 · 双击定位原文" : @"查看表格";
     _panel.contentMinSize = NSMakeSize(440,230);
     _panel.appearance = [NSAppearance appearanceNamed:_style.dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     _panel.backgroundColor = _style.background;
@@ -366,10 +377,18 @@ static BOOL webAddress(NSString *text) {
     _panel.initialFirstResponder = _grid;
     [window beginSheet:_panel completionHandler:^(NSModalResponse result) {
         self->_panel = nil;
+        if (result == NSModalResponseOK && self.jumpToCell)
+            self.jumpToCell(self->_jumpRow,self->_jumpColumn);
     }];
 }
 
-- (void)close:(id)sender { [_panel.sheetParent endSheet:_panel]; }
+- (void)jump:(id)sender {
+    if (_grid.clickedRow < 0 || _grid.clickedRow >= (NSInteger)_visible.count || _grid.clickedColumn < 0) return;
+    _jumpRow = _visible[_grid.clickedRow].unsignedIntegerValue;
+    _jumpColumn = _grid.clickedColumn;
+    [_panel.sheetParent endSheet:_panel returnCode:NSModalResponseOK];
+}
+- (void)close:(id)sender { [_panel.sheetParent endSheet:_panel returnCode:NSModalResponseCancel]; }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)grid { return _visible.count; }
 

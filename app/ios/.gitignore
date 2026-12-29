@@ -1,0 +1,5 @@
+bridge/target/
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate

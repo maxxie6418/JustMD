@@ -1,4 +1,5 @@
 #import "Chrome.h"
+#import "Commands.h"
 #import "FindBar.h"
 #import "FileChanges.h"
 #import "OutlineRail.h"
@@ -9,6 +10,7 @@
 @property(nonatomic, readonly) JMDWindow *window;
 @property(nonatomic, readonly) JMDTextView *text;
 @property(nonatomic, readonly) JMDHeader *header;
+@property(nonatomic, readonly) JMDFormatBar *formatBar;
 @property(nonatomic, readonly) JMDStatus *status;
 @property(nonatomic, readonly) JMDProperties *properties;
 @property(nonatomic, readonly) JMDFindBar *findBar;
@@ -30,6 +32,8 @@
 @property(nonatomic, readonly) NSUInteger recoveryCount;
 @property(nonatomic, readonly) NSInteger autosaveMode;
 - (void)clearApprovedDrafts;
+- (void)rememberPosition;
+- (void)clearPositions;
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults;
 - (void)openURL:(NSURL *)url;
 - (void)openRelated:(NSURL *)url;
@@ -41,15 +45,22 @@
 - (void)showHome:(id)sender;
 - (void)resumeDocument:(id)sender;
 - (void)toggleAppearance:(id)sender;
+- (void)showFontSize;
 - (void)showError:(NSString *)message;
+- (void)editingError:(NSString *)message;
 - (NSString *)sourceText;
 - (void)saveDocument:(id)sender;
 - (void)saveDocumentAs:(id)sender;
+- (void)insertImage:(NSURL *)url bitmap:(NSData *)bitmap;
+- (void)exportDocument:(id)sender;
+- (void)exportSnapshot:(NSString *)snapshot from:(NSURL *)source to:(NSURL *)target
+            completion:(void (^)(NSString *error))completion;
 - (void)copySource:(id)sender;
 - (void)copyCode:(id)sender;
 - (void)toggleSource:(id)sender;
 - (void)toggleEditor:(id)sender;
 - (void)editInstant:(id)sender;
+- (void)viewTable:(NSUInteger)number;
 - (void)editSource:(id)sender;
 - (void)previewDocument:(id)sender;
 - (void)toggleOutline:(id)sender;
@@ -65,6 +76,16 @@
 - (void)performCommand:(NSButton *)sender;
 - (NSMenu *)menuForCommand:(JMDCommand)command;
 - (void)adjustSize:(NSMenuItem *)item;
+@end
+
+@interface JMDReader (Images)
+- (void)insertSavedImage:(NSURL *)url bitmap:(NSData *)bitmap current:(BOOL (^)(void))current;
+@end
+
+@interface JMDReader (Commands)
+- (BOOL)canFormat;
+- (void)formatMarkdown:(id)sender;
+- (void)chooseToolbar:(id)sender;
 @end
 
 @interface JMDApplication : NSObject <NSApplicationDelegate>
@@ -84,12 +105,15 @@
 - (void)toggleAppearance:(id)sender;
 - (void)saveDocument:(id)sender;
 - (void)saveDocumentAs:(id)sender;
+- (void)exportDocument:(id)sender;
 - (void)copySource:(id)sender;
 - (void)toggleSource:(id)sender;
 - (void)toggleEditor:(id)sender;
 - (void)editInstant:(id)sender;
 - (void)editSource:(id)sender;
 - (void)previewDocument:(id)sender;
+- (void)formatMarkdown:(id)sender;
+- (void)chooseToolbar:(id)sender;
 - (void)toggleOutline:(id)sender;
 - (void)toggleTree:(id)sender;
 - (void)chooseFolder:(id)sender;

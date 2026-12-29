@@ -296,6 +296,11 @@ static NSImage *chip(NSInteger theme) {
     [_content scrollPoint:NSZeroPoint];
     [self.window makeFirstResponder:_close];
 }
+- (void)focusFontSize {
+    NSSlider *slider = _sliders.firstObject;
+    [slider scrollRectToVisible:NSInsetRect(slider.bounds,0,-30)];
+    [self.window makeFirstResponder:slider];
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (self.hiddenOrHasHiddenAncestor) return NO;
     NSUInteger index = [_controls indexOfObjectIdenticalTo:(id)self.window.firstResponder];

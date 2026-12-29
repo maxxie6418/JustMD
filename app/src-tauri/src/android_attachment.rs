@@ -1,6 +1,39 @@
 use std::path::Path;
 
+use justmd_core::mobile::MobileDocument;
 use serde::Serialize;
+use std::{collections::VecDeque, sync::Arc};
+
+/// The system picker and an incoming share may complete in either order.
+/// Releasing an obsolete request must not evict the active attachment.
+#[derive(Default)]
+pub struct Sessions {
+    next: u32,
+    snapshots: VecDeque<(u32, Arc<MobileDocument>)>,
+}
+
+impl Sessions {
+    pub fn open(&mut self, doc: MobileDocument) -> u32 {
+        if doc.count() == 1 {
+            return 0;
+        }
+        self.next = self.next.wrapping_add(1).max(1);
+        self.snapshots.push_front((self.next, Arc::new(doc)));
+        self.snapshots.truncate(2);
+        self.next
+    }
+
+    pub fn get(&self, id: u32) -> Option<Arc<MobileDocument>> {
+        self.snapshots
+            .iter()
+            .find(|(n, _)| *n == id)
+            .map(|(_, doc)| Arc::clone(doc))
+    }
+
+    pub fn release(&mut self, id: u32) {
+        self.snapshots.retain(|(n, _)| *n != id);
+    }
+}
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,6 +94,23 @@ pub fn first_supported<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachment_replacement_does_not_reuse_or_leak_previous_snapshot() {
+        let sample = |c: &str| {
+            MobileDocument::open("相同.txt", c.repeat(40000).into_bytes(), false).unwrap()
+        };
+        let mut sessions = Sessions::default();
+        let a = sessions.open(sample("A"));
+        let b = sessions.open(sample("B"));
+        let old = sessions.get(a).unwrap();
+        sessions.release(a);
+        assert!(sessions.get(a).is_none());
+        assert!(old.chunk(1).unwrap().starts_with('A'));
+        assert!(sessions.get(b).unwrap().chunk(1).unwrap().starts_with('B'));
+        sessions.release(b);
+        assert!(sessions.snapshots.is_empty());
+    }
 
     #[test]
     fn skip_unsupported_uris_in_mixed_input() {

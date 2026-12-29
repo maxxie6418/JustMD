@@ -26,6 +26,7 @@ int main(void) {
         [file addItem:NSMenuItem.separatorItem];
         [file addItemWithTitle:@"保存" action:@selector(saveDocument:) keyEquivalent:@"s"].target = reader;
         [file addItemWithTitle:@"另存为副本…" action:@selector(saveDocumentAs:) keyEquivalent:@"S"].target = reader;
+        JMDAddExportItems(file,reader);
         [file addItem:NSMenuItem.separatorItem];
         [file addItemWithTitle:@"关闭文档" action:@selector(closeCurrent:) keyEquivalent:@"w"].target = reader;
         [file addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"W"];
@@ -48,9 +49,11 @@ int main(void) {
             item.target = reader;
             item.tag = i == 2 ? -1 : i;
         }
+        JMDAddFormatItems(section(bar,@"格式"),reader);
         NSMenu *view = section(bar, @"视图");
         [view addItemWithTitle:@"切换刻度尺与常驻大纲" action:@selector(toggleOutline:) keyEquivalent:@"\\"].target = reader;
         JMDAddModeItems(view,reader);
+        JMDAddToolbarItems(view,reader);
         [view addItemWithTitle:@"文档树" action:@selector(toggleTree:) keyEquivalent:@"b"].target = reader;
         [view addItemWithTitle:@"专注模式" action:@selector(toggleFocus:) keyEquivalent:@"F"].target = reader;
         [view addItem:NSMenuItem.separatorItem];

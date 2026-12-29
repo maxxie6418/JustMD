@@ -1,6 +1,29 @@
 #import "Chrome.h"
+#import "Reader.h"
+#import "Core.h"
 
 @implementation JMDWindow
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    // Dispatch ⌘B before AppKit looks up the legacy sidebar accelerator.
+    // Search fields and other controls retain their own key equivalents.
+    if ([self.delegate isKindOfClass:JMDReader.class]) {
+        JMDReader *reader = (JMDReader *)self.delegate;
+        NSUInteger keys = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift |
+            NSEventModifierFlagControl | NSEventModifierFlagOption);
+        if (reader.showingSource && self.firstResponder == reader.text &&
+            [event.charactersIgnoringModifiers.lowercaseString isEqual:@"b"]) {
+            if (keys == NSEventModifierFlagCommand) {
+                if (reader.canFormat && !event.isARepeat) [reader.text runFormat:JMDFmtBold];
+                return YES;
+            }
+            if (keys == (NSEventModifierFlagCommand | NSEventModifierFlagOption)) {
+                if (reader.canFormat && !event.isARepeat) [reader toggleTree:self];
+                return YES;
+            }
+        }
+    }
+    return [super performKeyEquivalent:event];
+}
 - (void)sendEvent:(NSEvent *)event {
     if (event.type == NSEventTypeKeyDown && event.keyCode == 53 &&
         !([self.firstResponder isKindOfClass:NSTextView.class] && [(NSTextView *)self.firstResponder hasMarkedText]) &&
@@ -77,6 +100,139 @@
         [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1) xRadius:6 yRadius:6] fill];
     }
     [self.cell drawInteriorWithFrame:self.bounds inView:self];
+}
+@end
+
+// One set of controls is reused in both positions. The overflow menu always
+// includes all commands, including labels for narrow-window and VoiceOver use.
+@implementation JMDFormatBar {
+    NSMutableArray<JMDButton *> *_tools;
+    JMDButton *_switcher, *_more;
+    JMDStyle *_style;
+    BOOL _pinned;
+}
+- (JMDButton *)add:(NSInteger)tag symbol:(NSString *)symbol fallback:(NSString *)title hint:(NSString *)hint {
+    JMDButton *button = [[JMDButton alloc] initWithFrame:NSZeroRect];
+    button.bordered = NO;
+    button.bezelStyle = NSBezelStyleRegularSquare;
+    button.refusesFirstResponder = YES;
+    button.image = symbol ? [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:hint] : nil;
+    if (button.image) button.imagePosition = NSImageOnly;
+    button.title = button.image ? @"" : title;
+    button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    button.toolTip = hint;
+    [button setAccessibilityLabel:hint];
+    button.target = self;
+    button.action = @selector(pressed:);
+    button.tag = tag;
+    [self addSubview:button];
+    return button;
+}
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.wantsLayer = YES;
+        _tools = [NSMutableArray array];
+        NSArray *items = @[
+            @[@(JMDFmtTheme),@"paintpalette",@"色"], @[@(JMDFmtSize),@"",@"16"],
+            @[@(JMDFmtH1),@"",@"H1"], @[@(JMDFmtH2),@"",@"H2"], @[@(JMDFmtH3),@"",@"H3"],
+            @[@(JMDFmtFence),@"chevron.left.forwardslash.chevron.right",@"{ }"],
+            @[@(JMDFmtCode),@"chevron.left.slash.chevron.right",@"</>"],
+            @[@(JMDFmtImage),@"photo",@"图"], @[@(JMDFmtEmoji),@"face.smiling",@"☺"],
+            @[@(JMDFmtBold),@"bold",@"B"], @[@(JMDFmtItalic),@"italic",@"I"],
+            @[@(JMDFmtStrike),@"strikethrough",@"S"], @[@(JMDFmtHighlight),@"highlighter",@"亮"],
+            @[@(JMDFmtLink),@"link",@"链"], @[@(JMDFmtQuote),@"text.quote",@"“"],
+            @[@(JMDFmtBullet),@"list.bullet",@"•"], @[@(JMDFmtOrdered),@"list.number",@"1."],
+            @[@(JMDFmtTask),@"checklist",@"☑"], @[@(JMDFmtRule),@"minus",@"—"],
+            @[@(JMDFmtMermaid),@"point.3.connected.trianglepath.dotted",@"◇"],
+            @[@(JMDFmtTable),@"tablecells",@"表"],
+        ];
+        for (NSArray *item in items) {
+            JMDFormat cmd = [item[0] integerValue];
+            [_tools addObject:[self add:cmd symbol:[item[1] length] ? item[1] : nil
+                               fallback:item[2] hint:JMDFormatName(cmd)]];
+        }
+        _more = [self add:-1 symbol:@"ellipsis" fallback:@"…" hint:@"全部格式"];
+        _switcher = [self add:-2 symbol:@"pin" fallback:@"↥" hint:@"固定到顶部"];
+        _switcher.alphaValue = .48;
+    }
+    return self;
+}
+- (NSButton *)button:(JMDFormat)command {
+    for (NSButton *button in _tools) if (button.tag == command) return button;
+    return nil;
+}
+- (void)pressed:(NSButton *)sender {
+    if (![self.reader.text finishCell:YES] || !self.reader.canFormat) return;
+    if (sender == _more) {
+        NSMenu *menu = [NSMenu new];
+        JMDAddFormatItems(menu,self.reader);
+        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,_pinned ? -4 : NSHeight(sender.bounds)+4)
+                                  inView:sender];
+    } else if (sender == _switcher) {
+        [self.reader chooseToolbar:sender];
+    } else [self.reader formatMarkdown:sender];
+}
+- (void)updateStyle:(JMDStyle *)style pinned:(BOOL)pinned {
+    _style = style;
+    _pinned = pinned;
+    self.layer.backgroundColor = style.chrome.CGColor;
+    self.layer.cornerRadius = pinned ? 0 : 17;
+    self.layer.borderWidth = pinned ? 0 : .5;
+    self.layer.borderColor = style.separator.CGColor;
+    _switcher.tag = pinned ? JMDToolbarFloat : JMDToolbarTop;
+    _switcher.toolTip = self.reader.focused ? @"隐藏工具栏" : pinned ? @"切换为底部浮动工具栏" : @"固定到顶部";
+    [_switcher setAccessibilityLabel:_switcher.toolTip];
+    NSString *symbol = self.reader.focused ? @"xmark" : pinned ? @"pin.slash" : @"pin";
+    _switcher.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:_switcher.toolTip];
+    [self button:JMDFmtSize].title = [NSString stringWithFormat:@"%ld",style.fontSize];
+    for (JMDButton *button in self.subviews) {
+        button.style = style;
+        button.contentTintColor = style.foreground;
+        if (button.title.length) button.attributedTitle = [[NSAttributedString alloc] initWithString:button.title
+            attributes:@{NSForegroundColorAttributeName:style.foreground, NSFontAttributeName:button.font}];
+        button.needsDisplay = YES;
+    }
+    self.needsLayout = YES;
+    [self refreshSelection];
+}
+- (void)refreshSelection {
+    JMDTextView *text = self.reader.text;
+    if (self.hidden || !text.editable || text.hasMarkedText || NSMaxRange(text.selectedRange)>text.string.length) return;
+    NSRange selected = text.selectedRange;
+    uint32_t state = 0;
+    if (selected.length <= 8192) {
+        NSRange lines = [text.string lineRangeForRange:selected];
+        if (lines.length <= 8192) {
+            NSData *utf8 = [[text.string substringWithRange:lines] dataUsingEncoding:NSUTF8StringEncoding];
+            state = jmd_inline_state((JMDBytes){utf8.bytes,utf8.length},
+                (JMDSpan){selected.location-lines.location,selected.length});
+        }
+    }
+    for (JMDButton *button in _tools) {
+        if (button.tag < JMDFmtBold || button.tag > JMDFmtCode) continue;
+        button.selected = (state & (1u << button.tag)) != 0;
+        button.contentTintColor = button.selected ? _style.accent : _style.foreground;
+        [button setAccessibilityValue:@(button.selected)];
+        button.needsDisplay = YES;
+    }
+}
+- (void)layout {
+    [super layout];
+    CGFloat x = 8, y = floor((NSHeight(self.bounds)-24)/2), end = NSWidth(self.bounds)-32;
+    CGFloat needed = (_tools.count-(_pinned ? 0 : 2))*26;
+    _more.hidden = needed <= end-x;
+    _switcher.frame = NSMakeRect(end,y,24,24);
+    if (!_more.hidden) {
+        end -= 26;
+        _more.frame = NSMakeRect(end,y,24,24);
+    }
+    for (JMDButton *button in _tools) {
+        BOOL appearance = button.tag == JMDFmtTheme || button.tag == JMDFmtSize;
+        button.hidden = (appearance && !_pinned) || x+24 > end;
+        if (button.hidden) continue;
+        button.frame = NSMakeRect(x,y,24,24);
+        x += 26;
+    }
 }
 @end
 

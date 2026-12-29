@@ -36,7 +36,13 @@ impl Host {
         self.attach(doc, Draft::default(), Protection::new_draft())
     }
 
-    fn attach(&mut self, doc: ReadingDocument, draft: Draft, protection: Protection) -> Result<()> {
+    fn attach(
+        &mut self,
+        mut doc: ReadingDocument,
+        draft: Draft,
+        protection: Protection,
+    ) -> Result<()> {
+        doc.set_obsidian(self.obsidian);
         self.sync()?;
         let path = doc.path().to_owned();
         // A recovered record for an open path can replace a clean projection.
@@ -70,6 +76,7 @@ impl Host {
             if !self.confirm_tabs(None)? {
                 return Ok(());
             }
+            self.remember_visible();
             self.pending.clear();
             self.retire_except(None);
             self.tabs.clear();
@@ -110,6 +117,7 @@ impl Host {
         let doc = self.reader.current().unwrap();
         let text = doc.source();
         let mut next = ReadingDocument::edited(&path, &text, &text, doc.bom(), 0).map_err(error)?;
+        next.set_obsidian(self.obsidian);
         next.revision = save_source(doc.path(), &text, &text, doc.bom(), 0, Some(&path)).map_err(
             |e| match e {
                 SaveError::Failed(s) => error(s),

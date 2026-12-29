@@ -153,7 +153,7 @@ static NSScrollView *fieldList(NSView *parent, JMDFields *fields) {
 }
 
 @implementation JMDProperties {
-    NSButton *_summary, *_source, *_move;
+    NSButton *_summary, *_source, *_move, *_edit;
     JMDFields *_fields;
     NSScrollView *_scroll;
     BOOL _hasFields;
@@ -168,7 +168,8 @@ static NSScrollView *fieldList(NSView *parent, JMDFields *fields) {
         [_summary setAccessibilityLabel:@"文档属性"];
         _move = button(@"移至状态胶囊",self,@selector(move:));
         _source = button(@"查看源码",self,@selector(source:));
-        for (NSButton *b in @[_summary,_move,_source]) [self addSubview:b];
+        _edit = button(@"编辑",self,@selector(edit:));
+        for (NSButton *b in @[_summary,_move,_source,_edit]) [self addSubview:b];
         _fields = [JMDFields new];
         _scroll = fieldList(self,_fields);
         self.expanded = YES;
@@ -189,6 +190,7 @@ static NSScrollView *fieldList(NSView *parent, JMDFields *fields) {
     _summary.contentTintColor = style.foreground;
     _move.contentTintColor = style.secondary;
     _source.contentTintColor = style.accent;
+    _edit.contentTintColor = style.accent;
     [_fields updateStyle:style fields:fields];
     self.needsLayout = YES;
 }
@@ -199,10 +201,13 @@ static NSScrollView *fieldList(NSView *parent, JMDFields *fields) {
 - (void)layout {
     [super layout];
     CGFloat w = NSWidth(self.bounds);
-    _move.hidden = w < 256;
+    _edit.hidden = !_onEdit;
+    _move.hidden = w < (_edit.hidden ? 256 : 306);
     _source.frame = NSMakeRect(w-70,4,62,26);
-    _move.frame = NSMakeRect(w-160,4,83,26);
-    _summary.frame = NSMakeRect(10,4,MAX(0,w-(_move.hidden ? 84 : 174)),26);
+    CGFloat extra = _edit.hidden ? 0 : 42;
+    _edit.frame = NSMakeRect(w-112,4,40,26);
+    _move.frame = NSMakeRect(w-160-extra,4,83,26);
+    _summary.frame = NSMakeRect(10,4,MAX(0,w-extra-(_move.hidden ? 84 : 174)),26);
     if (_expanded) [_fields fit:_scroll frame:NSMakeRect(12,34,w-24,NSHeight(self.bounds)-42)];
 }
 - (void)disclose:(id)sender {
@@ -210,6 +215,7 @@ static NSScrollView *fieldList(NSView *parent, JMDFields *fields) {
     if (_onToggle) _onToggle(_expanded);
 }
 - (void)move:(id)sender { if (_onPlacement) _onPlacement(NO); }
+- (void)edit:(id)sender { if (_onEdit) _onEdit(sender); }
 - (void)source:(id)sender { if (_onSource) _onSource(); }
 @end
 

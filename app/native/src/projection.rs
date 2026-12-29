@@ -11,6 +11,7 @@ pub const QUOTE: u32 = 64;
 pub const LINK: u32 = 128;
 pub const STRIKE: u32 = 256;
 pub const BLOCK_CODE: u32 = 512;
+pub const HIGHLIGHT: u32 = 1 << 11;
 pub const LIST_DEPTH_SHIFT: u32 = 12;
 
 pub(super) fn markdown_options() -> Options {
@@ -250,10 +251,21 @@ pub(super) fn runs(source: &str) -> (String, Vec<Span>, Elements) {
 // RichEdit keeps selectable TeX and diagram text under its clickable ranges.
 // In AppKit, a single attachment unit owns the corresponding source range.
 // Both projections use the same parser, heading map and scene coordinates.
+#[cfg(test)]
 pub(super) fn project(
     source: &str,
     attachments: bool,
     base: usize,
+) -> (String, Vec<Span>, Elements) {
+    with_headings(source, attachments, base, &[], false)
+}
+
+pub(super) fn with_headings(
+    source: &str,
+    attachments: bool,
+    base: usize,
+    headings: &[crate::Heading],
+    obsidian: bool,
 ) -> (String, Vec<Span>, Elements) {
     let mut out = Output {
         source,
@@ -276,10 +288,77 @@ pub(super) fn project(
     // A single long reference definition can be used by many short labels.
     // Limit copies of its target/title independently of parser storage.
     let mut link_budget = 8 * 1024 * 1024;
-    let options = markdown_options();
+    let mut options = markdown_options();
+    if obsidian {
+        options |= Options::ENABLE_WIKILINKS;
+    }
     let schemas = crate::table_schema::read(&source[..base]);
+    let mut notes = std::collections::HashMap::<String, (usize, usize)>::new();
+    let mut note_budget = 32_768usize;
+    if source[base..].contains("[^") {
+        // Count in citation order, even if a definition precedes its use.
+        let mut nested = 0;
+        for event in Parser::new_ext(&source[base..], options) {
+            match event {
+                Event::Start(Tag::Image { .. } | Tag::Link { .. }) => nested += 1,
+                Event::End(TagEnd::Image | TagEnd::Link) => nested -= 1,
+                Event::FootnoteReference(label)
+                    if nested == 0 && label.len() <= 512 && note_budget > 0 =>
+                {
+                    note_budget -= 1;
+                    let id = notes.len() + 1;
+                    let count = notes.entry(label.to_lowercase()).or_insert((id, 0));
+                    count.1 += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut seen = std::collections::HashMap::<usize, usize>::new();
+    let mut citation_limit = 32_768 - note_budget;
+    let mut generated_budget = 2 * 1024 * 1024usize;
+    let mut in_toc = false;
     for (event, range) in Parser::new_ext(&source[base..], options).into_offset_iter() {
         let range = range.start + base..range.end + base;
+        if in_toc {
+            if matches!(event, Event::End(TagEnd::Paragraph)) {
+                in_toc = false;
+            }
+            continue;
+        }
+        if matches!(event, Event::Start(Tag::Paragraph))
+            && stack.is_empty()
+            && !headings.is_empty()
+            && generated_budget > 0
+            && source[range.clone()].trim().eq_ignore_ascii_case("[TOC]")
+        {
+            let cost: usize = headings
+                .iter()
+                .map(|h| h.id.len() + h.title.len() + 24)
+                .sum();
+            if cost <= generated_budget {
+                generated_budget -= cost;
+                for heading in headings {
+                    let first = out.spans.len();
+                    let indent = "  ".repeat(heading.level.saturating_sub(1) as usize);
+                    out.append(&indent, style, range.clone());
+                    let start = out.position();
+                    out.append(&heading.title, style | LINK, range.clone());
+                    out.elements.links.push(Link {
+                        range: start..out.position(),
+                        target: format!("#{}", heading.id),
+                        title: String::new(),
+                    });
+                    out.append("\n", style, range.clone());
+                    for span in &mut out.spans[first..] {
+                        span.aligned = false;
+                    }
+                }
+                in_toc = true;
+                continue;
+            }
+            generated_budget = 0;
+        }
         if literal_table {
             if matches!(event, Event::End(TagEnd::Table)) {
                 literal_table = false;
@@ -303,11 +382,35 @@ pub(super) fn project(
                     }
                     Tag::Item => out.item(range, style, lists.last_mut().and_then(Option::as_mut)),
                     Tag::FootnoteDefinition(label) => {
-                        // Preserve the footnote text instead of resolving the
-                        // definition as a URL for a shortcut link.
                         let start = range.start;
                         let marker = source[range].find("]:").map_or(0, |n| n + 2);
-                        out.append(&format!("[{label}] "), style, start..start + marker);
+                        if let Some(&(id, count)) = notes.get(&label.to_lowercase())
+                            && !out.elements.notes.contains_key(&format!("#^note-{id}"))
+                        {
+                            out.elements
+                                .notes
+                                .entry(format!("#^note-{id}"))
+                                .or_insert(pos);
+                            let anchor = start..start + marker;
+                            out.append(&format!("[{id}]"), style | LINK, anchor.clone());
+                            out.elements.links.push(Link {
+                                range: pos..out.position(),
+                                target: format!("#^back-{id}-1"),
+                                title: "返回引用".into(),
+                            });
+                            for n in 2..=count.min(256) {
+                                let a = out.position();
+                                out.append(&format!(" ↩{n}"), style | LINK, anchor.end..anchor.end);
+                                out.elements.links.push(Link {
+                                    range: a..out.position(),
+                                    target: format!("#^back-{id}-{n}"),
+                                    title: "返回引用".into(),
+                                });
+                            }
+                            out.append(" ", style, anchor.end..anchor.end);
+                        } else {
+                            out.append(&format!("[{label}] "), style, start..start + marker);
+                        }
                     }
                     Tag::CodeBlock(kind) => {
                         out.finish_line(style, range.start);
@@ -368,6 +471,8 @@ pub(super) fn project(
                         link_budget -= dest_url.len() + title.len();
                         let target = if link_type == LinkType::Email {
                             format!("mailto:{dest_url}")
+                        } else if matches!(link_type, LinkType::WikiLink { .. }) {
+                            crate::obsidian::destination(&dest_url)
                         } else {
                             dest_url.into_string()
                         };
@@ -532,11 +637,60 @@ pub(super) fn project(
                     out.literal(range, style);
                 }
             }
+            Event::Text(text)
+                if obsidian
+                    && image_depth == 0
+                    && style & (BLOCK_CODE | CODE | LINK) == 0
+                    && text.as_ref() == &source[range.clone()]
+                    && text.contains("==") =>
+            {
+                let mut last = 0;
+                let mut pairs = text
+                    .match_indices("==")
+                    .map(|(i, _)| i)
+                    .filter(|i| !source[..range.start + *i].ends_with('\\'));
+                while let (Some(from), Some(to)) = (pairs.next(), pairs.next()) {
+                    if from + 2 == to {
+                        continue;
+                    }
+                    out.text(
+                        &text[last..from],
+                        style,
+                        range.start + last..range.start + from,
+                    );
+                    out.text(
+                        &text[from + 2..to],
+                        style | HIGHLIGHT,
+                        range.start + from + 2..range.start + to,
+                    );
+                    last = to + 2;
+                }
+                out.text(&text[last..], style, range.start + last..range.end);
+            }
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
                 out.text(&text, style, range)
             }
             Event::Code(text) => out.inline_code(&text, style, range),
-            Event::FootnoteReference(label) => out.append(&format!("[{label}]"), style, range),
+            Event::FootnoteReference(label) => {
+                if citation_limit > 0
+                    && image_depth == 0
+                    && style & LINK == 0
+                    && let Some(&(id, _)) = notes.get(&label.to_lowercase())
+                {
+                    citation_limit -= 1;
+                    let n = seen.entry(id).or_default();
+                    *n += 1;
+                    out.elements.notes.insert(format!("#^back-{id}-{n}"), pos);
+                    out.append(&format!("[{id}]"), style | LINK, range);
+                    out.elements.links.push(Link {
+                        range: pos..out.position(),
+                        target: format!("#^note-{id}"),
+                        title: "查看脚注".into(),
+                    });
+                } else {
+                    out.append(&format!("[{label}]"), style, range);
+                }
+            }
             Event::TaskListMarker(checked) => out.task(checked, style, range),
             Event::SoftBreak | Event::HardBreak => out.append("\n", style, range),
             Event::Rule => out.append("────────\n", style, range),
@@ -684,7 +838,7 @@ mod tests {
             "[ref]: https://example.org/a \"示例\"\n\n[^n]: 注释\n"
         );
         let (display, _, meta) = project(raw);
-        assert_eq!(meta.links.len(), 3);
+        assert_eq!(meta.links.len(), 5);
         assert_eq!(meta.images.len(), 3);
         assert_eq!(meta.images[2].alt, "内");
         assert_eq!(meta.links[0].target, "note.md");
@@ -701,7 +855,9 @@ mod tests {
             substring(&display, meta.images[1].range.clone()),
             "\u{fffc}"
         );
-        assert!(display.contains("[n] 注释"));
+        assert!(display.contains("[1] 注释"));
+        assert_eq!(meta.notes[&meta.links[3].target], meta.links[4].range.start);
+        assert_eq!(meta.notes[&meta.links[4].target], meta.links[3].range.start);
     }
 
     #[test]

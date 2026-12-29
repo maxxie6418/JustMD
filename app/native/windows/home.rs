@@ -57,8 +57,8 @@ pub fn hide() {
 pub fn show(window: HWND, prefs: Preferences, recent: &Recent) -> Result<()> {
     let page = install(window, prefs, recent)?;
     unsafe {
-        if !IsWindowVisible(window).as_bool() {
-            let _ = ShowWindow(window, SW_SHOW);
+        if !cfg!(test) && !IsWindowVisible(window).as_bool() {
+            crate::host::placement::show(window);
         }
         if GetActiveWindow() == window {
             let _ = SetFocus(Some(page.buttons[0].0));

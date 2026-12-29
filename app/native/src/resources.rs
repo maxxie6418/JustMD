@@ -7,7 +7,6 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-#[cfg(any(target_os = "macos", test))]
 use std::{fs::File, io::Read};
 
 const IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
@@ -17,6 +16,7 @@ const OUTSIDE: &str = "仅能打开文档所在文件夹及子目录中的本地
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinkTarget {
     Heading(usize),
+    Position(usize),
     Document(PathBuf),
     Web(String),
 }
@@ -52,7 +52,7 @@ fn local(root: &Path, href: &str, allowed: fn(&Path) -> bool) -> Result<PathBuf,
     Ok(target)
 }
 
-fn image_type(path: &Path) -> bool {
+pub(crate) fn image_type(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
         .is_some_and(|ext| {
@@ -72,7 +72,6 @@ fn image_path(root: &Path, href: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn read_image(root: &Path, href: &str) -> Option<Vec<u8>> {
     let path = image_path(root, href).ok()?;
     let file = File::open(path).ok()?;
@@ -87,6 +86,9 @@ impl ReadingDocument {
     }
 
     pub fn resolve_link(&self, href: &str) -> Result<LinkTarget, String> {
+        if let Some(&offset) = self.elements.notes.get(href) {
+            return Ok(LinkTarget::Position(offset));
+        }
         if let Some(fragment) = href.strip_prefix('#') {
             let key = decode(fragment)?.to_lowercase();
             let index = self.headings.iter().position(|h| h.id == key).or_else(|| {

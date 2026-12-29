@@ -16,9 +16,10 @@
 @property(nonatomic, readonly) NSArray<JMDFigure *> *figures;
 @property(nonatomic, readonly) JMDStyle *style;
 @property(nonatomic, copy) void (^imageReady)(NSRange range);
-- (instancetype)initWithLoad:(const JMDLoad *)load;
+- (instancetype)initWithLoad:(const JMDLoad *)load interactiveTables:(BOOL)interactive;
 - (void)styleBody:(NSMutableAttributedString *)body style:(JMDStyle *)style width:(CGFloat)width;
 - (void)loadImagesNear:(NSUInteger)location;
+- (void)loadPrintImages;
 - (void)refreshPicture:(NSRange)range body:(NSMutableAttributedString *)body width:(CGFloat)width;
 - (void)resizeImages:(NSMutableAttributedString *)body width:(CGFloat)width view:(NSTextStorage *)storage;
 - (NSString *)plainText:(NSString *)text range:(NSRange)range;

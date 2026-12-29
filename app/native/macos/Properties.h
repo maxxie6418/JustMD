@@ -13,6 +13,7 @@
 
 @interface JMDProperties : NSView
 @property(nonatomic) BOOL expanded;
+@property(nonatomic, copy) void (^onEdit)(NSButton *);
 @property(nonatomic, copy) void (^onToggle)(BOOL expanded);
 @property(nonatomic, copy) void (^onPlacement)(BOOL top);
 @property(nonatomic, copy) void (^onSource)(void);

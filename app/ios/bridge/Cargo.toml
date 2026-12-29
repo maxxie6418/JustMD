@@ -1,0 +1,18 @@
+[package]
+name = "justmd-ios"
+version = "0.1.1"
+edition = "2024"
+publish = false
+license-file = "../../../LICENSE"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+justmd-core = { path = "../../crates/justmd-core" }
+
+[workspace]
+resolver = "2"
+
+[profile.release]
+strip = "debuginfo"

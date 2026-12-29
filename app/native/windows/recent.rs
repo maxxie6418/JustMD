@@ -79,6 +79,9 @@ mod storage {
     const MAX_BYTES: u32 = 2 * (LIMIT as u32 * 32768 + 1);
 
     fn stored_paths() -> Option<Vec<u16>> {
+        if cfg!(test) {
+            return None;
+        }
         let mut size = 0;
         unsafe {
             RegGetValueW(
@@ -131,6 +134,10 @@ mod storage {
         }
 
         pub fn opened(&mut self, path: &Path) {
+            if cfg!(test) {
+                self.remember(path.to_owned());
+                return;
+            }
             // Another window may have opened a file since this one started.
             if let Ok(path) = std::path::absolute(path) {
                 *self = Self::load();
@@ -156,6 +163,9 @@ mod storage {
 
         pub fn clear(&mut self) {
             self.paths.clear();
+            if cfg!(test) {
+                return;
+            }
             unsafe {
                 let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, PATHS);
             }

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import DOMPurify from "dompurify";
+import { TextMatches } from "./search";
 import "./reader.css";
 
 type Attachment = {
@@ -8,6 +9,8 @@ type Attachment = {
   name: string;
   format: "markdown" | "text";
   content: string;
+  count: number;
+  session: number;
 };
 
 type Position = { block: number; fraction: number; ratio: number };
@@ -68,13 +71,15 @@ let theme: Theme = storedTheme === "light" || storedTheme === "dark" ? storedThe
 let fontSize = Math.max(15, Math.min(22, Number(localStorage.getItem(fontKey)) || 17));
 let current: { key: string; position: Position } | undefined;
 let view: View | undefined;
+let loading: { session: number; pendingAnchor?: string } | undefined;
 let saveTimer: number | undefined;
 let pendingPosition: { key: string; position: Position } | undefined;
 let savingPosition = Promise.resolve();
 let noticeTimer: number | undefined;
 let request = 0;
 let receives = Promise.resolve();
-let matches: Range[] = [];
+let matches: TextMatches | undefined;
+let searching: AbortController | undefined;
 let selectedMatch = -1;
 
 function persistPositions(): void {
@@ -133,7 +138,7 @@ function readPosition(active: View): Position {
 }
 
 function syncPosition(save = true): void {
-  if (!current || !view) return;
+  if (!current || !view || loading) return;
   const range = scrollRange(view.scroll);
   const position = readPosition(view);
   setProgress(range === 0 || range - view.scroll.scrollTop <= 1 ? 100 : Math.min(99, Math.floor(position.ratio * 100)));
@@ -166,6 +171,10 @@ function restorePosition(position: Position): void {
 }
 
 function clearView(): void {
+  if (loading) release(loading.session);
+  loading = undefined;
+  article.removeEventListener("click", followInternalLink);
+  article.removeAttribute("aria-busy");
   view?.events.abort();
   view = undefined;
   article.replaceChildren();
@@ -185,10 +194,13 @@ function activateView(content: HTMLElement, scroll: HTMLElement): void {
   if (current.position.ratio > 0) showNotice("已回到上次阅读位置", 2200);
 }
 
-function appendText(text: string): void {
+function appendText(text: string, finished: boolean): string {
   const fragment = document.createDocumentFragment();
   let start = 0;
   while (start < text.length) {
+    // Preserve the previous reader's block numbers even when a transport
+    // boundary lands inside the look-ahead window or a surrogate pair.
+    if (!finished && text.length - start < 4096) break;
     const target = Math.min(start + 2048, text.length);
     const nextBreak = text.slice(target, target + 2048).indexOf("\n");
     let end = nextBreak >= 0 ? target + nextBreak + 1 : target;
@@ -200,19 +212,28 @@ function appendText(text: string): void {
     start = end;
   }
   article.append(fragment);
+  return text.slice(start);
 }
 
 function renderMarkdown(html: string): void {
-  article.innerHTML = markdownSanitizer.sanitize(html, { FORBID_TAGS: ["style", "form", "iframe"] });
-  for (const table of article.querySelectorAll("table")) {
+  const part = markdownSanitizer.sanitize(html, {
+    FORBID_TAGS: ["style", "form", "iframe"], RETURN_DOM_FRAGMENT: true,
+  });
+  if (!part) throw new Error("无法安全显示这段 Markdown。");
+  for (const table of part.querySelectorAll("table")) {
     const wrapper = document.createElement("div");
     wrapper.className = "table-scroll";
     table.before(wrapper);
     wrapper.append(table);
   }
+  article.append(part);
 }
 
-function showAttachment(attachment: Attachment): void {
+function release(session: number): void {
+  if (session) void invoke("release_attachment", { session }).catch(() => {});
+}
+
+async function showAttachment(attachment: Attachment): Promise<void> {
   syncPosition();
   persistPositions();
   sheet.close();
@@ -227,11 +248,44 @@ function showAttachment(attachment: Attachment): void {
   notice.hidden = true;
   setProgress(0);
   article.dataset.format = attachment.format;
-  if (attachment.format === "markdown") renderMarkdown(attachment.content);
-  else appendText(attachment.content);
-  activateView(article, textScroll);
-  outline.hidden = !article.querySelector("h1, h2, h3, h4, h5, h6");
-  filename.focus({ preventScroll: true });
+  const { session, count } = attachment;
+  const job: NonNullable<typeof loading> = { session };
+  loading = job;
+  article.setAttribute("aria-busy", "true");
+  textScroll.scrollTop = 0;
+  outline.hidden = true;
+  let carry = "";
+  try {
+    for (let index = 0; index < count; index++) {
+      const part = index === 0 ? attachment.content :
+        await invoke<string>("attachment_chunk", { session, index });
+      if (loading !== job) return;
+      if (attachment.format === "markdown") renderMarkdown(part);
+      else carry = appendText(carry + part, index + 1 === count);
+      if (index === 0) {
+        filename.focus({ preventScroll: true });
+        article.addEventListener("click", followInternalLink);
+      }
+      if (index + 1 < count && (index === 0 || index % 8 === 0))
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      if (loading !== job) return;
+    }
+    const top = textScroll.scrollTop;
+    loading = undefined;
+    release(session);
+    article.removeAttribute("aria-busy");
+    article.removeEventListener("click", followInternalLink);
+    activateView(article, textScroll);
+    if (job.pendingAnchor) followAnchor(job.pendingAnchor);
+    else if (top > 0) textScroll.scrollTop = top;
+    outline.hidden = !article.querySelector("h1, h2, h3, h4, h5, h6");
+    if (!searchRow.hidden) runSearch();
+  } catch (error) {
+    if (loading === job) {
+      back();
+      showNotice(String(error), 5500);
+    }
+  }
 }
 
 function back(): void {
@@ -257,13 +311,19 @@ function followInternalLink(event: MouseEvent): void {
   const target = event.target as Element | null;
   const link = target?.closest("a[href]");
   const href = link?.getAttribute("href");
-  if (!href || !view) return;
+  if (!href) return;
   event.preventDefault();
   if (!href.startsWith("#")) return;
   let id = href.slice(1);
   try {
     id = decodeURIComponent(id);
   } catch {}
+  if (loading) loading.pendingAnchor = id;
+  else followAnchor(id);
+}
+
+function followAnchor(id: string): void {
+  if (!view) return;
   const destination = view.content.ownerDocument.getElementById(id);
   if (destination && view.content.contains(destination)) jump(destination.getBoundingClientRect().top);
 }
@@ -295,48 +355,56 @@ function changeFont(step: number): void {
   syncPosition();
 }
 
-function paintMatches(): void {
+function paintMatches(selected?: Range, ranges: Range[] = []): void {
   const owner = view?.content.ownerDocument.defaultView;
-  const selected = matches[selectedMatch];
+  const total = matches?.count ?? 0;
   if (owner?.CSS.highlights && owner.Highlight) {
-    owner.CSS.highlights.set("justmd-matches", new owner.Highlight(...matches));
+    const highlights = new owner.Highlight();
+    for (const range of ranges) highlights.add(range);
+    owner.CSS.highlights.set("justmd-matches", highlights);
     owner.CSS.highlights.set("justmd-current", new owner.Highlight(...(selected ? [selected] : [])));
   }
-  matchCount.textContent = selected ? (selectedMatch + 1) + " / " + matches.length : (search.value.trim() ? "无结果" : "");
-  matchPrev.disabled = matches.length < 2;
-  matchNext.disabled = matches.length < 2;
+  matchCount.textContent = selected ? (selectedMatch + 1) + " / " + total :
+    !search.value.trim() ? "" : (searching || loading) ? "查找中…" : "无结果";
+  matchPrev.disabled = matchNext.disabled = total < 2;
 }
 
 function selectMatch(index: number): void {
-  if (!matches.length) return;
-  selectedMatch = (index + matches.length) % matches.length;
-  const selected = matches[selectedMatch];
+  if (!matches?.count) return;
+  selectedMatch = (index + matches.count) % matches.count;
+  const { ranges, selected } = matches.page(selectedMatch);
   const details = selected.startContainer.parentElement?.closest("details");
   if (details) details.open = true;
-  paintMatches();
+  paintMatches(selected, ranges);
   jump(selected.getBoundingClientRect().top);
 }
 
-function runSearch(): void {
-  const query = search.value.trim();
-  matches = [];
+function clearSearch(): void {
+  searching?.abort();
+  searching = undefined;
+  matches = undefined;
   selectedMatch = -1;
-  if (query && view) {
-    const pattern = new RegExp(query.replace(/[|\\{}()[\]^$+*?.]/g, "\\$&"), "giu");
-    const owner = view.content.ownerDocument;
-    const walker = owner.createTreeWalker(view.content, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (node.parentElement?.closest("style, script")) continue;
-      for (const match of (node.nodeValue ?? "").matchAll(pattern)) {
-        const range = owner.createRange();
-        range.setStart(node, match.index);
-        range.setEnd(node, match.index + match[0].length);
-        matches.push(range);
-      }
-    }
+  paintMatches();
+}
+
+async function runSearch(): Promise<void> {
+  clearSearch();
+  const query = search.value.trim();
+  if (!view || !query) return;
+  const job = searching = new AbortController();
+  paintMatches();
+  try {
+    const result = await TextMatches.find(view.content, query, job.signal);
+    if (job.signal.aborted) return;
+    searching = undefined;
+    matches = result;
+    if (result.count) selectMatch(0);
+    else paintMatches();
+  } catch {
+    if (job.signal.aborted) return;
+    clearSearch();
+    showNotice("无法完成查找，请尝试更短的关键词。");
   }
-  if (matches.length) selectMatch(0);
-  else paintMatches();
 }
 
 function closeSearch(focus = true): void {
@@ -344,9 +412,7 @@ function closeSearch(focus = true): void {
   searchRow.hidden = true;
   find.setAttribute("aria-expanded", "false");
   search.value = "";
-  matches = [];
-  selectedMatch = -1;
-  paintMatches();
+  clearSearch();
   if (wasVisible && focus) find.focus({ preventScroll: true });
 }
 
@@ -356,7 +422,7 @@ function receiveAttachment(): void {
       const attachment = await invoke<Attachment | null>("receive_attachment");
       if (!attachment) return;
       request += 1;
-      showAttachment(attachment);
+      void showAttachment(attachment);
     } catch (error) {
       showNotice(String(error), 5500);
     }
@@ -368,7 +434,8 @@ openFile.addEventListener("click", async () => {
   openFile.disabled = true;
   try {
     const attachment = await invoke<Attachment | null>("pick_attachment");
-    if (attachment && token === request) showAttachment(attachment);
+    if (attachment && token === request) void showAttachment(attachment);
+    else if (attachment) release(attachment.session);
   } catch (error) {
     if (token === request) showNotice(String(error), 5500);
   } finally {
@@ -388,6 +455,7 @@ find.addEventListener("click", () => {
 });
 search.addEventListener("input", runSearch);
 search.addEventListener("keydown", event => {
+  if (event.isComposing) return;
   if (event.key === "Enter") selectMatch(selectedMatch + (event.shiftKey ? -1 : 1));
   if (event.key === "Escape") closeSearch();
 });

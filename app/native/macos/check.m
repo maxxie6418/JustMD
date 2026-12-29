@@ -474,6 +474,254 @@ static BOOL folded(JMDTextView *text, NSString *token) {
     return (layout.numberOfGlyphs > glyph) && ([layout propertyForGlyphAtIndex:glyph] & NSGlyphPropertyNull);
 }
 
+- (void)checkObsidian:(dispatch_block_t)next {
+    NSString *base = @"[[#灯塔|前往]] 和 ==灯火==\r\n\r\n# 灯塔\r\n\r\n旧码头\r\n\r\n`==保留==`";
+    NSURL *doc = fixture(@"可选扩展.md",base);
+    [self setPreference:@"multiTab" value:1];
+    [self openURL:doc];
+    [self afterLoads:^{
+        JMDTextView *text = self.text;
+        check([text.string hasPrefix:@"[[#灯塔|前往]] 和 ==灯火=="],"extension is opt-in");
+        text.selectedRange = [text.string rangeOfString:@"旧码头"];
+        NSMenu *extensions = [[self menuForCommand:JMDPreferences] itemWithTitle:@"扩展"].submenu;
+        [extensions performActionForItemAtIndex:[extensions indexOfItemWithTitle:@"Obsidian 兼容语法"]];
+        [self afterLoads:^{
+            NSRange lit = [text.string rangeOfString:@"灯火"];
+            check([text.string hasPrefix:@"前往 和 灯火"] && [text.string containsString:@"==保留=="] &&
+                [text.textStorage attribute:NSBackgroundColorAttributeName atIndex:lit.location effectiveRange:NULL] &&
+                NSEqualRanges(text.selectedRange,[text.string rangeOfString:@"旧码头"]),
+                "projection changes preserve selection and code");
+            [self editInstant:nil];
+            check([text runFormat:JMDFmtBold] && self.dirty, "editor remains writable");
+            [self previewDocument:nil];
+            [self afterLoads:^{
+                check(!text.editable && [text.string hasPrefix:@"前往 和 灯火"],"extension also applies to edits");
+                NSUInteger first = self.currentIndex;
+                [self newDocument:nil];
+                [self setPreference:@"obsidian" value:NO];
+                [self selectTab:first];
+                [self afterLoads:^{
+                    check([text.string hasPrefix:@"[[#灯塔|前往]] 和 ==灯火=="],"background tab uses current setting");
+                    [self editSource:nil];
+                    [text.undoManager undo];
+                    check([text.string isEqual:base] && !self.dirty && diskEquals(doc,base),
+                          "change syntax without mutating source or undo history");
+                    [self setPreference:@"multiTab" value:0];
+                    next();
+                }];
+            }];
+        }];
+    }];
+}
+
+- (void)checkAttachments:(dispatch_block_t)next {
+    NSString *base = @"[TOC]\r\n\r\n# 海边\r\n\r\n🌊潮汐[^a]\r\n\r\n[^a]: 观察记录";
+    NSURL *doc = fixture(@"脚注和图片.md",base);
+    [self openURL:doc];
+    [self afterLoads:^{
+        JMDTextView *text = self.text;
+        void (^follow)(NSRange,NSRange) = ^(NSRange from, NSRange to) {
+            check(from.location!=NSNotFound && to.location!=NSNotFound && from.location!=to.location,
+                  "generated link and anchor are distinct");
+            id link = [text.textStorage attribute:NSLinkAttributeName atIndex:from.location effectiveRange:NULL];
+            check(link && [self textView:text clickedOnLink:link atIndex:from.location] &&
+                  text.selectedRange.location==to.location,"navigate by UTF16 display offset");
+        };
+        follow([text.string rangeOfString:@"海边"],[text.string rangeOfString:@"海边" options:NSBackwardsSearch]);
+        NSRange first = [text.string rangeOfString:@"[1]"];
+        NSRange last = [text.string rangeOfString:@"[1]" options:NSBackwardsSearch];
+        follow(first,last);
+        follow(last,first);
+        [self editSource:nil];
+        text.selectedRange = NSMakeRange(base.length,0);
+        [text.layoutManager ensureLayoutForTextContainer:text.textContainer];
+        NSRect line = [text.layoutManager lineFragmentRectForGlyphAtIndex:
+            [text.layoutManager glyphIndexForCharacterAtIndex:base.length-1] effectiveRange:NULL];
+        NSPoint click = NSMakePoint(text.textContainerOrigin.x+4,text.textContainerOrigin.y+NSMaxY(line)+2);
+        check([text placeContinuationAtPoint:click] && !self.dirty && !text.undoManager.canUndo,
+              "virtual caret only");
+        [text insertText:@"🧭\n潮" replacementRange:NSMakeRange(NSNotFound,0)];
+        check([text.string isEqual:[base stringByAppendingString:@"\r\n🧭\r\n潮"]],"gap and paste use CRLF");
+        [text.undoManager undo];
+        check([text.string isEqual:base] && !self.dirty,"undo gap together with input");
+        [self editInstant:nil];
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:2 pixelsHigh:2
+            bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+            bytesPerRow:0 bitsPerPixel:0];
+        memset(rep.bitmapData,0xff,rep.bytesPerRow*2);
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        text.selectedRange = [base rangeOfString:@"潮汐"];
+        text.onImage(nil,png);
+        until(^BOOL { return [text.string containsString:@"![潮汐](image-"]; }, ^{
+            NSString *tail = [text.string componentsSeparatedByString:@"![潮汐]("].lastObject;
+            NSString *filename = [tail componentsSeparatedByString:@")"].firstObject;
+            NSURL *image = [directory URLByAppendingPathComponent:filename];
+            check([[NSData dataWithContentsOfURL:image] isEqual:png] && diskEquals(doc,base),
+                  "new image lives beside the original Markdown");
+            [text.undoManager undo];
+            check(!self.dirty && [text.string isEqual:base] && [[NSData dataWithContentsOfURL:image] isEqual:png],
+                  "undo keeps image for redo");
+            [text.undoManager redo];
+            NSURL *copy = [directory URLByAppendingPathComponent:@"图片副本.md"];
+            NSString *snapshot = self.sourceText;
+            [self exportSnapshot:snapshot from:doc to:copy completion:^(NSString *error) {
+                check(!error && diskEquals(copy,snapshot) && diskEquals(doc,base) &&
+                      [self.window.representedURL isEqual:doc] && self.dirty, "Markdown export keeps source binding");
+                [text.undoManager undo];
+                [self checkObsidian:next];
+            }];
+        });
+    }];
+}
+
+- (void)checkTableCommands:(dispatch_block_t)next {
+    [self setPreference:@"interactiveTables" value:NO];
+    NSString *base = @"---\r\ntitle: '原文' # 注释\r\ntags: [天气, 海岸]\r\nunknown: {k: true}\r\n---\r\n"
+        @"# 记录\r\n\r\n| 地点 | 天气 |\r\n| :--- | ---: |\r\n| 码头 | 晴 |\r\n| 灯塔 | 阴 |\r\n";
+    NSURL *url = fixture(@"表格与导出.md",base);
+    [self openURL:url];
+    [self afterLoads:^{
+        JMDTextView *text = self.text;
+        [self editInstant:nil];
+        NSRange place = [base rangeOfString:@"码头"];
+        check([text selectCellAt:place.location editing:NO] && NSEqualRanges(text.selectedRange,place),
+              "select GFM cell");
+        [text insertTab:nil];
+        check(NSEqualRanges(text.selectedRange,[base rangeOfString:@"晴"]) && !text.undoManager.canUndo,
+              "Tab navigates without mutation");
+        [text insertBacktab:nil];
+        check([text selectCellAt:place.location editing:YES] && text.cellEditor &&
+              [text finishCell:NO] && !self.dirty, "cancel inline cell editor");
+        [self.window makeFirstResponder:text];
+        text.selectedRange = [base rangeOfString:@"地点"];
+        check([text pasteCellsIfSelected:@"不可\t覆盖"] && [text.string isEqual:base] &&
+              !text.undoManager.canUndo, "TSV cannot damage the header when grid paste rejects it");
+        text.selectedRange = place;
+        check([text pasteCellsIfSelected:@"A|B\t多云\n海岛\t晴"] &&
+              [text.string containsString:@"| A\\|B | 多云 |\r\n| 海岛 | 晴 |"], "rectangle paste escapes pipes");
+        text.selectedRange = NSUnionRange([text.string rangeOfString:@"A\\"],[text.string rangeOfString:@"晴"]);
+        check([[text copyCells] isEqual:@"A|B\t多云\n海岛\t晴"], "copy rectangle as TSV");
+        [text.undoManager undo];
+        check([text.string isEqual:base] && !self.dirty, "rectangle undo restores CRLF and YAML");
+        text.selectedRange = place;
+        check([text pasteCellsIfSelected:@"A|B"] && [text.string containsString:@"| A\\|B | 晴 |"],
+              "single cell paste escapes pipes");
+        check([[text copyCells] isEqual:@"A|B"], "full-cell copy removes only the escaped pipe");
+        [text.undoManager undo];
+        text.selectedRange = NSUnionRange([base rangeOfString:@"晴"],[base rangeOfString:@"灯塔"]);
+        check([text pasteCellsIfSelected:@"西岸\t雾\n东岸\t雨"] &&
+              [text.string containsString:@"| 西岸 | 雾 |\r\n| 东岸 | 雨 |"],
+              "bottom-left to top-right rectangle pastes from upper left");
+        [text.undoManager undo];
+        text.selectedRange = place;
+        check([text runTable:JMDJumpToCell argument:@"2,1"] &&
+              NSEqualRanges(text.selectedRange,[base rangeOfString:@"阴"]) && !text.undoManager.canUndo,
+              "go to source row after filtering without changing document");
+        check([text runTable:JMDMoveRowTo argument:@"1"] && [text.string containsString:@"| 灯塔 | 阴 |\r\n| 码头 | 晴 |"],
+              "reorder an ordinary row");
+        [text.undoManager undo];
+        text.selectedRange = place;
+        check([text runTable:JMDMoveColumnTo argument:@"1"] &&
+              [text.string containsString:@"| 天气 | 地点 |\r\n| ---: | :--- |\r\n| 晴 | 码头 |"],
+              "move a column together with its alignment and data");
+        [text.undoManager undo];
+        check([text.string isEqual:base] && !self.dirty, "reorder restores source on undo");
+        check([text editProperty:@"tags" value:@"天气\n海岛"] && [text.string containsString:@"'天气', '海岛'"] &&
+              [text.string containsString:@"unknown: {k: true}"], "edit tags without changing unknown YAML");
+        [text.undoManager undo];
+        text.selectedRange = place;
+        check([text runFormat:JMDFmtBold] && self.dirty, "export an unsaved snapshot");
+        NSString *snapshot = self.sourceText;
+        NSURL *html = [directory URLByAppendingPathComponent:@"文档.html"];
+        NSURL *pdf = [directory URLByAppendingPathComponent:@"文档.pdf"];
+        [self exportSnapshot:snapshot from:url to:html completion:^(NSString *error) {
+            check(!error && [diskText(html) containsString:@"<strong>码头</strong>"], "HTML uses editor content");
+            [self exportSnapshot:snapshot from:url to:pdf completion:^(NSString *error) {
+                check(!error && [NSData dataWithContentsOfURL:pdf].length>64 && self.dirty &&
+                    [self.window.representedURL isEqual:url] && [self.sourceText isEqual:snapshot] &&
+                    diskEquals(url,base), "PDF leaves editor and disk intact");
+                [self exportSnapshot:snapshot from:url to:url completion:^(NSString *failure) {
+                    check(failure.length && diskEquals(url,base), "export cannot replace original source");
+                    [text.undoManager undo];
+                    check(!self.dirty, "export adds no undo step");
+                    [self checkAttachments:next];
+                }];
+            }];
+        }];
+    }];
+}
+
+- (void)checkCommands:(dispatch_block_t)next {
+    NSString *sample = NSProcessInfo.processInfo.environment[@"JMD_INSTANT_SAMPLE"];
+    NSString *base = [NSString stringWithContentsOfFile:sample encoding:NSUTF8StringEncoding error:NULL];
+    check([base containsString:@"旧码头"], "instant fixture");
+    NSString *bold = [base stringByReplacingOccurrencesOfString:@"旧码头" withString:@"**旧码头**"];
+    NSURL *url = fixture(@"北岛观测笔记.md",base);
+    [self openURL:url];
+    [self afterLoads:^{
+        JMDTextView *text = self.text;
+        [self editInstant:nil];
+        NSRange label = [base rangeOfString:@"旧码头"];
+        text.selectedRange = label;
+        NSMenu *modes = [[self menuForCommand:JMDView] itemWithTitle:@"编辑工具栏"].submenu;
+        [modes performActionForItemAtIndex:JMDToolbarHidden];
+        check(self.formatBar.hidden, "hide format bar");
+        [modes performActionForItemAtIndex:JMDToolbarTop];
+        check(!self.formatBar.hidden && !text.undoManager.canUndo &&
+              NSMinY(self.formatBar.frame)>=NSMaxY(text.enclosingScrollView.frame), "pinning is not an edit");
+        [modes performActionForItemAtIndex:JMDToolbarFloat];
+        [self.window.contentView layoutSubtreeIfNeeded];
+        check(NSMaxY(self.formatBar.frame)<=NSMinY(text.enclosingScrollView.frame) &&
+              !NSIntersectsRect(self.status.frame,self.formatBar.frame), "float clears text and status");
+        NSButton *button = [self.formatBar button:JMDFmtBold];
+        [button sendAction:button.action to:button.target];
+        check(self.dirty && [text.string isEqual: bold] && self.window.firstResponder==text &&
+              NSEqualRanges(text.selectedRange,[bold rangeOfString:@"旧码头"]), "toolbar on current selection");
+        [self editSource:nil];
+        [text.undoManager undo];
+        check(!self.dirty && [text.string isEqual:base], "one-step source undo");
+        [self editInstant:nil];
+        [text.undoManager redo];
+        check([text.string isEqual:bold], "instant redo");
+        text.selectedRange = [bold rangeOfString:@"旧码头"];
+        NSEvent *shortcut = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+            modifierFlags:NSEventModifierFlagCommand timestamp:0 windowNumber:self.window.windowNumber
+            context:nil characters:@"b" charactersIgnoringModifiers:@"b" isARepeat:NO keyCode:11];
+        check([self.window performKeyEquivalent:shortcut] && [text.string isEqual:base], "shortcut toggles bold");
+        text.selectedRange = label;
+        NSMenu *formats = [[self menuForCommand:JMDView] itemWithTitle:@"格式"].submenu;
+        [formats performActionForItemAtIndex:[formats indexOfItemWithTitle:@"加粗"]];
+        check([text.string isEqual:bold], "menu and shortcut agree");
+        NSRange task = [bold rangeOfString:@"确认潮汐时间"];
+        text.selectedRange = NSMakeRange(NSMaxRange(task),0);
+        [text insertNewline:nil];
+        NSString *eol = text.sourceLineBreak;
+        check([text.string containsString:[NSString stringWithFormat:@"确认潮汐时间%@- [ ] %@",eol,eol]],
+              "continue unchecked task with document line break");
+        [text insertTab:nil];
+        check([text.string containsString:[NSString stringWithFormat:@"确认潮汐时间%@  - [ ] ",eol]], "indent list item");
+        [text insertBacktab:nil];
+        [text insertNewline:nil];
+        check([text.string containsString:[NSString stringWithFormat:@"确认潮汐时间%@%@",eol,eol]], "exit empty item");
+        for (int i=0;i<4;i++) [text.undoManager undo];
+        check([text.string isEqual:bold], "each list action is one undo");
+        [self toggleFocus:nil];
+        check(self.formatBar.hidden, "focus hides format bar");
+        [self toggleFocus:nil];
+        [self saveDocument:nil];
+        until(^BOOL{ return !self.saving; }, ^{
+            check(!self.dirty && diskEquals(url,bold), "saved exact command result");
+            JMDReader *fresh = [[JMDReader alloc] initWithDefaults:self.defaults];
+            [fresh openURL:url];
+            until(^BOOL{ return fresh.window && !fresh.pendingURL; }, ^{
+                check([fresh.sourceText isEqual:bold], "reopen formatted document");
+                [fresh.window close];
+                [self checkTableCommands:next];
+            });
+        });
+    }];
+}
+
 - (void)checkInstant:(dispatch_block_t)next {
     NSString *base = @"# 标题 🧭\r\n\r\n**白色灯塔** 和 `code`\r\n\r\n[岸边](coast.md)\r\n\r\n"
                      @"- [ ] 检查相机\r\n\r\n```md\r\n- [ ] 代码 **原样**\r\n```\r\n";
@@ -602,6 +850,10 @@ static BOOL folded(JMDTextView *text, NSString *token) {
     NSData *before = [NSData dataWithContentsOfURL:url];
     text.selectedRange = NSMakeRange(text.string.length,0);
     [text setMarkedText:@"hai" selectedRange:NSMakeRange(3,0) replacementRange:NSMakeRange(NSNotFound,0)];
+    NSString *marked = text.string.copy;
+    NSButton *button = [self.formatBar button:JMDFmtBold];
+    [button sendAction:button.action to:button.target];
+    check([text.string isEqual:marked] && text.hasMarkedText, "toolbar leaves ongoing composition alone");
     [self toggleEditor:nil];
     [self setPreference:@"fontSize" value:25];
     check(self.instant && text.hasMarkedText, "marked input blocks editor switch");
@@ -879,9 +1131,67 @@ static BOOL folded(JMDTextView *text, NSString *token) {
     }];
 }
 
+- (void)checkTypedCells:(NSString *)sample completion:(dispatch_block_t)next {
+    NSURL *url = fixture(@"高级表格编辑.md",sample);
+    [self openURL:url];
+    [self afterLoads:^{
+        JMDTextView *view = self.text;
+        [self editInstant:nil];
+        NSRange title = [sample rangeOfString:@"抽屉文档树"];
+        check([view selectCellAt:title.location editing:NO] && [view runTable:JMDJumpToCell argument:@"1,1"],
+              "select the first status field");
+        check([view runTable:JMDSetTypedCell argument:@"已发布"] &&
+              [view.string componentsSeparatedByString:@"已发布"].count == 3,
+              "new option and value are written together");
+        [view.undoManager undo];
+        check([sample isEqual:view.string] && !self.dirty, "new option undo restores YAML and body");
+        view.selectedRange = title;
+        check([view runTable:JMDJumpToCell argument:@"1,3"] && ![view runTable:JMDSetTypedCell argument:@"2026-02-30"],
+              "date editor rejects invalid calendar dates");
+        check([view selectCellAt:view.selectedRange.location editing:YES] && self.window.attachedSheet &&
+              !view.cellEditor, "native calendar opens instead of a raw input");
+        [self.window endSheet:self.window.attachedSheet returnCode:NSAlertThirdButtonReturn];
+        until(^BOOL{ return self.dirty && !self.window.attachedSheet; }, ^{
+            check([view.string containsString:@"| UI |  | https://typora.io |"], "calendar clear keeps adjacent fields");
+            [view.undoManager undo];
+            view.selectedRange = title;
+            check([view runTable:JMDJumpToCell argument:@"2,2"] &&
+                  [view selectCellAt:view.selectedRange.location editing:YES] && self.window.attachedSheet,
+                  "multi-select picker opens");
+            [self.window endSheet:self.window.attachedSheet returnCode:NSAlertSecondButtonReturn];
+            until(^BOOL{ return !self.window.attachedSheet; }, ^{
+                check([sample isEqual:view.string] && !self.dirty && diskEquals(url,sample),
+                      "cancelling picker preserves snapshot");
+                check([view runTable:JMDJumpToCell argument:@"1,3"] &&
+                      [view runTable:JMDColumnWidth argument:@"202"], "apply a saved width");
+                check([view runTable:JMDMoveColumnTo argument:@"1"] &&
+                      [view.string containsString:@"| 模块 | 更新日期 | 状态 | 特性标签 | 参考链接 |"],
+                      "move a typed column");
+                [view.undoManager undo];
+                if (view.undoManager.canUndo) [view.undoManager undo];
+                check([sample isEqual:view.string] && !self.dirty, "undo move and width preserves schema");
+                [self setPreference:@"interactiveTables" value:NO];
+                [self previewDocument:nil];
+                [self afterLoads:^{
+                    check(!view.markup.tables.firstObject.enhanced && [self.sourceText isEqual:sample],
+                          "plain rendering ignores schema without deleting it");
+                    [self editInstant:nil];
+                    view.selectedRange = title;
+                    check([view runTable:JMDJumpToCell argument:@"1,1"] &&
+                          [view selectCellAt:view.selectedRange.location editing:YES] && view.cellEditor &&
+                          [view finishCell:NO], "ordinary editing still works with the extension off");
+                    [self.window makeFirstResponder:view];
+                    next();
+                }];
+            });
+        });
+    }];
+}
+
 - (void)checkPrototypeTable:(dispatch_block_t)next {
     NSString *path = NSProcessInfo.processInfo.environment[@"JMD_TABLE_SAMPLE"];
     if (!path) { next(); return; }
+    [self setPreference:@"interactiveTables" value:YES];
     [self openURL:[NSURL fileURLWithPath:path]];
     [self afterLoads:^{
         JMDTextView *view = self.text;
@@ -924,11 +1234,12 @@ static BOOL folded(JMDTextView *text, NSString *token) {
         check([[view.string substringWithRange:view.selectedRange] isEqual:@"Notion风, YAML隐藏, P0"], "source excludes tag padding");
         [self toggleSource:nil];
         check(NSEqualRanges(view.selectedRange,tags), "tag selection restores");
-        next();
+        [self checkTypedCells:self.sourceText completion:next];
     }];
 }
 
 - (void)checkMarkdown:(NSURL *)first second:(NSURL *)second html:(NSURL *)html {
+    [self setPreference:@"interactiveTables" value:YES];
     NSString *source = @"---\r\nlitemark_tables:\r\n  0:\r\n    columns: {结果: {type: single_select, width: 184}}\r\n---\r\n"
         @"# 批注 🧭\r\n\r\n| 名称 | 结果 | 数值 |\r\n|:--|:--:|--:|\r\n"
         @"| **甲🧭** | [定位](#目标) | 42 |\r\n| 乙 | ~~取消~~ | 7 |\r\n\r\n"
@@ -1096,8 +1407,10 @@ static BOOL folded(JMDTextView *text, NSString *token) {
                 [self checkPrototypeTable:^{
                     [self checkReadingTools:^{
                         [self checkDrafts:^{
-                            [self checkInstant:^{
-                                [self checkEditing:^{ [self checkMarkdown:first second:second html:html]; }];
+                            [self checkCommands:^{
+                                [self checkInstant:^{
+                                    [self checkEditing:^{ [self checkMarkdown:first second:second html:html]; }];
+                                }];
                             }];
                         }];
                     }];
@@ -1138,7 +1451,20 @@ static BOOL folded(JMDTextView *text, NSString *token) {
                 [self openURL:first];
                 [self afterLoads:^{
                     check(fabs(NSMinY(self.text.visibleRect) - anchor) < 50, "resume reading position");
-                    [self checkWorkspace:first second:second html:html];
+                    // A new reader and defaults object cannot share the
+                    // previous Rust tab's in-memory history.
+                    NSUserDefaults *store = [[NSUserDefaults alloc] initWithSuiteName:suite];
+                    JMDReader *fresh = [[JMDReader alloc] initWithDefaults:store];
+                    [fresh openURL:first];
+                    until(^BOOL{ return fresh.window && !fresh.pendingURL; }, ^{
+                        check(fabs(NSMinY(fresh.text.visibleRect) - anchor) < 50,
+                              "persistent viewport uses the source anchor");
+                        [fresh.window close];
+                        [fresh clearPositions];
+                        check(![store objectForKey:@"readingPositionsV1"], "clear reading positions");
+                        [self.window makeKeyAndOrderFront:nil];
+                        [self checkWorkspace:first second:second html:html];
+                    });
                 }];
             }];
         }];
@@ -1158,7 +1484,7 @@ int main(void) {
         NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
         __attribute__((objc_precise_lifetime)) CheckReader *reader = [[CheckReader alloc] initWithDefaults:defaults];
         NSApp.delegate = reader;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 35 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 55 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             finish("timeout");
         });
         [NSApp run];

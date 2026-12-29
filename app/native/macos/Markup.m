@@ -30,6 +30,7 @@ static void receiveBytes(void *context, const uint8_t *bytes, size_t length) {
 }
 
 @interface JMDMarkup ()
+@property(nonatomic) BOOL interactive;
 @property(nonatomic) NSMutableArray<JMDTable *> *grids;
 @property(nonatomic) NSMutableArray<JMDCodeBlock *> *code;
 @property(nonatomic) NSMutableArray<JMDReference *> *links;
@@ -40,7 +41,8 @@ static void receiveBytes(void *context, const uint8_t *bytes, size_t length) {
 static void cell(void *context, size_t columns, size_t index, JMDSpan span, uint8_t alignment, uint8_t kind, uint16_t width) {
     JMDMarkup *markup = (__bridge JMDMarkup *)context;
     if (!index) [markup.grids addObject:[[JMDTable alloc] initWithColumns:columns]];
-    [markup.grids.lastObject addCell:rangeOf(span) alignment:alignment kind:kind width:width];
+    [markup.grids.lastObject addCell:rangeOf(span) alignment:alignment
+        kind:markup.interactive ? kind : 0 width:markup.interactive ? width : 0];
 }
 static void figure(void *context, JMDSpan span, uint8_t kind, JMDBytes source, float w, float h,
                    float baseline, const JMDDraw *items, size_t count) {
@@ -110,8 +112,9 @@ static CGImageRef thumbnail(NSData *root, NSString *target) CF_RETURNS_RETAINED 
     NSUInteger _bytes;
     NSPopover *_viewer;
 }
-- (instancetype)initWithLoad:(const JMDLoad *)load {
+- (instancetype)initWithLoad:(const JMDLoad *)load interactiveTables:(BOOL)interactive {
     if ((self = [super init])) {
+        _interactive = interactive;
         _grids = [NSMutableArray array];
         _code = [NSMutableArray array];
         _links = [NSMutableArray array];
@@ -215,6 +218,23 @@ static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
             NSRange marker = NSMakeRange(pic.range.location,1);
             [storage setAttributes:[body attributesAtIndex:marker.location effectiveRange:NULL] range:marker];
         }
+    }
+}
+
+// Called only for a private export snapshot on its serial worker, before
+// handing the snapshot to the main thread for print layout. Missing images
+// keep their alternative text, just as in the reader.
+- (void)loadPrintImages {
+    for (JMDPicture *pic in _pictures) {
+        if (_bytes >= 48*1024*1024) break;
+        CGImageRef thumb = thumbnail(_root,pic.target);
+        if (!thumb) continue;
+        NSUInteger cost = CGImageGetBytesPerRow(thumb)*CGImageGetHeight(thumb);
+        if (_bytes+cost <= 48*1024*1024) {
+            pic.image = [[NSImage alloc] initWithCGImage:thumb size:NSZeroSize];
+            _bytes += cost;
+        }
+        CGImageRelease(thumb);
     }
 }
 
@@ -380,6 +400,7 @@ static void receiveRoot(void *ctx, const uint8_t *bytes, size_t length) {
         NSString *lang = b.language.length ? b.language : @"text";
         [lang drawInRect:NSMakeRect(origin.x+14,copy.origin.y+3,MAX(1,NSWidth(box)-90),16)
           withAttributes:label];
+        if (!NSGraphicsContext.currentContext.isDrawingToScreen) continue;
         [markup.style.separator setFill];
         [[NSBezierPath bezierPathWithRoundedRect:copy xRadius:5 yRadius:5] fill];
         NSString *title = b.copiedUntil > NSProcessInfo.processInfo.systemUptime ? @"已复制" : @"复制";

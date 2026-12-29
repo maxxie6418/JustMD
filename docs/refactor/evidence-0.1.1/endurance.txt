@@ -1,0 +1,28 @@
+running 5 tests
+test host::lifecycle::endurance ... cycles 100: [213, 34, 79] handles/GDI/USER
+cycles 200: [213, 34, 79] handles/GDI/USER
+cycles 300: [213, 34, 79] handles/GDI/USER
+cycles 400: [213, 34, 79] handles/GDI/USER
+cycles 500: [213, 34, 79] handles/GDI/USER
+cycles 600: [213, 34, 79] handles/GDI/USER
+cycles 700: [213, 34, 79] handles/GDI/USER
+cycles 800: [213, 34, 79] handles/GDI/USER
+cycles 900: [213, 34, 79] handles/GDI/USER
+cycles 1000: [213, 34, 79] handles/GDI/USER
+1000 cycles in 26.1026902s; after warmup [213, 34, 79]
+100 tabs: [213, 35, 83]
+back to one tab: [213, 35, 83]
+ok
+test host::lifecycle::idle_minute ... Hidden idle 60.0065476s, 0.0260% of one logical CPU, wakes 113, paints 0, [213, 35, 78] -> [214, 35, 77]
+ok
+test host::lifecycle::launch_child ... ok
+test host::lifecycle::launches_100 ... test process total milliseconds [172, 166, 157, 167, 176, 170, 165, 153, 173, 146, 153, 174, 206, 149, 163, 208, 184, 171, 180, 153, 156, 122, 107, 104, 133, 152, 134, 119, 108, 110, 145, 136, 117, 137, 184, 195, 225, 159, 143, 116, 121, 118, 107, 93, 176, 171, 162, 165, 158, 193, 163, 178, 160, 220, 160, 179, 168, 177, 180, 225, 225, 162, 207, 166, 148, 178, 156, 158, 162, 128, 115, 150, 109, 123, 113, 100, 125, 119, 160, 155, 153, 107, 120, 149, 107, 107, 141, 162, 147, 102, 109, 107, 137, 132, 110, 106, 152, 203, 178, 161]
+100 hidden processes exited; median 153 ms, p95 207 ms
+ok
+test host::lifecycle::progressive_sizes ... 102908 bytes, hidden RichEdit first 29.1074ms, full 101.4534ms
+1049672 bytes, hidden RichEdit first 20.2517ms, full 281.8411ms
+10486100 bytes, hidden RichEdit first 52.3434ms, full 2.559306s
+100 MiB: 原生预览暂时支持最多 16 MiB 的文档。
+ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 43 filtered out; finished in 108.20s

@@ -8,14 +8,42 @@ pub const STRONG: u32 = 8;
 pub const EMPHASIS: u32 = 16;
 pub const CODE: u32 = 32;
 pub const QUOTE: u32 = 64;
+pub const ALERT_TITLE: u32 = 1 << 26;
+pub const QUOTE_BITS: u32 = QUOTE | (31 << 19) | ALERT_TITLE;
+pub const ALERT_NAMES: [&str; 6] = ["", "Note", "Tip", "Important", "Warning", "Caution"];
+pub fn quote_depth(flags: u32) -> u32 {
+    if flags & QUOTE == 0 {
+        0
+    } else {
+        1 + ((flags >> 19) & 3)
+    }
+}
+pub fn alert(flags: u32) -> usize {
+    (((flags >> 21) & 7) as usize).min(5)
+}
+pub(crate) fn quote_flags(style: u32, kind: Option<pulldown_cmark::BlockQuoteKind>) -> u32 {
+    use pulldown_cmark::BlockQuoteKind::*;
+    let tone = match kind {
+        Some(Note) => 1,
+        Some(Tip) => 2,
+        Some(Important) => 3,
+        Some(Warning) => 4,
+        Some(Caution) => 5,
+        None => 0,
+    };
+    (style & !QUOTE_BITS) | QUOTE | (quote_depth(style).min(3) << 19) | (tone << 21)
+}
 pub const LINK: u32 = 128;
 pub const STRIKE: u32 = 256;
 pub const BLOCK_CODE: u32 = 512;
+pub const REFERENCE: u32 = 1 << 24;
+pub const UNDERLINE: u32 = 1 << 18;
 pub const HIGHLIGHT: u32 = 1 << 11;
 pub const LIST_DEPTH_SHIFT: u32 = 12;
 
 pub(super) fn markdown_options() -> Options {
-    Options::ENABLE_TABLES
+    Options::ENABLE_GFM
+        | Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_MATH
@@ -317,8 +345,11 @@ pub(super) fn with_headings(
     let mut seen = std::collections::HashMap::<usize, usize>::new();
     let mut citation_limit = 32_768 - note_budget;
     let mut generated_budget = 2 * 1024 * 1024usize;
+    let html = crate::inline::boundaries(source, base, options);
+    let mut tags = Vec::new();
     let mut in_toc = false;
-    for (event, range) in Parser::new_ext(&source[base..], options).into_offset_iter() {
+    let parser = Parser::new_ext(&source[base..], options).into_offset_iter();
+    for (event, range) in crate::notes::ordered(parser, &notes) {
         let range = range.start + base..range.end + base;
         if in_toc {
             if matches!(event, Event::End(TagEnd::Paragraph)) {
@@ -374,7 +405,19 @@ pub(super) fn with_headings(
                     Tag::Strong => style |= STRONG,
                     Tag::Emphasis => style |= EMPHASIS,
                     Tag::Strikethrough => style |= STRIKE,
-                    Tag::BlockQuote(_) => style |= QUOTE,
+                    Tag::BlockQuote(kind) => {
+                        style = quote_flags(style, kind);
+                        if kind.is_some() {
+                            let line = source[range.clone()].lines().next().unwrap_or_default();
+                            let end = range.start + line.len();
+                            out.append(
+                                ALERT_NAMES[alert(style)],
+                                style | ALERT_TITLE | STRONG,
+                                range.start..end,
+                            );
+                            out.append("\n", style, end..end);
+                        }
+                    }
                     Tag::List(start) => {
                         lists.push(start);
                         style = (style & !(15 << LIST_DEPTH_SHIFT))
@@ -604,11 +647,18 @@ pub(super) fn with_headings(
                 }
                 style = stack.pop().unwrap_or_default();
             }
+            Event::InlineHtml(_) if html.contains_key(&range.start) => {
+                if let Some(bit) = html[&range.start] {
+                    tags.push(style);
+                    style |= bit;
+                } else if let Some(prior) = tags.pop() {
+                    style = prior;
+                }
+            }
             Event::InlineHtml(ref text)
-                if cell_start.is_some()
-                    && ["<br>", "<br/>", "<br />"]
-                        .iter()
-                        .any(|br| text.eq_ignore_ascii_case(br)) =>
+                if ["<br>", "<br/>", "<br />"]
+                    .iter()
+                    .any(|br| text.eq_ignore_ascii_case(br)) =>
             {
                 out.append("\u{2028}", style, range);
             }
@@ -681,7 +731,7 @@ pub(super) fn with_headings(
                     let n = seen.entry(id).or_default();
                     *n += 1;
                     out.elements.notes.insert(format!("#^back-{id}-{n}"), pos);
-                    out.append(&format!("[{id}]"), style | LINK, range);
+                    out.append(&format!("[{id}]"), style | LINK | REFERENCE, range);
                     out.elements.links.push(Link {
                         range: pos..out.position(),
                         target: format!("#^note-{id}"),

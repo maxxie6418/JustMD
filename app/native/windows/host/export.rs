@@ -3,7 +3,7 @@
 use super::*;
 mod grid;
 mod inline;
-mod pictures;
+use crate::pictures;
 use std::{fs, path::Path};
 use windows::{
     Win32::{Graphics::Gdi::*, Storage::Xps::*, System::Registry::*, UI::Controls::RichEdit::*},
@@ -125,7 +125,7 @@ fn pdf(window: HWND, doc: &ReadingDocument, target: &Path) -> Result<()> {
         theme: Theme::Light,
         ..Default::default()
     };
-    let view = text::View::prepare(window, doc, false, prefs)?;
+    let view = text::View::for_print(window, doc, prefs)?;
     let handle = view.handle();
     let text: Vec<_> = view.content()?.encode_utf16().collect();
     let dest = HSTRING::from(path.as_os_str());
@@ -207,19 +207,6 @@ fn pages(view: HWND, dc: HDC, text: &[u16], doc: &ReadingDocument) -> bool {
         .peekable();
     let mut prose = inline::paragraphs(doc, text).into_iter().peekable();
     let mut image_budget = 128 * 1024 * 1024;
-    let mut images = doc
-        .elements
-        .images
-        .iter()
-        .filter(|img| {
-            let r = &img.range;
-            r.end <= text.len()
-                && !r.is_empty()
-                && (r.start == 0 || text[r.start - 1] == 13)
-                && (r.end == text.len() || text[r.end] == 13)
-        })
-        .take(1024)
-        .peekable();
     let length = text.len() as i32;
     unsafe {
         let caps = |i| GetDeviceCaps(Some(dc), i);
@@ -246,23 +233,11 @@ fn pages(view: HWND, dc: HDC, text: &[u16], doc: &ReadingDocument) -> bool {
                     right: right - margin,
                     bottom: bottom - margin,
                 };
-                while images.peek().is_some_and(|i| i.range.start < at as usize) {
-                    images.next();
-                }
-                if let Some(img) = images.next_if(|i| i.range.start == at as usize)
-                    && let Some(picture) = pictures::decode(doc, &img.target, &mut image_budget)
-                {
-                    let Some(after) = picture.draw(dc, paper, top, dy) else {
-                        return false;
-                    };
-                    top = after;
-                    at = (img.range.end + 1).min(text.len()) as i32;
-                    continue;
-                }
                 if let Some(p) = prose.peek()
                     && p.range.start as i32 == at
                 {
-                    let Some(after) = inline::draw(dc, p, text, paper, top, dy) else {
+                    let Some(after) = inline::draw(dc, p, text, paper, top, dy, &mut image_budget)
+                    else {
                         return false;
                     };
                     top = after;
@@ -326,7 +301,6 @@ fn pages(view: HWND, dc: HDC, text: &[u16], doc: &ReadingDocument) -> bool {
                 let limit = figures
                     .peek()
                     .map_or(length, |(r, _)| r.start as i32)
-                    .min(images.peek().map_or(length, |i| i.range.start as i32))
                     .min(prose.peek().map_or(length, |p| p.range.start as i32))
                     .min(tables.peek().map_or(length, |t| t.range.start as i32));
                 let mut range = FORMATRANGE {
@@ -410,7 +384,11 @@ fn print_sample() -> Result<()> {
                 "| R{row:03} | 天气晴朗 🐬，连续采集样本 | 2026-12-29 |\n"
             ));
         }
-        long.push_str("\n![照片](sample.png)\n\n![保留说明](missing.png)\n\n最后一段。\n");
+        long.push_str(concat!(
+            "\n![照片](sample.png)\n\n![保留说明](missing.png)\n\n",
+            "正文图片 ![蓝色](sample.png) 后文与公式 $x^2$，缺图 ![说明](missing.png)。\n\n",
+            "~~~rust\nfn main() {\n    println!(\"Hello\");\n}\n~~~\n\n最后一段。\n",
+        ));
         let mut png = Vec::new();
         {
             let mut enc = png::Encoder::new(&mut png, 240, 64);
@@ -424,7 +402,7 @@ fn print_sample() -> Result<()> {
         fs::write(temp.path().join("sample.png"), &png).unwrap();
         fs::write(&file, &long).unwrap();
         let book = ReadingDocument::open(&file).unwrap();
-        assert_eq!(book.elements.images.len(), 2);
+        assert_eq!(book.elements.images.len(), 4);
         let mut budget = 1024 * 1024;
         assert!(pictures::decode(&book, "sample.png", &mut budget).is_some());
         pdf(owner, &book, &path.with_file_name("长表.pdf"))?;

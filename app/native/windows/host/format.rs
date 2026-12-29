@@ -1,5 +1,8 @@
 //! All editing entry points use the same Markdown operation. Keep the Win32
 //! message stack free of Host borrows while a popup or file picker is active.
+mod context;
+pub(super) mod emoji;
+pub(super) mod slash;
 use super::*;
 use crate::toolbar::*;
 use justmd_native::commands::{self, Command, Edit};
@@ -56,20 +59,6 @@ fn pick(window: HWND, menu: HMENU, point: POINT) -> u16 {
     }
 }
 
-fn picker(window: HWND, point: POINT, labels: &[&str]) -> Result<Option<usize>> {
-    unsafe {
-        let menu = CreatePopupMenu()?;
-        let result = (|| {
-            for (n, label) in labels.iter().enumerate() {
-                AppendMenuW(menu, MF_STRING, n + 1, &HSTRING::from(*label))?;
-            }
-            Ok((pick(window, menu, point) as usize).checked_sub(1))
-        })();
-        let _ = DestroyMenu(menu);
-        result
-    }
-}
-
 fn command(view: &text::View, cmd: Command) -> Result<bool> {
     let Some(edit) = commands::edit(&view.content()?, view.selection(), cmd) else {
         return Ok(false);
@@ -110,18 +99,7 @@ impl Host {
         } else if let Some(cmd) = operation(id) {
             command(view, cmd)?;
         } else if id == IMAGE {
-            let tab = &self.tabs[self.current];
-            if tab.protection.untitled {
-                return Err(Error::new(E_FAIL, "请先保存文档，再选择相对路径图片。"));
-            }
-            if let Some(path) = choose_image(self.window, &tab.path)? {
-                let edit =
-                    commands::image(&view.content()?, view.selection(), Some(&tab.path), &path)
-                        .ok_or_else(|| {
-                            Error::new(E_FAIL, "请选择文档所在文件夹或子目录中的有效图片。")
-                        })?;
-                view.apply_edit(edit)?;
-            }
+            self.insert_image(choose_image)?;
         } else {
             let point = self
                 .dock
@@ -141,46 +119,34 @@ impl Host {
                 PALETTE => {
                     return self.navigate(navigation::PAINT);
                 }
-                EMOJI => {
-                    let options = [
-                        "😀",
-                        "😄",
-                        "🙂",
-                        "🤣",
-                        "🥹",
-                        "🤔",
-                        "👏",
-                        "👍",
-                        "🙏",
-                        "❤️",
-                        "✨",
-                        "🔥",
-                        "🚀",
-                        "✅",
-                        "📌",
-                        "⚠️",
-                        "🧑‍💻",
-                        "👩🏽‍💻",
-                    ];
-                    if let Some(i) = picker(self.window, point, &options)? {
-                        let range = view.selection();
-                        let text = options[i].to_owned();
-                        let end = range.start + text.encode_utf16().count();
-                        view.apply_edit(Edit {
-                            range,
-                            text,
-                            selection: end..end,
-                        })?;
-                    }
-                }
+                EMOJI => emoji::open(self, point)?,
                 _ => {}
             }
         }
         Ok(())
     }
 
+    fn insert_image(
+        &self,
+        picker: impl FnOnce(HWND, &std::path::Path) -> Result<Option<PathBuf>>,
+    ) -> Result<()> {
+        let Some(view) = &self.view else {
+            return Ok(());
+        };
+        let tab = &self.tabs[self.current];
+        if tab.protection.untitled {
+            return Err(Error::new(E_FAIL, "请先保存文档，再选择相对路径图片。"));
+        }
+        if let Some(path) = picker(self.window, &tab.path)? {
+            let edit = commands::image(&view.content()?, view.selection(), Some(&tab.path), &path)
+                .ok_or_else(|| Error::new(E_FAIL, "请选择文档所在文件夹或子目录中的有效图片。"))?;
+            view.apply_edit(edit)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn format_message(&mut self, msg: &MSG) -> Result<bool> {
-        if !matches!(msg.message, WM_KEYDOWN | WM_CHAR | WM_RBUTTONUP) {
+        if !matches!(msg.message, WM_KEYDOWN | WM_RBUTTONUP) {
             return Ok(false);
         }
         let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) < 0 };
@@ -191,34 +157,21 @@ impl Host {
         let Some(view) = &self.view else {
             return Ok(false);
         };
-        if !view.editable || msg.hwnd != view.handle() || view.composing() || self.dock.comparing {
+        if msg.hwnd != view.handle() || view.composing() || self.dock.comparing {
             return Ok(false);
         }
         let key = VIRTUAL_KEY(msg.wParam.0 as u16);
         if alt {
             return Ok(false);
         } // AltGr is text input.
-        let menu = unsafe { GetSubMenu(self.menu, FORMAT_INDEX) };
-        if msg.message == WM_RBUTTONUP && !view.selection().is_empty() {
-            let id = pick(self.window, menu, msg.pt);
-            if id != 0 {
-                self.format(id)?;
-            }
+        if msg.message == WM_RBUTTONUP
+            || (msg.message == WM_KEYDOWN && !ctrl && (key == VK_APPS || shift && key == VK_F10))
+        {
+            self.document_menu(msg)?;
             return Ok(true);
         }
-        if msg.message == WM_CHAR
-            && !ctrl
-            && matches!(msg.wParam.0, 47 | 0xff0f | 0x3001)
-            && view.selection().is_empty()
-            && view
-                .selection_context()
-                .is_some_and(|(s, _)| s.trim().is_empty())
-        {
-            let id = pick(self.window, menu, caret(view)?);
-            if id != 0 {
-                self.format(id)?;
-            }
-            return Ok(true);
+        if !view.editable {
+            return Ok(false);
         }
         if msg.message != WM_KEYDOWN {
             return Ok(false);
@@ -231,9 +184,6 @@ impl Host {
             (true, false, VK_OEM_3) => CODE,
             (true, true, VK_7) => ORDERED,
             (true, true, VK_8) => BULLET,
-            (false, true, VK_F10) | (false, false, VK_APPS) => {
-                pick(self.window, menu, caret(view)?)
-            }
             (false, false, VK_RETURN) => return command(view, Command::Enter),
             (false, _, VK_TAB) => {
                 if !command(
@@ -411,7 +361,84 @@ pub(crate) fn check_format(window: HWND, path: &std::path::Path) -> Result<()> {
     assert_eq!(host.view.as_ref().unwrap().content()?, code);
     host.command(UNDO, 0)?;
     assert_eq!(host.view.as_ref().unwrap().content()?, raw);
+    emoji::check(&mut host)?;
+    slash::check(&mut host)?;
+    check_block_buttons(&mut host)?;
+    context::check(&mut host, at)?;
+    let file = path.with_file_name("海 面(1).png");
+    fs::write(&file, include_bytes!("../../assets/icons.png")).unwrap();
+    host.view.as_ref().unwrap().set_selection(at..at + 3);
+    host.insert_image(|_, _| Ok(None))?;
+    assert_eq!(host.view.as_ref().unwrap().content()?, raw);
+    host.insert_image(|_, current| {
+        assert_eq!(current, path);
+        Ok(Some(file.clone()))
+    })?;
+    host.edited(None)?;
+    assert_eq!(
+        host.view.as_ref().unwrap().content()?,
+        raw.replace("旧码头", "![旧码头](%E6%B5%B7%20%E9%9D%A2%281%29.png)")
+    );
+    let doc = host.reader.current().unwrap();
+    assert_eq!(
+        doc.image_path("%E6%B5%B7%20%E9%9D%A2%281%29.png").unwrap(),
+        file.canonicalize().unwrap()
+    );
+    host.command(UNDO, 0)?;
+    host.edited(None)?;
+    assert_eq!(host.view.as_ref().unwrap().content()?, raw);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        original.replace("旧码头", "**旧码头**")
+    );
     drop(host);
     super::tables::check(window, &path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+fn check_block_buttons(host: &mut Host) -> Result<()> {
+    // Keep both toolbar placements on the same character and undo path.
+    let source = host.view.as_ref().unwrap().content()?;
+    let start = source[..source.find("旧码头").unwrap()]
+        .encode_utf16()
+        .count();
+    for (mode, toolbar) in [(RAW, TOP), (INSTANT, FLOATING)] {
+        host.command(mode, 0)?;
+        host.command(toolbar, 0)?;
+        for (cmd, selection) in [
+            (119, start..start + 3),
+            (119, start..start),
+            (120, start..start + 3),
+            (121, start..start + 3),
+            (114, start..start),
+            (BOLD, start..start),
+        ] {
+            let view = host.view.as_ref().unwrap();
+            view.set_selection(selection.clone());
+            let op = operation(cmd).unwrap();
+            let edit = commands::edit(&source, selection, op).unwrap();
+            let target = edit.selection.clone();
+            host.command(cmd, 0)?;
+            host.edited(None)?;
+            let view = host.view.as_ref().unwrap();
+            let text = view.content()?;
+            assert_ne!(text, source, "{op:?}");
+            assert!(text.contains("旧码头"));
+            assert_eq!(view.selection(), target, "{op:?}");
+            if cmd == 120 {
+                assert!(text.contains("flowchart LR\r  A --> B"));
+                if mode == INSTANT {
+                    let code = view
+                        .block_content(host.reader.current().unwrap(), target.start)
+                        .unwrap();
+                    assert_eq!(code, "flowchart LR\n  A --> B\n");
+                }
+            }
+            host.command(UNDO, 0)?;
+            host.edited(None)?;
+            assert_eq!(host.view.as_ref().unwrap().content()?, source);
+        }
+    }
     Ok(())
 }

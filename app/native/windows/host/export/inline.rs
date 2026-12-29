@@ -1,50 +1,84 @@
-//! Use native baseline metrics for paragraphs that mix literal text and
-//! typeset math. Non-math paragraphs still go through RichEdit.
+//! Use native baseline metrics for text, typeset math and local pictures.
+//! Plain paragraphs and code retain RichEdit's original formatting.
 use super::*;
-use justmd_native::{Figure, FigureKind, Scene};
+use justmd_native::{Figure, FigureKind, Image, Scene};
 use std::ops::Range;
+
+#[derive(Clone, Copy)]
+enum Attachment<'a> {
+    Math(&'a Figure),
+    Picture(&'a Image),
+}
+impl Attachment<'_> {
+    fn range(&self) -> &Range<usize> {
+        match self {
+            Self::Math(f) => &f.range,
+            Self::Picture(i) => &i.range,
+        }
+    }
+}
 
 pub(super) struct Paragraph<'a> {
     pub range: Range<usize>,
-    math: Vec<&'a Figure>,
+    doc: &'a ReadingDocument,
+    attachments: Vec<Attachment<'a>>,
 }
 
 pub(super) fn paragraphs<'a>(doc: &'a ReadingDocument, text: &[u16]) -> Vec<Paragraph<'a>> {
     let mut out = Vec::<Paragraph<'a>>::new();
-    for f in &doc.elements.figures {
-        if f.kind != FigureKind::Inline || f.range.end > text.len() {
+    let mut anchors = doc
+        .elements
+        .figures
+        .iter()
+        .filter(|f| f.kind == FigureKind::Inline)
+        .map(Attachment::Math)
+        .chain(
+            doc.elements
+                .images
+                .iter()
+                .take(1024)
+                .map(Attachment::Picture),
+        )
+        .collect::<Vec<_>>();
+    anchors.sort_by_key(|a| a.range().start);
+    for anchor in anchors {
+        let range = anchor.range();
+        if range.is_empty() || range.end > text.len() || text[range.clone()].contains(&13) {
             continue;
         }
         if let Some(p) = out.last_mut()
-            && p.range.end > f.range.start
+            && p.range.end > range.start
         {
-            if f.range.end <= p.range.end {
-                p.math.push(f);
+            // Do not render a formula nested in an image alt label twice.
+            if range.end <= p.range.end && p.attachments.last().unwrap().range().end <= range.start
+            {
+                p.attachments.push(anchor);
             }
             continue;
         }
         let tables = &doc.elements.tables;
-        let index = tables.partition_point(|t| t.range.end <= f.range.start);
+        let index = tables.partition_point(|t| t.range.end <= range.start);
         if tables
             .get(index)
-            .is_some_and(|t| t.range.contains(&f.range.start))
+            .is_some_and(|t| t.range.contains(&range.start))
         {
             continue;
         }
-        let start = text[..f.range.start]
+        let start = text[..range.start]
             .iter()
             .rposition(|&n| n == 13)
             .map_or(0, |n| n + 1);
-        let end = text[f.range.end..]
+        let end = text[range.end..]
             .iter()
             .position(|&n| n == 13)
-            .map_or(text.len(), |n| f.range.end + n + 1);
+            .map_or(text.len(), |n| range.end + n + 1);
         if end - start > 16384 || text[start..end].contains(&9) {
             continue;
         }
         out.push(Paragraph {
             range: start..end,
-            math: vec![f],
+            doc,
+            attachments: vec![anchor],
         });
     }
     out
@@ -53,6 +87,7 @@ pub(super) fn paragraphs<'a>(doc: &'a ReadingDocument, text: &[u16]) -> Vec<Para
 enum Run<'a> {
     Text(i32, &'a [u16]),
     Math(i32, &'a Scene, f32),
+    Picture(i32, i32, i32, i32, pictures::Picture),
 }
 struct Font(HFONT);
 impl Drop for Font {
@@ -70,6 +105,7 @@ pub(super) fn draw(
     paper: RECT,
     top: i32,
     dpi: i32,
+    image_budget: &mut u64,
 ) -> Option<i32> {
     let units = |n: i32| n * dpi / 1440;
     let left = units(paper.left);
@@ -97,7 +133,8 @@ pub(super) fn draw(
     if font.0.is_invalid() {
         return None;
     }
-    let mut formulas = p.math.iter().peekable();
+    let mut attachments = p.attachments.iter().peekable();
+    let mut deferred = None;
     let mut end = p.range.end;
     if text[end - 1] == 13 {
         end -= 1;
@@ -114,9 +151,56 @@ pub(super) fn draw(
         let mut up = metrics.tmAscent;
         let mut down = metrics.tmDescent;
         while pos < end && x < width {
-            if let Some(f) = formulas.peek()
-                && f.range.start == pos
+            if let Some(anchor) = attachments.peek().copied().copied()
+                && anchor.range().start == pos
             {
+                if let Attachment::Picture(image) = anchor {
+                    let pic = deferred
+                        .take()
+                        .or_else(|| pictures::decode(p.doc, &image.target, image_budget));
+                    let Some(pic) = pic else {
+                        // The U+FFFC marker is followed by the projected alt
+                        // text. Leave that text in the ordinary wrapping path.
+                        attachments.next();
+                        pos += 1;
+                        if pos == image.range.end {
+                            const PLACEHOLDER: &[u16] = &[0x56fe, 0x7247];
+                            let mut size = SIZE::default();
+                            ok &= unsafe {
+                                GetTextExtentPoint32W(dc, PLACEHOLDER, &mut size).as_bool()
+                            };
+                            line.push(Run::Text(left + x, PLACEHOLDER));
+                            x += size.cx;
+                        }
+                        continue;
+                    };
+                    if pos == p.range.start && image.range.end == end {
+                        unsafe {
+                            SelectObject(dc, old);
+                        }
+                        return pic.draw(dc, paper, top, dpi);
+                    }
+                    let scale = (dpi as f32 / 96.)
+                        .min(width as f32 / pic.width as f32)
+                        .min(units(360) as f32 / pic.height as f32);
+                    let w = (pic.width as f32 * scale).round().max(1.) as i32;
+                    let h = (pic.height as f32 * scale).round().max(1.) as i32;
+                    if x > 0 && x + w > width {
+                        deferred = Some(pic);
+                        break;
+                    }
+                    let above = ((h + metrics.tmAscent - metrics.tmDescent) / 2).clamp(0, h);
+                    up = up.max(above);
+                    down = down.max(h - above);
+                    line.push(Run::Picture(left + x, w, h, above, pic));
+                    x += w;
+                    pos = image.range.end;
+                    attachments.next();
+                    continue;
+                }
+                let Attachment::Math(f) = anchor else {
+                    unreachable!()
+                };
                 let s = &f.scene;
                 let scale = (dpi as f32 / 96.)
                     .min(width as f32 / s.width)
@@ -130,9 +214,9 @@ pub(super) fn draw(
                 down = down.max(((s.height - s.baseline) * scale).ceil() as i32);
                 x += w;
                 pos = f.range.end;
-                formulas.next();
+                attachments.next();
             } else {
-                let until = formulas.peek().map_or(end, |f| f.range.start);
+                let until = attachments.peek().map_or(end, |a| a.range().start);
                 if until <= pos {
                     ok = false;
                     break;
@@ -195,6 +279,9 @@ pub(super) fn draw(
             SelectObject(dc, font.0.into());
             for run in line {
                 match run {
+                    Run::Picture(x, w, h, above, pic) => {
+                        ok &= pic.paint(dc, x, baseline - above, w, h);
+                    }
                     Run::Text(x, data) => {
                         ok &= TextOutW(dc, x, baseline - metrics.tmAscent, data).as_bool()
                     }

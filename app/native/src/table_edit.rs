@@ -276,43 +276,52 @@ impl<'a> Grid<'a> {
                 id += 1;
                 continue;
             }
-            let columns = align.len();
-            if columns == 0 || columns > 128 {
-                return None;
-            }
-            // Keep list/quote indentation in place. The parser supplies a
-            // range that starts after the container marker on the first row.
-            let mut lines = Vec::new();
-            let mut offset = start;
-            for line in input[range].split_inclusive('\n') {
-                let raw = &source[offset..offset + line.len()];
-                let body = raw.trim_end_matches(['\r', '\n']);
-                let content = body.trim_start_matches([' ', '\t', '>']);
-                let pos = body.len() - content.len();
-                if content.is_empty() {
-                    break;
-                }
-                let row = Row::parse(raw, offset, pos)?;
-                if row.cells.len() > columns || lines.len() < 2 && row.cells.len() != columns {
-                    return None;
-                }
-                lines.push(row);
-                if (lines.len() - 1) * columns > 65536 {
-                    return None;
-                }
-                offset += line.len();
-            }
-            if lines.len() < 2 {
-                return None;
-            }
-            return Some(Self {
-                id,
-                range: start..offset,
-                columns,
-                lines,
-            });
+            return Self::parse(source, &input[range], start, id, align.len());
         }
         None
+    }
+
+    fn parse(
+        source: &'a str,
+        input: &str,
+        start: usize,
+        id: usize,
+        columns: usize,
+    ) -> Option<Self> {
+        if columns == 0 || columns > 128 {
+            return None;
+        }
+        // Keep list/quote indentation in place. The parser supplies a
+        // range that starts after the container marker on the first row.
+        let mut lines = Vec::new();
+        let mut offset = start;
+        for line in input.split_inclusive('\n') {
+            let raw = &source[offset..offset + line.len()];
+            let body = raw.trim_end_matches(['\r', '\n']);
+            let content = body.trim_start_matches([' ', '\t', '>']);
+            let pos = body.len() - content.len();
+            if content.is_empty() {
+                break;
+            }
+            let row = Row::parse(raw, offset, pos)?;
+            if row.cells.len() > columns || lines.len() < 2 && row.cells.len() != columns {
+                return None;
+            }
+            lines.push(row);
+            if (lines.len() - 1) * columns > 65536 {
+                return None;
+            }
+            offset += line.len();
+        }
+        if lines.len() < 2 {
+            return None;
+        }
+        Some(Self {
+            id,
+            range: start..offset,
+            columns,
+            lines,
+        })
     }
 
     fn position(&self, at: usize) -> Option<(usize, usize)> {
@@ -356,6 +365,84 @@ pub fn locate(source: &str, at: usize) -> Option<Cell> {
     let grid = Grid::find(source, None, Some(pos))?;
     let (row, col) = grid.position(pos)?;
     grid.get(source, row, col)
+}
+
+/// Native editor layout in UTF-16. Each row covers a complete paragraph and
+/// the header includes the GFM delimiter. Cell ranges exclude padding.
+pub struct Region {
+    pub rows: Vec<Range<usize>>,
+    pub cells: Vec<Range<usize>>,
+    pub columns: Vec<(Alignment, ColumnKind, u16)>,
+}
+
+/// Parse once per text revision. Walk forward through the file, never
+/// re-count the entire prefix for each cell. Irregular tables remain source.
+pub fn regions(source: &str) -> Vec<Region> {
+    if !source.contains('|') {
+        return Vec::new();
+    }
+    let base = frontmatter_end(source);
+    let schema = crate::table_schema::read(&normalized(&source[..base]));
+    let input = normalized(&source[base..]);
+    let mut cursor = 0;
+    let mut utf16 = 0;
+    let mut position = |at: usize| {
+        utf16 += units(&source[cursor..at]);
+        cursor = at;
+        utf16
+    };
+    let mut out = Vec::new();
+    let mut index = 0;
+    for (event, range) in Parser::new_ext(&input, markdown_options()).into_offset_iter() {
+        let Event::Start(Tag::Table(align)) = event else {
+            continue;
+        };
+        let id = index;
+        index += 1;
+        let start = base + range.start;
+        let Some(grid) = Grid::parse(source, &input[range], start, id, align.len()) else {
+            continue;
+        };
+        if grid.lines.iter().any(|row| row.cells.len() != grid.columns) {
+            continue;
+        }
+        let columns = align
+            .into_iter()
+            .enumerate()
+            .map(|(col, alignment)| {
+                let entry = schema
+                    .get(&id)
+                    .and_then(|s| s.get(&grid.lines[0].text(col)));
+                let (kind, width) = entry.map_or((ColumnKind::Text, 0), |c| (c.kind, c.width));
+                (alignment, kind, width)
+            })
+            .collect();
+        let mut rows = Vec::new();
+        let mut cells = Vec::new();
+        for (n, line) in grid.lines.iter().enumerate() {
+            if n == 1 {
+                continue;
+            }
+            let row = position(line.start);
+            let mut at = line.start + line.prefix.len();
+            for raw in &line.cells {
+                let span = bounds(raw);
+                cells.push(position(at + span.start)..position(at + span.end));
+                at += raw.len() + 1;
+            }
+            let end = grid
+                .lines
+                .get(if n == 0 { 2 } else { n + 1 })
+                .map_or(grid.range.end, |line| line.start);
+            rows.push(row..position(end));
+        }
+        out.push(Region {
+            rows,
+            cells,
+            columns,
+        });
+    }
+    out
 }
 
 pub fn cell(source: &str, table: usize, row: usize, column: usize) -> Option<Cell> {

@@ -76,6 +76,9 @@ fn position(control: HWND, index: usize) -> POINTL {
 }
 
 fn hit(control: HWND, p: POINT) -> Option<usize> {
+    if let Some(cell) = text::grid::hit(control, p) {
+        return Some(cell.field.start);
+    }
     let pt = POINTL { x: p.x, y: p.y };
     let i = unsafe {
         SendMessageW(
@@ -103,9 +106,34 @@ impl Overlay {
         };
         let dpi = unsafe { GetDpiForWindow(control) }.max(96) as i32;
         let px = |n: i32| n * dpi / 96;
-        let left = position(control, target.field_range.start);
-        let right = position(control, target.field_range.end);
-        let row = position(control, target.row_range.start);
+        let painted = text::grid::hit(control, p);
+        let (left, right, row) = if let Some(hit) = &painted {
+            if hit.column != target.column || hit.row != target.row {
+                return Ok(());
+            }
+            let mut content = RECT::default();
+            unsafe {
+                SendMessageW(
+                    control,
+                    windows::Win32::UI::Controls::EM_GETRECT,
+                    None,
+                    Some(LPARAM((&raw mut content) as isize)),
+                );
+            }
+            let r = hit.rect;
+            let y = (r.top + r.bottom) / 2 - px(10);
+            (
+                POINTL { x: r.left, y },
+                POINTL { x: r.right, y },
+                POINTL { x: content.left, y },
+            )
+        } else {
+            (
+                position(control, target.field_range.start),
+                position(control, target.field_range.end),
+                position(control, target.row_range.start),
+            )
+        };
         if left.y < 0 || right.y < 0 || p.y < left.y || p.y > right.y + px(30) {
             return Ok(());
         }

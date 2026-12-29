@@ -122,8 +122,7 @@ impl ReadingDocument {
     /// includes that element, but never a synthesized paragraph break.
     pub fn to_display_end(&self, source: usize) -> Option<usize> {
         let byte = self.session.utf16_to_byte(source)?;
-        let i = self.spans.partition_point(|span| span.source.end < byte);
-        if let Some(span) = self.spans.get(i)
+        if let Some(span) = self.source_span(byte, true)
             && byte > span.source.start
             && (span.source.end == byte || !span.aligned)
         {

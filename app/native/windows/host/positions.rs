@@ -80,7 +80,7 @@ pub(super) fn has_offset(path: &Path) -> bool {
     find(path).is_some_and(|v| v[2] != 0)
 }
 pub(super) fn instant(path: &Path) -> bool {
-    find(path).is_some_and(|v| v[3] == 1)
+    find(path).map_or_else(|| last_editor() == INSTANT, |v| v[3] & 1 != 0)
 }
 pub(super) fn resume(doc: &ReadingDocument) -> Option<usize> {
     let [_, revision, byte, _] = find(doc.path())?;
@@ -88,6 +88,42 @@ pub(super) fn resume(doc: &ReadingDocument) -> Option<usize> {
         return None;
     }
     doc.display_offset(usize::try_from(byte).ok()?)
+}
+
+// Old entries used bit 0 for the last editor only. A path with no explicit
+// opening mode inherits the most recent manual choice.
+const OPEN_EDIT: u64 = 2;
+const EXPLICIT: u64 = 4;
+fn last_editor() -> u16 {
+    if !cfg!(test) && registry::read(registry::KEY, w!("LastEditor")) == Some(RAW.into()) {
+        RAW
+    } else {
+        INSTANT
+    }
+}
+pub(super) fn opening(path: &Path) -> u16 {
+    if let Some([_, _, _, bits]) = find(path)
+        && bits & EXPLICIT != 0
+    {
+        return if bits & OPEN_EDIT == 0 {
+            PREVIEW
+        } else if bits & 1 == 1 {
+            INSTANT
+        } else {
+            RAW
+        };
+    }
+    if !cfg!(test)
+        && let Some(id) = registry::read(registry::KEY, w!("LastView"))
+    {
+        if id == u32::from(RAW) {
+            return RAW;
+        }
+        if id == u32::from(INSTANT) {
+            return INSTANT;
+        }
+    }
+    PREVIEW
 }
 
 fn remember(doc: &ReadingDocument, revision: u64, top: usize, mode: Option<bool>) {
@@ -98,18 +134,63 @@ fn remember(doc: &ReadingDocument, revision: u64, top: usize, mode: Option<bool>
     let mut slots = read();
     let old = slots.iter().position(|v| v[0] == key);
     let last = old.unwrap_or(slots.len() - 1);
-    let instant = mode.unwrap_or_else(|| old.is_some_and(|i| slots[i][3] == 1));
+    let previous = old.map_or(u64::from(last_editor() == INSTANT), |i| slots[i][3]);
+    let instant = mode.unwrap_or(previous & 1 != 0);
     slots[..=last].rotate_right(1);
     slots[0] = [
         key,
         revision,
         if top == 0 { 0 } else { byte as u64 },
-        instant as u64,
+        (previous & !1) | u64::from(instant),
     ];
     write(slots);
 }
 
 impl Host {
+    pub(super) fn remember_mode(&self) {
+        let (Some(view), Some(doc), Some(tab)) = (
+            &self.view,
+            self.reader.current(),
+            self.tabs.get(self.current),
+        ) else {
+            return;
+        };
+        if tab.protection.untitled || self.composing() {
+            return;
+        }
+        let current = if view.instant() {
+            INSTANT
+        } else if view.source() {
+            RAW
+        } else {
+            PREVIEW
+        };
+        let editor = if current == PREVIEW {
+            tab.editor
+                .as_ref()
+                .map_or_else(|| instant(doc.path()), text::View::instant)
+        } else {
+            current == INSTANT
+        };
+        // Do not store an anchor from a modified buffer as a disk position.
+        let top = if view.dirty || tab.draft.dirty() {
+            resume(doc).unwrap_or(0)
+        } else {
+            view.top(doc)
+        };
+        remember(doc, tab.draft.baseline(doc), top, Some(editor));
+        let mut entries = read();
+        if entries[0][0] == id(doc.path()) {
+            entries[0][3] =
+                EXPLICIT | if current == PREVIEW { 0 } else { OPEN_EDIT } | u64::from(editor);
+            write(entries);
+        }
+        registry::write(w!("LastView"), current.into());
+        if current != PREVIEW {
+            registry::write(w!("LastEditor"), current.into());
+        }
+    }
+
     pub(super) fn remember_visible(&self) {
         if let (Some(view), Some(doc), Some(tab)) = (
             &self.view,
@@ -157,5 +238,7 @@ fn revision_and_path_guard_persistent_reading_anchor() {
     std::fs::write(&path, "已替换").unwrap();
     assert_eq!(resume(&ReadingDocument::open(&path).unwrap()), None);
     clear();
-    assert!(!instant(&path) && !has_offset(&path));
+    assert!(find(&path).is_none() && !has_offset(&path));
+    assert_eq!(opening(&path), PREVIEW);
+    assert!(instant(&path), "first edit defaults to instant mode");
 }

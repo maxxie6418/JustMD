@@ -64,6 +64,9 @@ pub(crate) fn image_type(path: &Path) -> bool {
 }
 
 fn image_path(root: &Path, href: &str) -> Result<PathBuf, String> {
+    if !root.is_absolute() {
+        return Err(OUTSIDE.into());
+    }
     let path = local(root, href, image_type)?;
     let file = fs::metadata(&path).map_err(|_| "无法读取图片。")?;
     if file.len() > IMAGE_LIMIT {
@@ -80,7 +83,29 @@ pub(crate) fn read_image(root: &Path, href: &str) -> Option<Vec<u8>> {
     (!data.is_empty() && data.len() as u64 <= IMAGE_LIMIT).then_some(data)
 }
 
+/// An editor may outlive its initial immutable document snapshot. Retain only
+/// the document's directory and use the same scoped resolver as the reader.
+#[derive(Clone)]
+pub struct ImageResolver(PathBuf);
+
+impl ImageResolver {
+    pub fn resolve(&self, href: &str) -> Result<PathBuf, String> {
+        image_path(&self.0, href)
+    }
+}
+
 impl ReadingDocument {
+    pub fn image_resolver(&self) -> Option<ImageResolver> {
+        if !self.root.is_absolute()
+            || (self.revision == 0 && (!self.path().is_absolute() || !self.path().is_file()))
+        {
+            return None;
+        }
+        // A freshly published draft was projected before the create-only
+        // write. Its directory can still lack the canonical Windows prefix.
+        self.root.canonicalize().ok().map(ImageResolver)
+    }
+
     pub fn image_path(&self, href: &str) -> Result<PathBuf, String> {
         image_path(&self.root, href)
     }
@@ -161,9 +186,16 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(root.join("a.md"), "test").unwrap();
         let doc = ReadingDocument::open(&root.join("a.md")).unwrap();
+        let resolver = doc.image_resolver().unwrap();
+        let draft = ReadingDocument::edited(Path::new("unsaved.md"), "", "", false, 0).unwrap();
+        assert!(draft.image_resolver().is_none());
         fs::write(root.join("图 1.PNG"), b"ok").unwrap();
         fs::write(dir.path().join("private.png"), b"secret").unwrap();
         assert_eq!(read_image(&doc.root, "./图%201.PNG").unwrap(), b"ok");
+        assert_eq!(
+            resolver.resolve("./图%201.PNG"),
+            doc.image_path("./图%201.PNG")
+        );
         for bad in [
             "../private.png",
             "%2E%2E/private.png",
@@ -176,17 +208,20 @@ mod tests {
             r"\\host\img.png",
         ] {
             assert!(doc.image_path(bad).is_err(), "{bad}");
+            assert!(resolver.resolve(bad).is_err(), "{bad}");
         }
         File::create(root.join("large.png"))
             .unwrap()
             .set_len(IMAGE_LIMIT + 1)
             .unwrap();
         assert!(doc.image_path("large.png").is_err());
+        assert!(resolver.resolve("large.png").is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(dir.path().join("private.png"), root.join("link.png"))
                 .unwrap();
             assert!(doc.image_path("link.png").is_err());
+            assert!(resolver.resolve("link.png").is_err());
         }
     }
 }

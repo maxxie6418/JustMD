@@ -4,15 +4,18 @@ pub mod commands;
 mod editing;
 mod export;
 pub use export::export_html;
+mod inline;
 mod instant;
 mod metadata;
+mod notes;
 mod obsidian;
 mod opening;
 mod recovery;
 pub use changes::{compare_file, file_revision};
 pub use editing::{SaveError, restore_endings, save_source};
 pub use instant::{
-    BULLET_MARKER, InstantSpan, MARKER, TASK_MARKER, instant_spans, update_instant_spans,
+    BULLET_MARKER, DIVIDER, InstantImage, InstantSpan, MARKER, TASK_MARKER, instant_figures,
+    instant_images, instant_spans, update_instant_spans,
 };
 pub use metadata::Property;
 pub use recovery::{Recovery, RecoveryData, RecoveryEntry, autosave_delay};
@@ -28,7 +31,7 @@ mod macos;
 mod projection;
 mod reader;
 mod resources;
-pub use resources::LinkTarget;
+pub use resources::{ImageResolver, LinkTarget};
 
 use std::{fs::File, io::Read, path::Path};
 
@@ -38,7 +41,8 @@ use justmd_core::{
     storage::{LineEnding, LoadedMarkdown, decode_markdown, supports_markdown_path},
 };
 pub use projection::{
-    BLOCK_CODE, CODE, EMPHASIS, HIGHLIGHT, LINK, LIST_DEPTH_SHIFT, QUOTE, STRIKE, STRONG, Span,
+    ALERT_NAMES, ALERT_TITLE, BLOCK_CODE, CODE, EMPHASIS, HIGHLIGHT, LINK, LIST_DEPTH_SHIFT, QUOTE,
+    REFERENCE, STRIKE, STRONG, Span, UNDERLINE, alert, quote_depth,
 };
 pub use reader::Reader;
 
@@ -66,6 +70,7 @@ pub struct ReadingDocument {
     /// Content fingerprint of the exact bytes read, including any UTF-8 BOM.
     pub revision: u64,
     pub spans: Vec<Span>,
+    source_order: Vec<usize>,
     pub headings: Vec<Heading>,
     pub elements: Elements,
     root: std::path::PathBuf,
@@ -172,11 +177,13 @@ impl ReadingDocument {
             session,
             display,
             spans,
+            source_order: Vec::new(),
             headings: Vec::new(),
             elements,
             root: target.parent().ok_or("找不到文件夹。")?.to_owned(),
             source_len,
         };
+        doc.index_source();
         for h in &mut headings {
             h.offset = doc.display_offset(h.source_byte).ok_or("标题定位失败。")?;
         }
@@ -253,8 +260,7 @@ impl ReadingDocument {
         if !self.session.is_byte_boundary(source_byte) {
             return None;
         }
-        let i = self.spans.partition_point(|s| s.source.end <= source_byte);
-        let Some(span) = self.spans.get(i) else {
+        let Some(span) = self.source_span(source_byte, false) else {
             return Some(self.display_len());
         };
         if !span.aligned || source_byte <= span.source.start {

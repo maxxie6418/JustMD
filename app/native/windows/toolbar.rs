@@ -1,10 +1,12 @@
 //! Native, accessible BUTTON children. Reuse the menu labels as tooltips and
 //! leave RichEdit's selection, IME and undo stack owned by the live control.
+pub(crate) mod icons;
 use crate::{
     host::COMMAND,
-    preferences::registry,
+    preferences::{Preferences, registry},
     text::{View, bgr},
 };
+use icons::{icon, mix, panel, rect};
 use justmd_native::{
     appearance::Palette,
     commands::{self, Command},
@@ -43,6 +45,8 @@ pub const TOP: u16 = 126;
 pub const FLOATING: u16 = 127;
 pub const LANGUAGE: u16 = 128;
 pub const LAST_LANGUAGE: u16 = LANGUAGE + crate::text::syntax::LANGUAGES.len() as u16 - 1;
+const SURFACE: u16 = 7400;
+const COLOR_MODE: u16 = 7401;
 const BUTTONS: &[u16] = &[
     108, 109, 110, 119, CODE, IMAGE, EMOJI, BOLD, ITALIC, STRIKE, 114, BULLET, 117, 120, 121,
 ];
@@ -50,42 +54,48 @@ const BUTTONS: &[u16] = &[
 const ACTIONS: [(&str, &str, Option<Command>); (FLOATING - BOLD + 1) as usize] = {
     use Command::*;
     [
-        ("加粗\tCtrl+B", "B", Some(Bold)),
-        ("斜体\tCtrl+I", "I", Some(Italic)),
-        ("删除线\tCtrl+Shift+X", "S", Some(Strike)),
+        ("加粗\tCtrl+B", "bold", Some(Bold)),
+        ("斜体\tCtrl+I", "italic", Some(Italic)),
+        ("删除线\tCtrl+Shift+X", "strike", Some(Strike)),
         ("高亮", "H", Some(Highlight)),
-        ("行内代码\tCtrl+反引号", "</>", Some(Code)),
+        ("行内代码\tCtrl+反引号", "inlineCode", Some(Code)),
         ("插入或编辑链接\tCtrl+K", "↗", Some(Link)),
-        ("插入图片…", "▧", None),
-        ("插入 Emoji", "☺", None),
-        ("一级标题", "H1", Some(Heading(1))),
-        ("二级标题", "H2", Some(Heading(2))),
-        ("三级标题", "H3", Some(Heading(3))),
+        ("插入图片", "image", None),
+        ("插入 Emoji", "emoji", None),
+        ("一级标题", "heading1", Some(Heading(1))),
+        ("二级标题", "heading2", Some(Heading(2))),
+        ("三级标题", "heading3", Some(Heading(3))),
         ("四级标题", "H4", Some(Heading(4))),
         ("五级标题", "H5", Some(Heading(5))),
         ("六级标题", "H6", Some(Heading(6))),
-        ("引用块", "❞", Some(Quote)),
-        ("无序列表\tCtrl+Shift+8", "☰", Some(Bullet)),
+        ("引用块", "quote", Some(Quote)),
+        ("无序列表\tCtrl+Shift+8", "bullet", Some(Bullet)),
         ("有序列表\tCtrl+Shift+7", "1.", Some(Ordered)),
-        ("任务列表", "☑", Some(Task)),
+        ("任务列表", "task", Some(Task)),
         ("分割线", "―", Some(Rule)),
-        ("代码块", "<>", Some(Fence)),
-        ("插入 Mermaid 图表", "⑂", Some(Mermaid)),
-        ("插入 Markdown 表格", "▦", Some(Table)),
-        ("主题配色", "◐", None),
-        ("正文字号", "Aa", None),
-        ("全部格式与插入命令", "…", None),
+        ("插入代码块", "code", Some(Fence)),
+        ("插入 Mermaid 图表", "mermaid", Some(Mermaid)),
+        ("插入 Markdown 表格", "table", Some(Table)),
+        ("打开主题风格", "icon-sun", None),
+        ("调整正文与段落", "chevron-down", None),
+        ("全部格式与插入命令", "editor-modes", None),
         ("隐藏", "", None),
-        ("固定顶部", "↑", None),
-        ("底部浮动", "↓", None),
+        ("固定顶部", "dock-to-top", None),
+        ("底部浮动", "dock-to-bottom", None),
     ]
 };
 
 fn action(id: u16) -> (&'static str, &'static str, Option<Command>) {
+    if id == COLOR_MODE {
+        return ("快速切换深色 / 浅色", "icon-moon", None);
+    }
     ACTIONS[(id - BOLD) as usize]
 }
 pub fn operation(id: u16) -> Option<Command> {
     action(id).2
+}
+pub(crate) fn label(id: u16) -> &'static str {
+    action(id).0
 }
 
 pub fn install(menu: HMENU) -> Result<()> {
@@ -129,180 +139,208 @@ pub fn install(menu: HMENU) -> Result<()> {
 
 thread_local! {
     static ACTIVE:Cell<u32> = const {Cell::new(0)};
-    static FIRST:Cell<u16> = const {Cell::new(0)};
+    static BAR:Cell<Bar> = Cell::new(Bar::default());
     static HOT:Cell<HWND> = Cell::new(HWND::default());
 }
 
-// Align the prototype's 24-unit line icons to device pixels. Keep the real
-// button captions for screen readers even if a symbol font is unavailable.
-fn icon(dc: HDC, id: u16, h: i32, color: COLORREF) -> bool {
-    if !matches!(
-        id,
-        IMAGE | EMOJI | 114 | BULLET | 117 | 120 | 121 | TOP | FLOATING
-    ) {
-        return false;
+#[derive(Clone, Copy, Default)]
+struct Bar {
+    dpi: i32,
+    prefs: Preferences,
+    dividers: [i32; 4],
+    fixed: bool,
+    labels: bool,
+    left: i32,
+}
+
+impl Bar {
+    fn px(self, n: i32) -> i32 {
+        (n * self.dpi + 48) / 96
     }
-    let px = |u: i32| (h * (u + 12) + 24) / 48;
-    let line = |points: &[(i32, i32)]| {
-        let points = points
-            .iter()
-            .map(|&(x, y)| POINT { x: px(x), y: px(y) })
-            .collect::<Vec<_>>();
+    fn surface(self, child: HWND, dc: HDC, area: RECT, p: Palette) {
+        let bg = icons::surface(p, true);
+        let (w, h) = (area.right, area.bottom);
+        if self.fixed {
+            unsafe {
+                let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
+                SetDCBrushColor(dc, bgr(bg));
+                FillRect(dc, &area, brush);
+                SetDCBrushColor(dc, bgr(p.separator));
+                FillRect(dc, &rect(0, h - 1, w, 1), brush);
+            }
+        } else {
+            icons::capsule(child, dc, area, self.px(6), p, true, false);
+        }
+        for (index, x) in self.dividers.into_iter().enumerate() {
+            if x == 0 {
+                continue;
+            }
+            let height = self.px(if index == 3 { 22 } else { 14 });
+            unsafe {
+                SetDCBrushColor(dc, bgr(p.separator));
+                FillRect(
+                    dc,
+                    &rect(self.px(x), (h - height) / 2, self.px(1), height),
+                    HBRUSH(GetStockObject(DC_BRUSH).0),
+                );
+            }
+        }
+    }
+    fn appearance(self, dc: HDC, id: u16, area: RECT, p: Palette, fill: u32) {
+        let px = |n| self.px(n);
+        let h = area.bottom;
+        let w = area.right;
+        let s = px(11);
+        let mut left = px(5);
         unsafe {
-            let _ = Polyline(dc, &points);
+            let font = CreateFontW(
+                -px(12),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Microsoft YaHei UI"),
+            );
+            let prior = SelectObject(dc, font.into());
+            SetBkMode(dc, TRANSPARENT);
+            let text = |x: i32, value: &str, color: u32| {
+                SetTextColor(dc, bgr(color));
+                DrawTextW(
+                    dc,
+                    &mut value.encode_utf16().collect::<Vec<_>>(),
+                    &mut rect(x, 0, (w - x - s - px(4)).max(0), h),
+                    DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            };
+            if self.labels {
+                text(left, if id == SIZE { "字号" } else { "主题" }, p.secondary);
+                left += px(28);
+            }
+            if id == SIZE {
+                text(left, &format!("{} px", self.prefs.size), p.foreground);
+            } else {
+                panel(
+                    dc,
+                    rect(left, (h - px(9)) / 2, px(9), px(9)),
+                    px(5),
+                    0,
+                    fill,
+                    p.accent,
+                    p.accent,
+                );
+                text(left + px(13), self.prefs.theme.name(), p.foreground);
+            }
+            icon(
+                dc,
+                "chevron-down",
+                rect(w - s - px(4), (h - s) / 2, s, s),
+                fill,
+                p.secondary,
+            );
+            SelectObject(dc, prior);
+            let _ = DeleteObject(font.into());
         }
-    };
-    unsafe {
-        let pen = CreatePen(PS_SOLID, (h / 30).max(1), color);
-        let prior = SelectObject(dc, pen.into());
-        let brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        let frame = |x, y, w, d| {
-            let _ = Rectangle(dc, px(x), px(y), px(x + w) + 1, px(y + d) + 1);
-        };
-        match id {
-            IMAGE => {
-                frame(2, 3, 20, 18);
-                let _ = Ellipse(dc, px(6), px(6), px(10), px(10));
-                line(&[(2, 18), (8, 12), (12, 16), (17, 10), (22, 15)]);
-            }
-            EMOJI => {
-                let _ = Ellipse(dc, px(1), px(1), px(23), px(23));
-                line(&[(7, 9), (9, 9)]);
-                line(&[(15, 9), (17, 9)]);
-                line(&[(7, 14), (10, 17), (14, 17), (17, 14)]);
-            }
-            114 => {
-                for x in [3, 13] {
-                    line(&[
-                        (x + 6, 5),
-                        (x + 3, 5),
-                        (x, 9),
-                        (x, 18),
-                        (x + 7, 18),
-                        (x + 7, 11),
-                        (x + 2, 11),
-                        (x + 2, 9),
-                        (x + 6, 5),
-                    ]);
-                }
-            }
-            BULLET | 117 => {
-                for y in [4, 12, 20] {
-                    if id == 117 {
-                        line(&[(1, y), (3, y + 2), (7, y - 2)]);
-                    } else {
-                        line(&[(2, y), (5, y)]);
-                    }
-                    line(&[(9, y), (23, y)]);
-                }
-            }
-            120 => {
-                frame(8, 2, 8, 6);
-                frame(1, 16, 8, 6);
-                frame(15, 16, 8, 6);
-                line(&[(12, 8), (12, 12)]);
-                line(&[(5, 16), (5, 12), (19, 12), (19, 16)]);
-            }
-            121 => {
-                frame(2, 3, 20, 18);
-                line(&[(2, 9), (22, 9)]);
-                line(&[(2, 15), (22, 15)]);
-                line(&[(12, 3), (12, 21)]);
-            }
-            TOP | FLOATING => {
-                let y = if id == TOP { 3 } else { 21 };
-                let d = if id == TOP { 1 } else { -1 };
-                line(&[(3, y), (21, y)]);
-                line(&[(5, y + 10 * d), (12, y + 4 * d), (19, y + 10 * d)]);
-                line(&[(12, y + 4 * d), (12, y + 17 * d)]);
-            }
-            _ => {}
-        }
-        SelectObject(dc, brush);
-        SelectObject(dc, prior);
-        let _ = DeleteObject(pen.into());
     }
-    true
 }
 
 fn paint(item: &DRAWITEMSTRUCT, p: Palette) {
     let id = item.CtlID as u16;
-    let active = ACTIVE.get() & (1 << (id - BOLD)) != 0;
-    let hot = item.itemState.0 & (ODS_SELECTED.0 | ODS_FOCUS.0) != 0 || HOT.get() == item.hwndItem;
+    let bar = BAR.get();
     let dc = item.hDC;
-    let mut r = item.rcItem;
-    let h = r.bottom;
-    let w = r.right;
+    let area = item.rcItem;
     unsafe {
         let saved = SaveDC(dc);
         if saved == 0 {
             return;
         }
-        let brush = GetStockObject(DC_BRUSH);
-        SetDCBrushColor(dc, bgr(p.background));
-        FillRect(dc, &r, HBRUSH(brush.0));
-        SelectObject(dc, brush);
-        SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCPenColor(dc, bgr(p.separator));
-        SetDCBrushColor(dc, bgr(p.chrome));
-        let left = if FIRST.get() == id { 0 } else { -h };
-        let right = if matches!(id, TOP | FLOATING) {
-            w
+        if id == SURFACE {
+            bar.surface(item.hwndItem, dc, area, p);
         } else {
-            w + h
-        };
-        let _ = RoundRect(dc, left, 0, right, h, h, h);
-        if active || hot {
-            let d = (h / 9).max(2);
-            SetDCBrushColor(dc, bgr(p.separator));
-            let _ = RoundRect(dc, d, d, w - d, h - d, h / 3, h / 3);
-        }
-        let color = bgr(if active {
-            p.accent
-        } else if matches!(id, TOP | FLOATING) {
-            p.secondary
-        } else {
-            p.foreground
-        });
-        if icon(dc, id, h, color) {
-            let _ = RestoreDC(dc, saved);
-            return;
-        }
-        let font = CreateFontW(
-            -h * 5 / 12,
-            0,
-            0,
-            0,
-            if id == BOLD { 750 } else { 500 },
-            (id == ITALIC).into(),
-            0,
-            (id == STRIKE).into(),
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            0,
-            w!("Segoe UI"),
-        );
-        SelectObject(dc, font.into());
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, color);
-        let mut label = action(id).1.encode_utf16().collect::<Vec<_>>();
-        DrawTextW(
-            dc,
-            &mut label,
-            &mut r,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        if id == 119 {
-            SelectObject(dc, GetStockObject(NULL_BRUSH));
-            SetDCPenColor(dc, bgr(p.foreground));
-            let d = h / 5;
-            let _ = RoundRect(dc, d, d, w - d, h - d, d / 2, d / 2);
+            let active = id <= FLOATING && ACTIVE.get() & (1 << (id - BOLD)) != 0;
+            let hot = item.itemState.0 & (ODS_SELECTED.0 | ODS_FOCUS.0) != 0
+                || HOT.get() == item.hwndItem;
+            let bg = icons::surface(p, true);
+            let fill = if active {
+                mix(bg, p.accent, 28)
+            } else if hot {
+                mix(bg, p.foreground, 19)
+            } else {
+                bg
+            };
+            panel(dc, area, bar.px(4), 0, bg, fill, fill);
+            if matches!(id, SIZE | PALETTE) {
+                bar.appearance(dc, id, area, p, fill);
+            } else {
+                let toggle = matches!(id, TOP | FLOATING);
+                let size = bar.px(match id {
+                    TOP => 12,
+                    FLOATING | COLOR_MODE => 14,
+                    _ => 16,
+                });
+                let fg = if active {
+                    p.accent
+                } else if toggle && !hot {
+                    mix(bg, p.secondary, 85)
+                } else if toggle || id == COLOR_MODE {
+                    p.secondary
+                } else {
+                    p.foreground
+                };
+                let name = if id == COLOR_MODE && p.background < p.foreground {
+                    "icon-sun"
+                } else {
+                    action(id).1
+                };
+                icon(
+                    dc,
+                    name,
+                    rect(
+                        (area.right - size) / 2,
+                        (area.bottom - size) / 2,
+                        size,
+                        size,
+                    ),
+                    fill,
+                    fg,
+                );
+            }
         }
         let _ = RestoreDC(dc, saved);
-        let _ = DeleteObject(font.into());
     }
+}
+
+fn row_width(row: &[u16]) -> i32 {
+    let gaps = row
+        .iter()
+        .filter(|&&id| matches!(id, 119 | 114 | 120))
+        .count() as i32;
+    (row.len() as i32 * 26 - 2).max(0) + gaps * 11
+}
+
+fn commands_for_width(limit: i32) -> Vec<u16> {
+    if row_width(BUTTONS) <= limit {
+        return BUTTONS.to_vec();
+    }
+    // Keep the source order and move lower-priority tools to the menu.
+    let mut items = BUTTONS.to_vec();
+    for id in [
+        110, 109, 120, EMOJI, 114, STRIKE, IMAGE, 121, 117, 108, BULLET, ITALIC, 119, CODE,
+    ] {
+        items.retain(|&v| v != id);
+        if row_width(&items) + 26 <= limit {
+            break;
+        }
+    }
+    items.push(MORE);
+    items
 }
 
 pub fn message(
@@ -313,7 +351,7 @@ pub fn message(
     p: Option<Palette>,
 ) -> Option<LRESULT> {
     let id = w.0 as u16;
-    if l.0 == 0 || !(BOLD..=FLOATING).contains(&id) {
+    if l.0 == 0 || (!(BOLD..=FLOATING).contains(&id) && !matches!(id, SURFACE | COLOR_MODE)) {
         return None;
     }
     unsafe {
@@ -322,8 +360,13 @@ pub fn message(
                 paint(&*(l.0 as *const DRAWITEMSTRUCT), p?);
                 Some(LRESULT(1))
             }
-            WM_COMMAND if (w.0 >> 16) as u32 == BN_CLICKED => {
+            WM_COMMAND if id != SURFACE && (w.0 >> 16) as u32 == BN_CLICKED => {
                 let tag = GetWindowLongPtrW(HWND(l.0 as _), GWLP_USERDATA);
+                let id = if id == COLOR_MODE {
+                    crate::host::navigation::SWITCH_MODE
+                } else {
+                    id
+                };
                 let _ = PostMessageW(Some(window), COMMAND, WPARAM(id as usize), LPARAM(tag));
                 Some(LRESULT(0))
             }
@@ -426,12 +469,23 @@ impl Toolbar {
                     None,
                 )?;
             }
-            let label = HSTRING::from(action(id).0.replace('\t', "  "));
+            let label = if id == SURFACE {
+                HSTRING::new()
+            } else {
+                HSTRING::from(action(id).0.replace('\t', "  "))
+            };
             let button = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("BUTTON"),
                 &label,
-                WS_CHILD | WS_CLIPSIBLINGS | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                WS_CHILD
+                    | WS_CLIPSIBLINGS
+                    | WINDOW_STYLE(BS_OWNERDRAW as u32)
+                    | if id == SURFACE {
+                        WS_DISABLED
+                    } else {
+                        WINDOW_STYLE::default()
+                    },
                 0,
                 0,
                 0,
@@ -441,6 +495,10 @@ impl Toolbar {
                 None,
                 None,
             )?;
+            if id == SURFACE {
+                self.buttons.push((id, button, label));
+                return Ok(button);
+            }
             let tool = TTTOOLINFOW {
                 cbSize: size_of::<TTTOOLINFOW>() as u32,
                 uFlags: TTF_SUBCLASS | TTF_IDISHWND,
@@ -476,7 +534,7 @@ impl Toolbar {
         }
         let changed = ACTIVE.replace(mask) ^ mask;
         for &(id, button, _) in &self.buttons {
-            if changed & (1 << (id - BOLD)) != 0 {
+            if id <= FLOATING && changed & (1 << (id - BOLD)) != 0 {
                 unsafe {
                     let _ = InvalidateRect(Some(button), None, false);
                 }
@@ -505,83 +563,134 @@ impl Toolbar {
         }
     }
 
+    pub fn floating_left(&self) -> Option<i32> {
+        (!self.visible.is_empty() && !BAR.get().fixed).then(|| BAR.get().left)
+    }
+
+    pub fn reserved(&self, view: &View) -> (bool, bool) {
+        (self.mode == TOP, view.editable && self.mode == FLOATING)
+    }
+
     pub fn layout(
         &mut self,
         window: HWND,
         view: &View,
         dpi: i32,
         tag: isize,
-        blocked: bool,
-        pending: bool,
+        prefs: Preferences,
+        available: Option<i32>,
     ) -> Result<i32> {
-        if !view.editable || self.focused || blocked || self.mode == HIDDEN {
+        let focus = crate::host::navigation::focus_options();
+        let Some(start) = available.filter(|_| {
+            view.editable && focus.map_or(!self.focused && self.mode != HIDDEN, |v| v.0)
+        }) else {
             self.hide();
             return Ok(0);
-        }
-        let mut rect = RECT::default();
-        unsafe {
-            GetClientRect(window, &mut rect)?;
-        }
-        let width = rect.right * 96 / dpi - 18;
-        let margin = crate::host::navigation::side_margin(window).min((width - 292).max(0));
-        let w = width - margin;
-        let h = rect.bottom * 96 / dpi;
-        let top = self.mode == TOP;
-        let pitch = 32;
-        let mut row = Vec::new();
-        if top {
-            row.extend([PALETTE, SIZE]);
-        }
-        row.extend(BUTTONS);
-        let max = ((w - 12) / pitch - 2).max(1) as usize;
-        if row.len() > max {
-            // Keep the most common commands visible. Every item is accessible
-            // from the overflow on a narrow window and from the Format menu.
-            row = vec![
-                BOLD, ITALIC, CODE, 108, BULLET, 117, IMAGE, 119, 109, 110, EMOJI, STRIKE, 114,
-                120, 121,
-            ];
-            if top {
-                row.splice(0..0, [PALETTE, SIZE]);
-            }
-            row.truncate(max);
-        }
-        row.extend([MORE, if top { FLOATING } else { TOP }]);
-        let x = (w - pitch * row.len() as i32) / 2;
-        let y = if top {
-            5 + crate::host::navigation::bar_height(window)
-        } else {
-            h - if x < 134 || pending { 84 } else { 44 }
         };
-        FIRST.set(row[0]);
-        for (i, &id) in row.iter().enumerate() {
+        let mut client = RECT::default();
+        unsafe {
+            GetClientRect(window, &mut client)?;
+        }
+        let width = client.right * 96 / dpi;
+        let height = client.bottom * 96 / dpi;
+        let fixed = focus.is_none() && self.mode == TOP;
+        let margin = crate::host::navigation::side_margin(window).min((width - 292).max(0));
+        let labels = fixed && width - margin >= 660;
+        let appearance = (width - margin) >= 405;
+        let size = if labels { 88 } else { 60 };
+        let theme = if labels { 116 } else { 88 };
+        let trailing = if !appearance { 32 } else { size + theme + 78 };
+        let padding = if focus.is_some() { 22 } else { 48 };
+        let max = if fixed {
+            width - margin - trailing - 26
+        } else {
+            width - start - 14 - padding
+        };
+        let commands = commands_for_width(max);
+        let row_width = row_width(&commands);
+        let w = if fixed {
+            width - margin
+        } else {
+            row_width + padding
+        };
+        let x = if fixed {
+            margin
+        } else {
+            let shift = if width >= 768 && crate::host::navigation::has_workspace() {
+                100
+            } else if (640..768).contains(&width) {
+                -20
+            } else {
+                0
+            };
+            ((width - w) / 2 + shift).max(start).min(width - 14 - w)
+        };
+        let y = if fixed {
+            crate::host::navigation::bar_height(window)
+        } else {
+            height - 48
+        };
+        let pad = if fixed { 0 } else { 6 };
+        let h = if fixed { 36 } else { 34 };
+        let mut bar = Bar {
+            dpi,
+            prefs,
+            dividers: [0; 4],
+            fixed,
+            labels,
+            left: x,
+        };
+        let mut row = vec![(SURFACE, x - pad, y - pad, w + 2 * pad, h + 2 * pad)];
+        let mut cursor = if fixed { 12 } else { 11 };
+        for id in commands {
+            if let Some(index) = [119, 114, 120].iter().position(|&cmd| cmd == id) {
+                bar.dividers[index] = pad + cursor + 4;
+                cursor += 11;
+            }
+            row.push((id, x + cursor, y + (h - 24) / 2, 24, 24));
+            cursor += 26;
+        }
+        if fixed {
+            let right = x + w - 12;
+            if appearance {
+                let start = right - trailing;
+                bar.dividers[3] = start - x;
+                row.push((SIZE, start + 9, y + 6, size, 24));
+                row.push((PALETTE, start + 14 + size, y + 6, theme, 24));
+                row.push((COLOR_MODE, right - 52, y + 6, 24, 24));
+            }
+            row.push((FLOATING, right - 24, y + 6, 24, 24));
+        } else if focus.is_none() {
+            row.push((TOP, x + w - 31, y + 7, 20, 20));
+        }
+        BAR.set(bar);
+        for &(id, x, y, w, h) in &row {
             let button = self.ensure(window, id)?;
-            let px = |v: i32| v * dpi / 96;
-            let left = margin + x + pitch * i as i32;
+            let px = |n| bar.px(n);
             unsafe {
                 SetWindowLongPtrW(button, GWLP_USERDATA, tag);
                 SetWindowPos(
                     button,
                     Some(HWND_TOP),
-                    px(left),
+                    px(x),
                     px(y),
-                    px(left + pitch) - px(left),
-                    px(pitch),
+                    px(x + w) - px(x),
+                    px(y + h) - px(y),
                     SWP_SHOWWINDOW | SWP_NOACTIVATE,
                 )?;
                 let _ = InvalidateRect(Some(button), None, false);
             }
         }
+        self.visible = row.iter().skip(1).map(|v| v.0).collect();
         for &(id, button, _) in &self.buttons {
-            if !row.contains(&id) {
+            if id != SURFACE && !self.visible.contains(&id) {
                 unsafe {
                     let _ = ShowWindow(button, SW_HIDE);
                 }
             }
         }
-        self.visible = row;
         self.feedback(view);
-        Ok(if top { 36 } else { 0 })
+        Ok(if fixed { 36 } else { 0 })
     }
 }
 
@@ -595,5 +704,26 @@ impl Drop for Toolbar {
             }
         }
         HOT.set(HWND::default());
+    }
+}
+
+#[test]
+fn overlay_toolbar_retains_order_and_fits_small_windows() {
+    assert_eq!(row_width(BUTTONS) + 48, 469);
+    assert_eq!(commands_for_width(421), BUTTONS);
+    for limit in 50..421 {
+        let mut row = commands_for_width(limit);
+        assert!(row_width(&row) <= limit);
+        assert!(row.contains(&BOLD));
+        if limit >= row_width(&[119, CODE, BOLD, MORE]) {
+            assert!(row.windows(2).any(|pair| pair == [119, CODE]));
+        }
+        assert_eq!(row.pop(), Some(MORE));
+        let selected: Vec<_> = BUTTONS
+            .iter()
+            .copied()
+            .filter(|id| row.contains(id))
+            .collect();
+        assert_eq!(selected, row);
     }
 }

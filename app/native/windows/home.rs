@@ -5,6 +5,7 @@ use crate::{
     preferences::Preferences,
     recent::Recent,
     text::bgr,
+    toolbar::icons::{icon, mix, panel, rect},
 };
 use justmd_native::appearance::Palette;
 use std::{
@@ -41,11 +42,13 @@ thread_local! {
 struct Home {
     window: HWND,
     colors: Palette,
-    icon: Option<HICON>,
     buttons: Vec<(HWND, String)>,
     hot: Cell<Option<usize>>,
     expanded: Cell<bool>,
     pinned: Cell<bool>,
+    keyboard: Cell<bool>,
+    previous: Cell<(i32, i32, i32)>,
+    folders: Vec<String>,
 }
 
 pub fn hide() {
@@ -54,27 +57,35 @@ pub fn hide() {
     }
 }
 
+pub fn reflow(window: HWND) {
+    if let Some(page) = PAGE
+        .with_borrow(Clone::clone)
+        .filter(|p| p.window == window)
+    {
+        let bounds = page.rect();
+        let state = (bounds.right, bounds.bottom, page.side());
+        if page.previous.get() != state {
+            page.layout();
+        }
+        crate::dock::home_notices(
+            window,
+            page.colors,
+            page.side() * 96 / unsafe { GetDpiForWindow(window) }.max(96) as i32,
+        );
+    }
+}
+
 pub fn show(window: HWND, prefs: Preferences, recent: &Recent) -> Result<()> {
-    let page = install(window, prefs, recent)?;
+    install(window, prefs, recent)?;
     unsafe {
         if !cfg!(test) && !IsWindowVisible(window).as_bool() {
             crate::host::placement::show(window);
         }
         if GetActiveWindow() == window {
-            let _ = SetFocus(Some(page.buttons[0].0));
+            let _ = SetFocus(Some(window));
         }
     }
     Ok(())
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        if let Some(icon) = self.icon {
-            unsafe {
-                let _ = DestroyIcon(icon);
-            }
-        }
-    }
 }
 
 fn install(window: HWND, prefs: Preferences, recent: &Recent) -> Result<Rc<Home>> {
@@ -82,27 +93,31 @@ fn install(window: HWND, prefs: Preferences, recent: &Recent) -> Result<Rc<Home>
     let mut page = Home {
         window,
         colors: prefs.theme.palette(system_dark),
-        icon: unsafe {
-            CreateIconFromResourceEx(
-                include_bytes!("../../src-tauri/icons/icon.png"),
-                true,
-                0x30000,
-                128,
-                128,
-                LR_DEFAULTCOLOR,
-            )
-            .ok()
-        },
         buttons: Vec::new(),
         hot: Cell::new(None),
         expanded: Cell::new(false),
         pinned: Cell::new(false),
+        keyboard: Cell::new(false),
+        previous: Cell::new((0, 0, 0)),
+        folders: Vec::new(),
     };
     let mut items = vec![(OPEN, "打开文件".to_owned()), (NEW, "新建文档".to_owned())];
     if !recent.hidden {
         items.push((DISCLOSE, "最近打开".into()));
         for (index, path) in recent.paths.iter().enumerate() {
-            items.push((FIRST_RECENT + index as u16, recent.label(path)));
+            items.push((
+                FIRST_RECENT + index as u16,
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ));
+            page.folders.push(
+                path.parent()
+                    .unwrap_or_else(|| std::path::Path::new(""))
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         }
     }
     unsafe {
@@ -111,7 +126,7 @@ fn install(window: HWND, prefs: Preferences, recent: &Recent) -> Result<Rc<Home>
                 WINDOW_EX_STYLE::default(),
                 w!("BUTTON"),
                 &HSTRING::from(label.as_str()),
-                WS_CHILD | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
                 0,
                 0,
                 0,
@@ -169,32 +184,65 @@ impl Home {
         (n * unsafe { GetDpiForWindow(self.window) } as i32 + 48) / 96
     }
 
-    // Leave room for all five recent rows when the screen is tall enough.
+    fn side(&self) -> i32 {
+        if self.rect().right < self.px(768) {
+            0
+        } else {
+            self.px(crate::host::navigation::side_margin(self.window))
+        }
+    }
+
+    // Recents form an overlay and never move the welcome content.
     fn origin(&self) -> (i32, bool) {
         let height = self.rect().bottom;
-        let small = height < self.px(500);
-        let top = (height - self.px(if small { 160 } else { 223 })) / 2;
-        let needed = self.px(if small { 160 + 5 * 28 } else { 223 + 5 * 34 });
-        (top.min(height - needed).max(self.px(6)), small)
+        let bar = self.px(crate::host::navigation::bar_height(self.window));
+        let small = height <= self.px(430);
+        let brand = if small { 93 } else { 133 };
+        let recents = if self.buttons.len() <= RECENT_TOGGLE {
+            0
+        } else if small {
+            43
+        } else {
+            56
+        };
+        let top = (height - bar - self.px(brand + 40 + recents)) / 2;
+        (bar + top.max(self.px(8)), small)
     }
 
     fn layout(&self) {
         let rect = self.rect();
-        let width = self.px(400).min(rect.right - self.px(36)).max(1);
-        let x = (rect.right - width) / 2;
+        let side = self.side();
+        self.previous.set((rect.right, rect.bottom, side));
+        let width = self.px(400).min(rect.right - side - self.px(48)).max(1);
+        let x = side + (rect.right - side - width) / 2;
         let (top, small) = self.origin();
-        let mut y = top + self.px(if small { 88 } else { 130 });
+        let mut y = top + self.px(if small { 93 } else { 133 });
+        let rows = self.folders.len() as i32;
         for (index, (button, _)) in self.buttons.iter().enumerate() {
             let h = self.px(match (index, small) {
                 (0 | 1, _) => 40,
-                (_, true) => 28,
+                (RECENT_TOGGLE, _) => 29,
                 _ => 34,
             });
+            if index == FIRST_ROW && y + rows * h > rect.bottom - self.px(4) {
+                y -= rows * h + self.px(29);
+            }
             unsafe {
                 let half = (width - self.px(10)).max(2) / 2;
                 let left = if index == 1 { x + width - half } else { x };
                 let w = if index < RECENT_TOGGLE { half } else { width };
                 let _ = MoveWindow(*button, left, y, w, h, false);
+                if index >= FIRST_ROW && self.expanded.get() {
+                    let _ = SetWindowPos(
+                        *button,
+                        Some(HWND_TOP),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
                 let _ = ShowWindow(
                     *button,
                     if index < FIRST_ROW || self.expanded.get() {
@@ -209,7 +257,7 @@ impl Home {
                 continue;
             }
             y += h + if index == 1 {
-                self.px(if small { 8 } else { 22 })
+                self.px(if small { 14 } else { 27 })
             } else {
                 0
             };
@@ -240,6 +288,7 @@ impl Home {
         if self.hot.get() == index {
             return;
         }
+        self.keyboard.set(false);
         let old = self.hot.replace(index);
         for i in old.into_iter().chain(index) {
             unsafe {
@@ -255,13 +304,42 @@ impl Home {
     }
 
     fn key(&self, key: VIRTUAL_KEY) -> bool {
-        let Some(index) = self
-            .buttons
-            .iter()
-            .position(|b| b.0 == unsafe { GetFocus() })
-        else {
+        let focused = unsafe { GetFocus() };
+        if key == VK_TAB {
+            // The welcome surface is not a dialog. Only an open disclosure
+            // or a focused feedback item participates in Tab navigation.
+            let mut targets = vec![];
+            crate::dock::home_feedback_buttons(self.window, &mut targets);
+            if self.expanded.get() && !targets.contains(&focused) {
+                targets = self
+                    .buttons
+                    .iter()
+                    .skip(RECENT_TOGGLE)
+                    .map(|b| b.0)
+                    .collect();
+            }
+            if let Some(index) = targets.iter().position(|h| *h == focused) {
+                self.keyboard.set(true);
+                let n = targets.len();
+                let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                unsafe {
+                    let _ = SetFocus(Some(targets[(index + if back { n - 1 } else { 1 }) % n]));
+                }
+                return true;
+            }
+            return focused == self.window || self.buttons.iter().any(|b| b.0 == focused);
+        }
+        if focused == self.window && matches!(key, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) {
+            self.keyboard.set(true);
+            unsafe {
+                let _ = SetFocus(Some(self.buttons[0].0));
+            }
+            return true;
+        }
+        let Some(index) = self.buttons.iter().position(|b| b.0 == focused) else {
             return false;
         };
+        self.keyboard.set(true);
         match key {
             VK_ESCAPE => {
                 self.pinned.set(false);
@@ -270,9 +348,8 @@ impl Home {
             VK_RETURN => unsafe {
                 SendMessageW(self.buttons[index].0, BM_CLICK, None, None);
             },
-            VK_DOWN | VK_UP | VK_TAB => {
-                let back = key == VK_UP
-                    || (key == VK_TAB && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
+            VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT => {
+                let back = matches!(key, VK_UP | VK_LEFT);
                 if key == VK_DOWN && index == RECENT_TOGGLE {
                     self.pinned.set(true);
                     self.expand(true);
@@ -328,6 +405,9 @@ unsafe extern "system" fn hover(
 }
 
 pub fn keyboard(msg: &MSG) -> bool {
+    if crate::dock::home_feedback_wheel(msg) {
+        return true;
+    }
     if msg.message != WM_KEYDOWN || unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
         return false;
     }
@@ -342,12 +422,12 @@ pub unsafe fn message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRES
         .filter(|p| p.window == hwnd)?;
     unsafe {
         match msg {
-            WM_SIZE if w.0 != SIZE_MINIMIZED as usize => page.layout(),
+            WM_SIZE if w.0 != SIZE_MINIMIZED as usize => {
+                page.layout();
+                return None;
+            }
             WM_PAINT => page.paint(),
             WM_ERASEBKGND => return Some(LRESULT(1)),
-            WM_SETFOCUS => {
-                let _ = SetFocus(Some(page.buttons[0].0));
-            }
             WM_DRAWITEM if l.0 != 0 => {
                 let item = &*(l.0 as *const DRAWITEMSTRUCT);
                 let index = page.buttons.iter().position(|b| b.0 == item.hwndItem)?;
@@ -388,13 +468,20 @@ impl Home {
         flags: DRAW_TEXT_FORMAT,
     ) {
         unsafe {
+            if text.is_empty() {
+                return;
+            }
             let mut text = text.encode_utf16().collect::<Vec<_>>();
             let font = CreateFontW(
                 -self.px(size),
                 0,
                 0,
                 0,
-                if size >= 13 { 600 } else { 400 },
+                match size {
+                    14 | 24 | 28 => 700,
+                    13 => 550,
+                    _ => 400,
+                },
                 0,
                 0,
                 0,
@@ -403,11 +490,20 @@ impl Home {
                 CLIP_DEFAULT_PRECIS,
                 CLEARTYPE_QUALITY,
                 0,
-                w!("Segoe UI"),
+                if size == 11 {
+                    w!("Consolas")
+                } else if size >= 24 {
+                    w!("Segoe UI")
+                } else {
+                    w!("Microsoft YaHei UI")
+                },
             );
             let saved = SaveDC(dc);
             if saved != 0 {
                 SelectObject(dc, font.into());
+                if size >= 24 {
+                    SetTextCharacterExtra(dc, -self.px(1));
+                }
                 SetTextColor(dc, bgr(color));
                 SetBkMode(dc, TRANSPARENT);
                 DrawTextW(
@@ -432,21 +528,10 @@ impl Home {
             SetDCBrushColor(dc, bgr(p.background));
             FillRect(dc, &bounds, HBRUSH(GetStockObject(DC_BRUSH).0));
             let size = self.px(if small { 42 } else { 60 });
-            let mid = bounds.right / 2;
-            if let Some(icon) = self.icon {
-                let _ = DrawIconEx(
-                    dc,
-                    mid - size / 2,
-                    top,
-                    icon,
-                    size,
-                    size,
-                    0,
-                    None,
-                    DI_NORMAL,
-                );
-            }
-            bounds.top = top + size + self.px(if small { 3 } else { 10 });
+            let mid = (bounds.right + self.side()) / 2;
+            crate::toolbar::icons::logo(dc, rect(mid - size / 2, top, size, size), p.background);
+            bounds.left = self.side();
+            bounds.top = top + size + self.px(if small { 5 } else { 12 });
             bounds.bottom = bounds.top + self.px(if small { 30 } else { 36 });
             self.label(
                 dc,
@@ -456,19 +541,19 @@ impl Home {
                 p.foreground,
                 DT_CENTER,
             );
-            bounds.left = mid + self.px(if small { 51 } else { 60 });
-            bounds.top += self.px(9);
+            bounds.left = mid + self.px(if small { 46 } else { 53 });
+            bounds.top += self.px(12);
             self.label(
                 dc,
-                concat!("v", env!("CARGO_PKG_VERSION")),
+                env!("CARGO_PKG_VERSION"),
                 bounds,
                 11,
                 p.secondary,
                 DT_LEFT,
             );
             if self.expanded.get() && self.buttons.len() == FIRST_ROW {
-                bounds.left = 0;
-                bounds.top = top + self.px(if small { 164 } else { 226 });
+                bounds.left = self.side();
+                bounds.top = top + self.px(if small { 176 } else { 229 });
                 bounds.bottom = bounds.top + self.px(30);
                 self.label(dc, "暂无最近打开的文档", bounds, 12, p.secondary, DT_CENTER);
             }
@@ -481,107 +566,92 @@ impl Home {
         let dc = item.hDC;
         let p = self.colors;
         let selected = self.hot.get() == Some(index)
-            || item.itemState.0 & (ODS_FOCUS.0 | ODS_SELECTED.0) != 0
+            || item.itemState.0 & ODS_SELECTED.0 != 0
+            || self.keyboard.get() && item.itemState.0 & ODS_FOCUS.0 != 0
             || (index == RECENT_TOGGLE && self.expanded.get());
-        let mix = if selected {
-            7
+        let amount = if selected {
+            18
         } else if index < RECENT_TOGGLE {
-            3
+            8
         } else {
             0
         };
-        let channel = |bit: u32| {
-            ((p.foreground >> bit & 255) * mix + (p.background >> bit & 255) * (100 - mix)) / 100
-        };
-        let fill = (channel(16) << 16) | (channel(8) << 8) | channel(0);
-        unsafe {
-            let saved = SaveDC(dc);
-            if saved == 0 {
-                return;
-            }
-            let brush = GetStockObject(DC_BRUSH);
-            SetDCBrushColor(dc, bgr(p.background));
-            FillRect(dc, &r, HBRUSH(brush.0));
-            SelectObject(dc, brush);
-            SelectObject(dc, GetStockObject(DC_PEN));
-            SetDCPenColor(dc, bgr(fill));
-            SetDCBrushColor(dc, bgr(fill));
-            let d = self.px(14);
-            let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, d, d);
-            r.left += self.px(10);
-            r.right -= self.px(10);
-            let color = if selected || index < FIRST_ROW {
-                p.foreground
+        let fill = mix(p.background, p.foreground, amount);
+        let radius = [10, 8, 6, 3, 14, 8, 6, 14]
+            .get(crate::host::navigation::ui_style() as usize)
+            .copied()
+            .unwrap_or(10);
+        panel(dc, r, self.px(radius), 0, p.background, fill, fill);
+        let size = self.px(if index < RECENT_TOGGLE {
+            16
+        } else if index == RECENT_TOGGLE {
+            12
+        } else {
+            14
+        });
+        let cy = (r.bottom - size) / 2;
+        let text = &self.buttons[index].1;
+        if index < RECENT_TOGGLE {
+            let x = (r.right - self.px(76)) / 2;
+            let symbol = if index == 0 {
+                "welcome-open"
             } else {
-                p.secondary
+                "welcome-new"
             };
-            // Reserve a small glyph gutter for the open action and documents.
-            if index != RECENT_TOGGLE {
-                let x = if index < RECENT_TOGGLE {
-                    r.right / 2 - self.px(34)
-                } else {
-                    r.left + self.px(2)
-                };
-                let y = r.bottom / 2 - self.px(6);
-                let path: &[(i32, i32)] = if index == 0 {
-                    &[
-                        (0, 11),
-                        (0, 1),
-                        (5, 1),
-                        (7, 3),
-                        (13, 3),
-                        (13, 5),
-                        (2, 5),
-                        (0, 11),
-                        (12, 11),
-                        (15, 5),
-                        (13, 5),
-                    ]
-                } else if index == 1 {
-                    &[(1, 6), (13, 6), (7, 6), (7, 0), (7, 12)]
-                } else {
-                    &[(1, 0), (8, 0), (11, 3), (11, 12), (1, 12), (1, 0)]
-                };
-                SetDCPenColor(dc, bgr(color));
-                let _ = MoveToEx(dc, x + self.px(path[0].0), y + self.px(path[0].1), None);
-                for &(dx, dy) in &path[1..] {
-                    let _ = LineTo(dc, x + self.px(dx), y + self.px(dy));
-                }
-                r.left += self.px(22);
-            }
-            self.label(
-                dc,
-                &self.buttons[index].1,
-                r,
-                if index == RECENT_TOGGLE {
-                    14
-                } else if index < RECENT_TOGGLE {
-                    13
-                } else {
-                    12
-                },
-                color,
-                if index < RECENT_TOGGLE {
-                    DT_CENTER
-                } else {
-                    DT_PATH_ELLIPSIS | DT_END_ELLIPSIS
-                },
-            );
-            if index == RECENT_TOGGLE {
-                let x = r.right - self.px(6);
-                let y = r.bottom / 2;
-                let h = if self.expanded.get() {
-                    -self.px(2)
-                } else {
-                    self.px(2)
-                };
-                SetDCPenColor(dc, bgr(p.secondary));
-                let _ = MoveToEx(dc, x - self.px(4), y - h, None);
-                let _ = LineTo(dc, x, y + h);
-                let _ = LineTo(dc, x + self.px(4), y - h);
-            }
-            let _ = RestoreDC(dc, saved);
+            icon(dc, symbol, rect(x, cy, size, size), fill, p.foreground);
+            r.left += self.px(24);
+            self.label(dc, text, r, 13, p.foreground, DT_CENTER);
+            return;
         }
+        r.left += self.px(8);
+        r.right -= self.px(8);
+        if index == RECENT_TOGGLE {
+            self.label(dc, text, r, 14, p.foreground, DT_LEFT);
+            let symbol = if self.expanded.get() {
+                "chevron-up"
+            } else {
+                "chevron-down"
+            };
+            icon(
+                dc,
+                symbol,
+                rect(r.right - size, cy, size, size),
+                fill,
+                p.secondary,
+            );
+            if selected && self.keyboard.get() && item.itemState.0 & ODS_FOCUS.0 != 0 {
+                unsafe {
+                    SetDCBrushColor(dc, bgr(p.secondary));
+                    FillRect(
+                        dc,
+                        &rect(r.left, r.bottom - self.px(4), self.px(56), self.px(1)),
+                        HBRUSH(GetStockObject(DC_BRUSH).0),
+                    );
+                }
+            }
+            return;
+        }
+        icon(dc, "file", rect(r.left, cy, size, size), fill, p.secondary);
+        let mut folder = r;
+        folder.left = folder.right - (r.right - r.left) * 42 / 100;
+        r.right = folder.left - self.px(12);
+        r.left += self.px(20);
+        self.label(
+            dc,
+            text,
+            r,
+            12,
+            if selected { p.foreground } else { p.secondary },
+            DT_LEFT | DT_END_ELLIPSIS,
+        );
+        self.label(
+            dc,
+            &self.folders[index - FIRST_ROW],
+            folder,
+            12,
+            p.secondary,
+            DT_RIGHT | DT_PATH_ELLIPSIS,
+        );
     }
 }
 

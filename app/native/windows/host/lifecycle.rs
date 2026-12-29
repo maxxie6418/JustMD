@@ -321,3 +321,83 @@ fn endurance() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn reopen_retains_each_documents_last_manual_mode() -> Result<()> {
+    positions::clear();
+    fixture(|host, path| {
+        let other = path.with_file_name("第二份.md");
+        fs::write(&other, "# 第二份\n\n原样保留\n").unwrap();
+        host.multiple = false;
+        host.command(RAW, 0)?;
+        assert_eq!(positions::opening(path), RAW);
+        open(host, &other)?;
+        host.command(INSTANT, 0)?;
+        assert_eq!(positions::opening(&other), INSTANT);
+        open(host, path)?;
+        let view = host.view.as_ref().unwrap();
+        assert!(view.source() && !view.instant());
+        host.command(PREVIEW, 0)?;
+        assert_eq!(positions::opening(path), PREVIEW);
+        open(host, &other)?;
+        assert!(host.view.as_ref().unwrap().instant());
+        open(host, path)?;
+        assert!(!host.view.as_ref().unwrap().source());
+        assert!(!positions::instant(path));
+        assert_eq!(fs::read_to_string(other).unwrap(), "# 第二份\n\n原样保留\n");
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "visible native windows, sends Page Down and checks 120 open/close cycles"]
+fn visible_reader_navigation_and_release() -> Result<()> {
+    fixture(|host, path| {
+        let long = path.with_file_name("滚动.md");
+        fs::write(
+            &long,
+            "# 长文\n\n".to_owned() + &"首行中文正文需要可见。\n\n".repeat(120),
+        )
+        .unwrap();
+        unsafe {
+            SetWindowPos(
+                host.window,
+                None,
+                0,
+                0,
+                1000,
+                700,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )?;
+        }
+        open(host, &long)?;
+        let view = host.view.as_ref().unwrap();
+        let doc = host.reader.current().unwrap();
+        let first = view.top(doc);
+        unsafe {
+            SendMessageW(host.window, WM_KEYDOWN, Some(WPARAM(0x22)), None);
+        }
+        assert!(view.top(doc) > first, "Page Down must navigate the reader");
+        unsafe {
+            SendMessageW(view.handle(), WM_MOUSEWHEEL, Some(WPARAM(120 << 16)), None);
+        }
+        let mut baseline = [0; 3];
+        for i in 1..=120 {
+            host.close_tab()?;
+            open(host, &long)?;
+            if i == 20 {
+                baseline = resources();
+            }
+        }
+        host.close_tab()?;
+        let end = resources();
+        println!("Visible 120 opens: {baseline:?} -> {end:?}");
+        for i in 0..3 {
+            assert!(
+                end[i] <= baseline[i] + 12,
+                "visible growth {baseline:?} -> {end:?}"
+            );
+        }
+        Ok(())
+    })
+}

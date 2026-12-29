@@ -9,11 +9,17 @@ pub struct Overlay {
     spans: Vec<InstantSpan>,
     pub len: usize,
     pub active: Range<usize>,
+    #[cfg(windows)]
+    pub figures: Vec<justmd_native::Figure>,
+    #[cfg(windows)]
+    pub images: Vec<justmd_native::InstantImage>,
 }
 
 impl Overlay {
     #[cfg(windows)]
-    pub fn raw(&self)->&str {&self.text}
+    pub fn raw(&self) -> &str {
+        &self.text
+    }
     pub fn parse(text: String, selection: Range<usize>) -> Self {
         Self::rebuild(text, selection, None)
     }
@@ -32,6 +38,10 @@ impl Overlay {
             None => instant_spans(&text),
         };
         let mut this = Self {
+            #[cfg(windows)]
+            figures: justmd_native::instant_figures(&text),
+            #[cfg(windows)]
+            images: justmd_native::instant_images(&text),
             text,
             starts,
             spans,

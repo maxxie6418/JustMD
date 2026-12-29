@@ -1,7 +1,11 @@
 //! Lightweight document controls. They never own a second copy of the
 //! editor text. Folder enumeration starts only on an explicit open request.
+mod about;
+mod appearance;
 #[cfg(test)]
 mod capture;
+pub(super) use appearance::{radius, topbar};
+mod render;
 mod style;
 mod workspace;
 use super::*;
@@ -9,10 +13,7 @@ use justmd_native::appearance::Palette;
 use std::{cell::RefCell, collections::BTreeMap};
 use windows::Win32::{
     Graphics::Gdi::*,
-    UI::Controls::{
-        DRAWITEMSTRUCT, EM_SETCUEBANNER, EM_SETLIMITTEXT, MEASUREITEMSTRUCT, ODS_FOCUS,
-        ODS_SELECTED,
-    },
+    UI::Controls::{DRAWITEMSTRUCT, EM_SETLIMITTEXT, MEASUREITEMSTRUCT, ODS_FOCUS, ODS_SELECTED},
 };
 
 pub(super) const TREE: u16 = 210;
@@ -20,10 +21,10 @@ pub(super) const FOLDER: u16 = 211;
 const FILTER: u16 = 212;
 const FILES: u16 = 213;
 const GRIP: u16 = 214;
-const NEW_DOC: u16 = 215;
-const DOCS: u16 = 216;
-const SWITCH: u16 = 217;
-const SEARCH: u16 = 218;
+const CHANGE_FOLDER: u16 = 215;
+const INFO_CARD: u16 = 216;
+const TREE_EMPTY: u16 = 217;
+pub(super) const SAVE_DETAILS: u16 = 218;
 pub(super) const PAINT: u16 = 219;
 const HIDE: u16 = 220;
 const RULER: u16 = 221;
@@ -34,21 +35,26 @@ const PIN: u16 = 225;
 const HINT: u16 = 226;
 const STYLE: u16 = 227;
 const SMALL: u16 = 228;
-const LARGE: u16 = 229;
-const RESET: u16 = 230;
+const RESET: u16 = 229;
+const LARGE: u16 = 230;
 const STYLE_CLOSE: u16 = 231;
-const FIRST_TAB: u16 = 232;
-const LAST_TAB: u16 = 243;
-const QUICK_SAVE: u16 = 244;
-const ZEN: u16 = 245;
+pub(super) const MODE_HINT: u16 = 232;
 const SIDE_CLOSE: u16 = 246;
 const SIDE_NEW: u16 = 247;
 const FILTER_LABEL: u16 = 248;
 const TYPOGRAPHY: u16 = 249;
 const LAST_OPTION: u16 = TYPOGRAPHY + BODY_OPTIONS.len() as u16 * 3 - 1;
 const RESET_BODY: u16 = LAST_OPTION + 1;
-const TOP_HEIGHT: i32 = 34;
-pub(super) const LAST: u16 = RESET_BODY;
+pub(super) const BAR: u16 = 265;
+pub(super) const FOCUS_CAPSULE: u16 = 266;
+pub(crate) const SWITCH_MODE: u16 = 267;
+const SET_STYLE: u16 = 268;
+const LAST_STYLE: u16 = 275;
+pub(super) const LIGHT_MODE: u16 = 276;
+pub(super) const DARK_MODE: u16 = 277;
+pub(super) const SYSTEM_MODE: u16 = 278;
+pub(crate) const TOP_HEIGHT: i32 = 34;
+pub(super) const LAST: u16 = SYSTEM_MODE;
 
 pub(super) fn install(menu: HMENU) -> Result<()> {
     unsafe {
@@ -75,6 +81,20 @@ thread_local! {
     static COLORS:Cell<Option<Palette>>=const {Cell::new(None)};
     static MARKS:RefCell<Vec<u8>>=const {RefCell::new(Vec::new())};
     static HOVER:Cell<Option<usize>>=const {Cell::new(None)};
+    static WORKSPACE: Cell<bool> = const {Cell::new(false)};
+    static FOCUS_OPTIONS: Cell<Option<(bool,bool)>> = const {Cell::new(None)};
+    static UI_STYLE: Cell<u32> = const {Cell::new(0)};
+}
+
+pub(crate) fn ui_style() -> u32 {
+    UI_STYLE.get()
+}
+
+pub(crate) fn has_workspace() -> bool {
+    WORKSPACE.get()
+}
+pub(crate) fn focus_options() -> Option<(bool, bool)> {
+    FOCUS_OPTIONS.get()
 }
 
 fn visible(window: HWND, id: u16) -> Option<HWND> {
@@ -85,8 +105,8 @@ fn visible(window: HWND, id: u16) -> Option<HWND> {
     }
 }
 
-pub(crate) fn bar_height(window: HWND) -> i32 {
-    if visible(window, TREE).is_some() {
+pub(crate) fn bar_height(_window: HWND) -> i32 {
+    if focus_options().is_none() {
         TOP_HEIGHT
     } else {
         0
@@ -104,147 +124,18 @@ pub(crate) fn side_margin(window: HWND) -> i32 {
     0
 }
 
-fn render(item: &DRAWITEMSTRUCT, p: Palette) {
-    let id = item.CtlID as u16;
-    let dc = item.hDC;
-    let mut r = item.rcItem;
-    let list = matches!(id, STYLE | HEADINGS | FILES);
-    let flags = if list {
-        0
-    } else {
-        unsafe { GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) }
-    };
-    let active = flags != 0 || item.itemState.0 & (ODS_SELECTED.0 | ODS_FOCUS.0) != 0;
-    unsafe {
-        let save = SaveDC(dc);
-        if save == 0 {
-            return;
-        }
-        let brush = GetStockObject(DC_BRUSH);
-        SetDCBrushColor(
-            dc,
-            text::bgr(if id == SCALE {
-                p.background
-            } else if active {
-                p.separator
-            } else {
-                p.chrome
-            }),
-        );
-        FillRect(dc, &r, HBRUSH(brush.0));
-        if id == SCALE {
-            MARKS.with_borrow(|levels| {
-                for (i, &level) in levels.iter().enumerate() {
-                    let near = HOVER.get().map_or(3, |n| i.abs_diff(n));
-                    let len = (r.right
-                        * match level {
-                            1 => 60,
-                            2 => 42,
-                            _ => 26,
-                        }
-                        / 100)
-                        + (3 - near.min(3)) as i32 * r.right / 10;
-                    let y = ((2 * i + 1) as i32 * r.bottom) / (2 * levels.len()) as i32;
-                    SetDCBrushColor(
-                        dc,
-                        text::bgr(if near == 0 { p.accent } else { p.secondary }),
-                    );
-                    FillRect(
-                        dc,
-                        &RECT {
-                            left: r.right - len - 1,
-                            right: r.right - 1,
-                            top: y,
-                            bottom: y + if near == 0 { 3 } else { 1 },
-                        },
-                        HBRUSH(brush.0),
-                    );
-                }
-            });
-        } else if list && item.itemID != u32::MAX {
-            let index = item.itemID as usize;
-            let len = SendMessageW(item.hwndItem, LB_GETTEXTLEN, Some(WPARAM(index)), None).0;
-            if (0..=65_536).contains(&len) {
-                let mut label = vec![0; len as usize + 1];
-                SendMessageW(
-                    item.hwndItem,
-                    LB_GETTEXT,
-                    Some(WPARAM(index)),
-                    Some(LPARAM(label.as_mut_ptr() as isize)),
-                );
-                let font = SendMessageW(item.hwndItem, WM_GETFONT, None, None);
-                if font.0 != 0 {
-                    SelectObject(dc, HGDIOBJ(font.0 as _));
-                }
-                SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, text::bgr(if active { p.accent } else { p.foreground }));
-                let pitch = (r.bottom - r.top) / 2;
-                r.left += pitch;
-                r.right -= pitch;
-                if id == STYLE
-                    && let Some(theme) = Theme::ALL.get(index)
-                {
-                    let sample = theme.palette(p.foreground > p.background);
-                    SelectObject(dc, brush);
-                    SelectObject(dc, GetStockObject(DC_PEN));
-                    SetDCBrushColor(dc, text::bgr(sample.background));
-                    SetDCPenColor(dc, text::bgr(sample.accent));
-                    let y = r.top + pitch / 2;
-                    let _ = RoundRect(dc, r.left, y, r.left + pitch + 2, y + pitch, 6, 6);
-                    r.left += pitch + 3;
-                }
-                DrawTextW(
-                    dc,
-                    &mut label[..len as usize],
-                    &mut r,
-                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX,
-                );
-            }
-        } else if !list {
-            let font = SendMessageW(item.hwndItem, WM_GETFONT, None, None);
-            if font.0 != 0 {
-                SelectObject(dc, HGDIOBJ(font.0 as _));
-            }
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(
-                dc,
-                text::bgr(if active || id == HINT {
-                    p.accent
-                } else if id == FILTER_LABEL {
-                    p.secondary
-                } else {
-                    p.foreground
-                }),
-            );
-            let mut buf = [0; 256];
-            let len = GetWindowTextW(item.hwndItem, &mut buf) as usize;
-            r.left += 2;
-            r.right -= 2;
-            DrawTextW(
-                dc,
-                &mut buf[..len],
-                &mut r,
-                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-            );
-            if (FIRST_TAB..=LAST_TAB).contains(&id) {
-                SetDCBrushColor(dc, text::bgr(if active { p.accent } else { p.separator }));
-                let line = if active {
-                    RECT {
-                        top: r.bottom - 2,
-                        ..r
-                    }
-                } else {
-                    RECT {
-                        left: r.right - 1,
-                        top: r.bottom / 4,
-                        bottom: r.bottom * 3 / 4,
-                        ..r
-                    }
-                };
-                FillRect(dc, &line, HBRUSH(brush.0));
-            }
-        }
-        let _ = RestoreDC(dc, save);
+fn row_height(id: u16) -> i32 {
+    if id == HEADINGS { 21 } else { 26 }
+}
+
+impl Drop for Navigation {
+    fn drop(&mut self) {
+        WORKSPACE.set(false);
+        about::reset();
+        UI_STYLE.set(0);
+        FOCUS_OPTIONS.set(None);
+        HOVER.set(None);
+        MARKS.with_borrow_mut(Vec::clear);
     }
 }
 
@@ -256,20 +147,22 @@ pub(super) fn message(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
         match msg {
             WM_MEASUREITEM if matches!(w.0 as u16, STYLE | HEADINGS | FILES) => {
                 let measure = &mut *(l.0 as *mut MEASUREITEMSTRUCT);
-                measure.itemHeight = 26 * GetDpiForWindow(window).max(96) / 96;
+                measure.itemHeight =
+                    row_height(w.0 as u16) as u32 * GetDpiForWindow(window).max(96) / 96;
                 Some(LRESULT(1))
             }
             WM_DRAWITEM if (TREE..=LAST).contains(&(w.0 as u16)) => {
-                render(&*(l.0 as *const DRAWITEMSTRUCT), COLORS.get()?);
+                render::paint(&*(l.0 as *const DRAWITEMSTRUCT), COLORS.get()?);
                 Some(LRESULT(1))
             }
             WM_COMMAND if (TREE..=LAST).contains(&(w.0 as u16)) => {
                 let id = w.0 as u16;
                 let code = (w.0 >> 16) as u32;
                 let issue = match id {
-                    FILES | HEADINGS | STYLE => code == LBN_SELCHANGE,
+                    FILES | HEADINGS => code == LBN_SELCHANGE,
                     FILTER => code == EN_CHANGE,
-                    SCALE | GRIP | HINT | FILTER_LABEL => false,
+                    SCALE | GRIP | HINT | FILTER_LABEL | BAR | FOCUS_CAPSULE | STYLE
+                    | INFO_CARD | SAVE_DETAILS | MODE_HINT => false,
                     _ => code == BN_CLICKED,
                 };
                 if issue {
@@ -286,8 +179,13 @@ pub(super) fn message(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
                 let p = COLORS.get()?;
                 let dc = HDC(w.0 as _);
                 SetTextColor(dc, text::bgr(p.foreground));
-                SetBkColor(dc, text::bgr(p.chrome));
-                SetDCBrushColor(dc, text::bgr(p.chrome));
+                let bg = if GetDlgCtrlID(HWND(l.0 as _)) as u16 == FILES {
+                    p.chrome
+                } else {
+                    p.background
+                };
+                SetBkColor(dc, text::bgr(bg));
+                SetDCBrushColor(dc, text::bgr(bg));
                 Some(LRESULT(GetStockObject(DC_BRUSH).0 as isize))
             }
             _ => None,
@@ -338,7 +236,7 @@ impl Children {
             self.dpi = dpi;
             unsafe {
                 let new = CreateFontW(
-                    -13 * dpi / 96,
+                    -12 * dpi / 96,
                     0,
                     0,
                     0,
@@ -355,12 +253,12 @@ impl Children {
                 );
                 for (&id, &h) in &self.handles {
                     SendMessageW(h, WM_SETFONT, Some(WPARAM(new.0 as usize)), None);
-                    if matches!(id, FILES | HEADINGS | STYLE) {
+                    if matches!(id, FILES | HEADINGS) {
                         SendMessageW(
                             h,
                             LB_SETITEMHEIGHT,
                             None,
-                            Some(LPARAM((26 * dpi / 96) as isize)),
+                            Some(LPARAM((row_height(id) * dpi / 96) as isize)),
                         );
                     }
                 }
@@ -390,7 +288,7 @@ impl Children {
             } else {
                 let (class, style) = match id {
                     FILTER => (w!("EDIT"), WINDOW_STYLE(ES_AUTOHSCROLL as u32)),
-                    FILES | HEADINGS | STYLE => (
+                    FILES | HEADINGS => (
                         w!("LISTBOX"),
                         WS_VSCROLL
                             | WINDOW_STYLE(
@@ -417,15 +315,11 @@ impl Children {
                     None,
                 )?;
                 self.handles.insert(id, child);
+                chrome::attach(child, parent);
                 SendMessageW(child, WM_SETFONT, Some(WPARAM(self.font.0 as usize)), None);
                 if id == FILTER {
                     SendMessageW(child, EM_SETLIMITTEXT, Some(WPARAM(255)), None);
-                    SendMessageW(
-                        child,
-                        EM_SETCUEBANNER,
-                        Some(WPARAM(1)),
-                        Some(LPARAM(w!("筛选文档").as_ptr() as isize)),
-                    );
+                    render::placeholder(child);
                 }
                 child
             };
@@ -463,18 +357,22 @@ impl Children {
 }
 
 pub(super) struct Navigation {
+    appearance: appearance::Appearance,
     children: Children,
     tree: workspace::Tree,
     outline: u16,
     expanded: bool,
     drag: bool,
+    grip_hot: bool,
     ruler_drag: Option<(i32, usize)>,
     pub(super) style: bool,
     sample: Option<(Preferences, bool, text::View)>,
-    first_tab: usize,
     titles: Vec<String>,
     max_width: i32,
     drawer: bool,
+    other_tree: bool,
+    pub(super) peek: bool,
+    pub(super) components: [bool; 3],
 }
 impl Default for Navigation {
     fn default() -> Self {
@@ -486,36 +384,59 @@ impl Default for Navigation {
             .filter(|i| *i < 3)
             .map_or(RULER, |i| HIDE + i as u16);
         Self {
+            appearance: appearance::Appearance::default(),
             children: Children::default(),
             tree,
             outline,
             expanded: false,
             drag: false,
+            grip_hot: false,
             ruler_drag: None,
             style: false,
             sample: None,
-            first_tab: 0,
             titles: Vec::new(),
             max_width: 460,
             drawer: false,
+            other_tree: false,
+            peek: false,
+            components: [w!("FocusDock"), w!("FocusStatus"), w!("FocusOutline")]
+                .map(|key| !cfg!(test) && registry::read(registry::KEY, key) == Some(1)),
         }
     }
 }
 impl Navigation {
+    pub(super) fn focus_changed(&mut self) {
+        self.peek = false;
+        self.expanded = false;
+        self.style = false;
+        HOVER.set(None);
+    }
     pub fn front(&self) {
         // Floating panels sit above the editing controls on a narrow window.
-        for (&id, &h) in &self.children.handles {
-            if (self.tree.open
-                && self.drawer
-                && matches!(
-                    id,
-                    FILTER | FILES | FOLDER | SIDE_NEW | SIDE_CLOSE | GRIP | FILTER_LABEL
-                ))
-                || self.style
-                    && matches!(
-                        id,
-                        STYLE | STYLE_CLOSE | SMALL | LARGE | RESET | TYPOGRAPHY..=RESET_BODY
-                    )
+        let controls = &self.children.handles;
+        for (&id, &h) in controls
+            .iter()
+            .filter(|(id, _)| **id != FILTER)
+            .chain(controls.get_key_value(&FILTER))
+        {
+            if !about::open()
+                && (matches!(id, BAR | FOCUS_CAPSULE | SAVE_DETAILS | MODE_HINT)
+                    && self.children.seen & (1 << (id - TREE)) != 0
+                    || (self.tree.open
+                        && self.drawer
+                        && matches!(
+                            id,
+                            FILTER
+                                | FILES
+                                | FOLDER
+                                | SIDE_NEW
+                                | TREE_EMPTY
+                                | CHANGE_FOLDER
+                                | GRIP
+                                | FILTER_LABEL
+                        ))
+                    || self.style && id == STYLE)
+                || about::open() && id == INFO_CARD
             {
                 unsafe {
                     let _ = SetWindowPos(
@@ -538,6 +459,7 @@ impl Navigation {
         self.style = false;
         self.sample = None;
         self.tree.open = false;
+        self.other_tree = false;
         self.drag = false;
         self.ruler_drag = None;
         HOVER.set(None);
@@ -584,7 +506,28 @@ impl Host {
         for width in [1360, 390, 320] {
             resize(width * dpi / 96, 720 * dpi / 96)?;
             self.layout()?;
+            chrome::check(self, width)?;
+            if width > 800 {
+                self.check_title_focus()?;
+            }
+            let reading = measure();
+            self.focus()?;
+            assert!(visible(window, BAR).is_none());
+            assert!(visible(window, FOCUS_CAPSULE).is_some());
+            let focused = measure();
+            self.check_capsule_focus()?;
+            assert_eq!(focused, reading, "entering focus moved the document");
+            self.navigation.peek = true;
+            self.layout()?;
+            assert!(visible(window, BAR).is_some());
+            assert_eq!(
+                measure(),
+                focused,
+                "revealing the title bar moved the document"
+            );
+            self.focus()?;
             let body = measure();
+            assert_eq!(body, reading, "leaving focus moved the document");
             self.navigate(TREE)?;
             assert!(visible(window, FILES).is_some());
             assert_eq!(measure(), body, "opening the document tree moved text");
@@ -594,23 +537,26 @@ impl Host {
             self.navigate(SIDE_CLOSE)?;
             assert_eq!(measure(), body);
             self.navigate(OUTLINE)?;
-            assert!(visible(window, HEADINGS).is_some());
+            assert_eq!(visible(window, HEADINGS).is_some(), width >= 768);
             assert_eq!(measure(), body);
             self.navigate(PIN)?;
-            let rail = visible(window, SCALE).unwrap();
-            unsafe {
-                let mut marks = RECT::default();
-                GetWindowRect(rail, &mut marks)?;
-                let mut start = POINT {
-                    x: marks.left,
-                    y: marks.top,
-                };
-                ScreenToClient(handle, &mut start).ok()?;
-                assert!(
-                    start.x >= body.2,
-                    "rail overlaps text at width {width}: {} vs {body:?}",
-                    start.x
-                );
+            let rail = visible(window, SCALE);
+            assert_eq!(rail.is_some(), width >= 768);
+            if let Some(rail) = rail {
+                unsafe {
+                    let mut marks = RECT::default();
+                    GetWindowRect(rail, &mut marks)?;
+                    let mut start = POINT {
+                        x: marks.left,
+                        y: marks.top,
+                    };
+                    ScreenToClient(handle, &mut start).ok()?;
+                    assert!(
+                        start.x >= body.2,
+                        "rail overlaps text at width {width}: {} vs {body:?}",
+                        start.x
+                    );
+                }
             }
             self.navigate(PAINT)?;
             assert!(visible(window, STYLE).is_some());
@@ -627,13 +573,6 @@ impl Host {
     pub(super) fn navigation_layout(&mut self) -> Result<()> {
         self.sample_layout()?;
         let window = self.window;
-        let nav = &mut self.navigation;
-        let c = &mut nav.children;
-        if self.focused || self.dock.comparing {
-            c.seen = 0;
-            c.finish();
-            return Ok(());
-        }
         let mut r = RECT::default();
         let dpi = unsafe {
             GetClientRect(window, &mut r)?;
@@ -642,116 +581,90 @@ impl Host {
         let w = r.right * 96 / dpi;
         let h = r.bottom * 96 / dpi;
         let p = self.prefs;
-        COLORS.set(Some(p.theme.palette(p.system_dark())));
+        let palette = p.theme.palette(p.system_dark());
+        COLORS.set(Some(palette));
+        WORKSPACE.set(self.navigation.tree.loaded());
+        FOCUS_OPTIONS.set(
+            self.focused
+                .then_some((self.navigation.components[0], self.navigation.components[1])),
+        );
+        if self.navigation.drawer != (w < 768) {
+            std::mem::swap(
+                &mut self.navigation.tree.open,
+                &mut self.navigation.other_tree,
+            );
+            self.navigation.drawer = w < 768;
+        }
+        chrome::update(
+            self,
+            w,
+            dpi,
+            self.navigation.tree.open && !self.focused,
+            palette,
+        );
+        let details = self.save_details();
+        let nav = &mut self.navigation;
+        let c = &mut nav.children;
         c.begin(dpi);
-        let top = if self.view.is_some() { TOP_HEIGHT } else { 0 };
-        let left = crate::preferences::inset((r.right - 18 * dpi / 96).max(1), p.width, dpi) * 96
-            / dpi
-            - 16;
-        nav.drawer = left < 180;
+        let top = bar_height(window);
+        if !self.focused || nav.peek {
+            c.place(window, BAR, "标题栏", [0, 0, w, TOP_HEIGHT], false)?;
+            if let Some((x, title)) = details {
+                let height = 18 + render::status_rows(&title).len() as i32 * 22;
+                c.place(window, SAVE_DETAILS, &title, [x, 36, 240, height], false)?;
+            } else if let Some((x, title)) = chrome::mode_hint() {
+                c.place(window, MODE_HINT, title, [x - 21, 36, 42, 27], false)?;
+            }
+        }
+        if self.focused {
+            c.place(
+                window,
+                FOCUS_CAPSULE,
+                "退出专注与显示选项",
+                [w - 128, 12 + if nav.peek { TOP_HEIGHT } else { 0 }, 112, 26],
+                false,
+            )?;
+        }
+        let (start, end) = text::bounds(r.right, p.width, dpi);
         nav.max_width = if nav.drawer {
-            (w - 45).clamp(180, 460)
+            (w * 4 / 5).clamp(180, 460)
+        } else if self.view.is_none() {
+            460
         } else {
-            left.min(460)
+            (start * 96 / dpi - 16).clamp(180, 460)
         };
         let side = nav.tree.width.min(nav.max_width);
-        if let (Some(view), Some(doc)) = (&self.view, self.reader.current()) {
-            c.place(window, TREE, "目录", [0, 0, 49, top], nav.tree.open)?;
-            let mut right = w;
-            for (id, title, width, selected) in [
-                (
-                    SWITCH,
-                    if view.instant() {
-                        "即时编辑"
-                    } else if view.source() {
-                        "源码"
-                    } else {
-                        "预览"
-                    },
-                    75,
-                    false,
-                ),
-                (SEARCH, "查找", 47, false),
-                (PAINT, "样式", 47, nav.style),
-                (ZEN, "专注", 47, false),
-                (QUICK_SAVE, "保存", 47, view.dirty),
-                (NEW_DOC, "＋", 32, false),
-            ] {
-                if right - width < 170 {
-                    break;
-                }
-                right -= width;
-                c.place(window, id, title, [right, 0, width, top], selected)?;
-            }
-            let available = right - 49;
-            let count = if self.multiple {
-                (available / 112).clamp(1, 12) as usize
+        if let (Some(_view), Some(doc)) = (&self.view, self.reader.current()) {
+            let show = if self.focused {
+                nav.components[2]
             } else {
-                1
+                nav.outline != HIDE
             };
-            if !self.multiple || count == 1 || self.tabs.len() > count {
-                let name = self.tabs[self.current]
-                    .path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy();
-                let short = !self.multiple || count == 1;
-                let label = if short {
-                    format!("{}{name}  ▾", if view.dirty { "● " } else { "" })
-                } else {
-                    "⋯".into()
-                };
-                let size = if short { available } else { 32 };
-                right -= size;
-                c.place(window, DOCS, &label, [right, 0, size, top], false)?;
-            }
-            if self.multiple && count > 1 {
-                let n = count.min(self.tabs.len());
-                nav.first_tab = self.current.saturating_sub(n - 1);
-                for (i, tab) in self.tabs.iter().skip(nav.first_tab).take(n).enumerate() {
-                    let active = nav.first_tab + i == self.current;
-                    let dirty = if active {
-                        view.dirty
-                    } else {
-                        tab.draft.dirty()
-                    };
-                    let name = tab.path.file_name().unwrap_or_default().to_string_lossy();
-                    let label = format!("{}{name}", if dirty { "● " } else { "" });
-                    let x = |i: usize| 49 + (right - 49) * i as i32 / n as i32;
-                    c.place(
-                        window,
-                        FIRST_TAB + i as u16,
-                        &label,
-                        [x(i), 0, x(i + 1) - x(i), top],
-                        active,
-                    )?;
-                }
-            }
-            if nav.outline != HIDE && !doc.headings.is_empty() {
+            if w >= 768 && !self.dock.comparing && show && !doc.headings.is_empty() {
                 let expanded = nav.outline == OUTLINE || nav.expanded;
-                let y = top + 80;
-                let height = (h - y - 94).max(36);
+                let y = top + ((h - top) * 22 / 100).max(62) + 4;
+                let height = (h * 57 / 100).min(h - 170).max(21);
+                let actual = height.min(doc.headings.len().min(500) as i32 * 21);
+                MARKS.with_borrow_mut(|marks| {
+                    marks.clear();
+                    marks.extend(doc.headings.iter().map(|hd| hd.level));
+                });
                 if expanded {
-                    let width = 240.min(w - 46);
-                    let x = w - width - 18;
+                    let width = if nav.expanded {
+                        190
+                    } else {
+                        (w - end * 96 / dpi - 32).clamp(72, 190)
+                    };
+                    let x = w - width - 24;
                     c.place(
                         window,
                         PIN,
-                        if nav.outline == OUTLINE {
-                            "大纲 · 取消固定"
-                        } else {
-                            "大纲 · 固定"
-                        },
-                        [x, y, width, 28],
+                        &format!("大纲  {}", doc.headings.len()),
+                        [x, y, width, 24],
                         nav.outline == OUTLINE,
                     )?;
-                    let list = c.place(
-                        window,
-                        HEADINGS,
-                        "大纲",
-                        [x, y + 28, width, height - 28],
-                        false,
-                    )?;
+                    let list =
+                        c.place(window, HEADINGS, "大纲", [x, y + 24, width, actual], false)?;
                     let titles = doc
                         .headings
                         .iter()
@@ -768,16 +681,7 @@ impl Host {
                         nav.titles = titles;
                     }
                 } else {
-                    let actual = height.min(doc.headings.len().min(500) as i32 * 24).max(14);
-                    let y = y + (height - actual) / 2;
-                    MARKS.with_borrow_mut(|marks| {
-                        marks.clear();
-                        marks.extend(doc.headings.iter().map(|hd| hd.level));
-                    });
-                    // Even in full-width mode retain a gap on both sides of
-                    // the rail, including on a narrow high-DPI window.
-                    let rail = (left + 8).clamp(8, 21);
-                    c.place(window, SCALE, "", [w - 22 - rail, y, rail, actual], false)?;
+                    c.place(window, SCALE, "大纲刻度尺", [w - 51, y, 27, actual], false)?;
                     if let Some(i) = HOVER.get().filter(|i| *i < doc.headings.len()) {
                         let center =
                             y + ((2 * i + 1) * actual as usize / (2 * doc.headings.len())) as i32;
@@ -787,46 +691,94 @@ impl Host {
                             window,
                             HINT,
                             title,
-                            [w - 45 - width, center - 13, width, 26],
+                            [w - 57 - width, center - 13, width, 26],
                             false,
                         )?;
                     }
                 }
             }
         }
-        if nav.tree.open {
+        if nav.tree.open && !self.focused && !self.dock.comparing {
             c.place(
                 window,
                 FOLDER,
                 &nav.tree.title(),
-                [0, top, side - 62, 32],
-                false,
-            )?;
-            c.place(window, SIDE_NEW, "＋", [side - 62, top, 30, 32], false)?;
-            c.place(window, SIDE_CLOSE, "×", [side - 32, top, 32, 32], false)?;
-            c.place(window, FILTER_LABEL, "筛选", [0, top + 32, 48, 24], false)?;
-            let filter = c.place(window, FILTER, "", [48, top + 32, side - 54, 24], false)?;
-            let list = c.place(
-                window,
-                FILES,
-                "文档树",
-                [0, top + 56, side - 6, h - top - 56],
+                [0, top, side - 64, 38],
                 false,
             )?;
             c.place(
                 window,
-                GRIP,
-                "",
-                [side - 6, top + 32, 6, h - top - 32],
-                nav.drag,
+                SIDE_NEW,
+                "新建文档",
+                [side - 64, top, 26, 38],
+                false,
             )?;
+            c.place(
+                window,
+                CHANGE_FOLDER,
+                "切换文件夹",
+                [side - 38, top, 32, 38],
+                false,
+            )?;
+            let filter = if nav.tree.empty() {
+                c.place(window, FILTER_LABEL, "", [0, top + 38, side - 6, 10], false)?;
+                if !nav.tree.loaded() {
+                    c.place(
+                        window,
+                        TREE_EMPTY,
+                        "打开文件夹",
+                        [0, top + 48, side - 6, 58],
+                        false,
+                    )?;
+                }
+                None
+            } else {
+                c.place(
+                    window,
+                    FILTER_LABEL,
+                    "筛选",
+                    [0, top + 38, side - 6, 47],
+                    false,
+                )?;
+                Some(c.place(window, FILTER, "", [22, top + 47, side - 44, 16], false)?)
+            };
+            let start = top
+                + if !nav.tree.loaded() {
+                    106
+                } else if nav.tree.empty() {
+                    48
+                } else {
+                    85
+                };
+            let list = c.place(
+                window,
+                FILES,
+                "文档树",
+                [0, start, side - 6, h - start],
+                false,
+            )?;
+            let grip = c.place(window, GRIP, "", [side - 6, top, 6, h - top], nav.drag)?;
+            if nav.grip_hot && !nav.drag {
+                unsafe {
+                    SetWindowLongPtrW(grip, GWLP_USERDATA, 2);
+                }
+            }
             if nav.tree.changed {
                 let mut query = [0; 256];
-                let n = unsafe { GetWindowTextW(filter, &mut query) } as usize;
-                set_list(
-                    list,
-                    nav.tree.filter(&String::from_utf16_lossy(&query[..n])),
-                );
+                let n =
+                    filter.map_or(0, |edit| unsafe { GetWindowTextW(edit, &mut query) }) as usize;
+                let filter = String::from_utf16_lossy(&query[..n]);
+                set_list(list, nav.tree.filter(&filter));
+                for (index, flags) in nav.tree.rows(!filter.trim().is_empty()).enumerate() {
+                    unsafe {
+                        SendMessageW(
+                            list,
+                            LB_SETITEMDATA,
+                            Some(WPARAM(index)),
+                            Some(LPARAM(flags)),
+                        );
+                    }
+                }
             }
             if let Some(doc) = self.reader.current()
                 && let Some(index) = nav.tree.index(doc.path())
@@ -840,16 +792,19 @@ impl Host {
                     window,
                     FOLDER,
                     &format!("{side} px"),
-                    [0, top, side - 62, 32],
+                    [0, top, side - 64, 38],
                     true,
                 )?;
             }
         }
         if nav.style {
-            c.style_panel(window, p, w, h, top)?;
+            c.style_panel(window, p, [w, h, top], nav.appearance, nav.sample.is_some())?;
             if let Some((_, _, sample)) = &nav.sample {
                 c.fit_sample(sample.handle(), w)?;
             }
+        }
+        if about::open() {
+            about::layout(c, window, w, h)?;
         }
         c.finish();
         unsafe {
@@ -878,6 +833,14 @@ impl Host {
         match self.navigation.tree.receive() {
             Ok(false) => {}
             Ok(true) => {
+                if self.navigation.tree.empty() {
+                    dock::notice(
+                        self.window,
+                        dock::Level::Warning,
+                        "此目录没有 Markdown 文件",
+                        "",
+                    );
+                }
                 if let Err(e) = self.layout() {
                     alert(Some(self.window), &e.to_string());
                 }
@@ -902,7 +865,9 @@ impl Host {
     pub(super) fn navigate(&mut self, id: u16) -> Result<()> {
         let nav = &mut self.navigation;
         match id {
-            FOLDER => {
+            SET_STYLE..=LAST_STYLE => return self.select_style(id),
+            SWITCH_MODE | LIGHT_MODE..=SYSTEM_MODE => return self.adjust_colors(id),
+            FOLDER | CHANGE_FOLDER | TREE_EMPTY => {
                 if let Some(path) = workspace::choose(self.window)? {
                     nav.tree.start(self.window, path)?;
                     nav.style = false;
@@ -914,10 +879,13 @@ impl Host {
                 }
             }
             TREE => {
-                nav.tree.open = !nav.tree.open;
+                nav.tree.open = self.focused || !nav.tree.open;
                 nav.style = false;
                 if nav.tree.open && !nav.children.handles.contains_key(&FILTER) {
                     nav.tree.changed = true;
+                }
+                if self.focused {
+                    return self.focus();
                 }
             }
             SIDE_CLOSE => nav.tree.open = false,
@@ -932,74 +900,33 @@ impl Host {
                     self.open(path)?;
                 }
             }
-            FIRST_TAB..=LAST_TAB => {
-                let index = nav.first_tab + (id - FIRST_TAB) as usize;
-                self.switch(index)?;
-            }
-            NEW_DOC | SIDE_NEW => return self.new_draft(),
-            DOCS | SWITCH => {
-                if let Some(&button) = nav.children.handles.get(&id) {
-                    let mut bounds = RECT::default();
-                    let cmd = unsafe {
-                        GetWindowRect(button, &mut bounds)?;
-                        let menu = GetSubMenu(self.menu, if id == DOCS { 4 } else { 2 });
-                        TrackPopupMenu(
-                            menu,
-                            TPM_RETURNCMD | TPM_NONOTIFY,
-                            bounds.left,
-                            bounds.bottom,
-                            None,
-                            self.window,
-                            None,
-                        )
-                        .0 as u16
-                    };
-                    if cmd != 0 {
-                        return self.command(cmd, 0);
-                    }
-                }
-            }
-            SEARCH => return self.command(FIND, 0),
-            ZEN => return self.focus(),
-            QUICK_SAVE => return self.command(SAVE, 0),
+            SIDE_NEW => return self.new_draft(),
             PAINT | STYLE_CLOSE => {
                 nav.style = !nav.style && id == PAINT;
                 if nav.style {
                     nav.tree.open = false;
+                    style::panel::reset(false);
                 }
             }
             TYPOGRAPHY..=LAST_OPTION => {
                 let row = usize::from((id - TYPOGRAPHY) / 3);
                 let count = BODY_OPTIONS[row].len();
                 let i = self.prefs.body.index(row);
-                let next = match (id - TYPOGRAPHY) % 3 {
-                    0 => (i + count - 1) % count,
-                    2 => (i + 1) % count,
-                    _ => {
-                        let Some(anchor) = visible(self.window, id) else {
-                            return Ok(());
-                        };
-                        return self.choose_type(row, anchor);
-                    }
+                let step = match (id - TYPOGRAPHY) % 3 {
+                    0 => count - 1,
+                    2 => 1,
+                    _ => return self.choose_type(row, style::panel::anchor(self.window, id)?),
                 };
+                let next = (1..=count)
+                    .map(|n| (i + n * step) % count)
+                    .find(|&index| available(row, index))
+                    .unwrap_or(0);
                 return self.command(settings::choice(row, next), 0);
             }
             RESET_BODY => return self.command(settings::RESET, 0),
-            LARGE | SMALL | RESET | STYLE => {
-                let cmd = match id {
-                    SMALL => SMALLER,
-                    LARGE => LARGER,
-                    RESET => NORMAL,
-                    _ => {
-                        if let Some(index) = nav.children.selected(STYLE) {
-                            THEME + index as u16
-                        } else {
-                            return Ok(());
-                        }
-                    }
-                };
-                return self.command(cmd, 0);
-            }
+            LARGE => return self.command(LARGER, 0),
+            SMALL => return self.command(SMALLER, 0),
+            RESET => return self.command(NORMAL, 0),
             HIDE..=OUTLINE | PIN => {
                 nav.outline = if id != PIN {
                     id
@@ -1022,7 +949,13 @@ impl Host {
             _ => {}
         }
         self.layout()?;
-        if id != FILTER
+        if self.navigation.style
+            && let Some(panel) = visible(self.window, STYLE)
+        {
+            unsafe {
+                let _ = SetFocus(Some(panel));
+            }
+        } else if id != FILTER
             && let Some(view) = &self.view
         {
             unsafe {
@@ -1033,13 +966,40 @@ impl Host {
     }
 
     pub(super) fn navigation_message(&mut self, msg: &MSG) -> Result<bool> {
+        if matches!(msg.message, WM_MOUSEMOVE | WM_NCMOUSEMOVE) {
+            let hot =
+                unsafe { GetDlgCtrlID(msg.hwnd) } == i32::from(GRIP) && !self.navigation.drawer;
+            if hot != self.navigation.grip_hot {
+                self.navigation.grip_hot = hot;
+                if let Some(grip) = visible(self.window, GRIP)
+                    && !self.navigation.drag
+                {
+                    unsafe {
+                        SetWindowLongPtrW(grip, GWLP_USERDATA, if hot { 2 } else { 0 });
+                        let _ = InvalidateRect(Some(grip), None, false);
+                    }
+                }
+            }
+        }
+        if about::update::tick(self.window, msg) {
+            return Ok(true);
+        }
+        if about::open() {
+            return self.about_message(msg);
+        }
+        if self.chrome_message(msg)? {
+            return Ok(true);
+        }
         let window = self.window;
         let composing = self.composing();
+        if !composing && self.navigation.style && self.panel_message(msg)? {
+            return Ok(true);
+        }
         let nav = &mut self.navigation;
         let id = unsafe { GetDlgCtrlID(msg.hwnd) } as u16;
         if msg.message == WM_KEYDOWN && !composing {
             let key = VIRTUAL_KEY(msg.wParam.0 as u16);
-            if key == VK_ESCAPE && (nav.style || nav.expanded || nav.tree.open) {
+            if key == VK_ESCAPE && (nav.style || nav.expanded || nav.tree.open && !self.focused) {
                 nav.style = false;
                 nav.expanded = false;
                 nav.tree.open = false;
@@ -1049,9 +1009,6 @@ impl Host {
                         let _ = SetFocus(Some(view.handle()));
                     }
                 }
-                return Ok(true);
-            }
-            if nav.style && nav.children.style_key(id, key) {
                 return Ok(true);
             }
             if id == FILTER {
@@ -1073,15 +1030,17 @@ impl Host {
                 }
                 return Ok(true);
             }
-            if matches!(id, FILES | HEADINGS | STYLE) && key == VK_RETURN {
+            if matches!(id, FILES | HEADINGS) && key == VK_RETURN {
                 self.navigate(id)?;
                 return Ok(true);
             }
         }
         if msg.message == WM_LBUTTONDOWN {
-            if id == GRIP {
+            if id == GRIP && !nav.drawer {
                 nav.drag = true;
                 unsafe {
+                    SetWindowLongPtrW(msg.hwnd, GWLP_USERDATA, 1);
+                    let _ = InvalidateRect(Some(msg.hwnd), None, false);
                     SetCapture(msg.hwnd);
                 }
                 return Ok(true);
@@ -1101,7 +1060,7 @@ impl Host {
         if !matches!(msg.message, WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDOWN) {
             return Ok(false);
         }
-        if matches!(id, GRIP) || nav.drag {
+        if id == GRIP && !nav.drawer || nav.drag {
             unsafe {
                 let _ = SetCursor(Some(LoadCursorW(None, IDC_SIZEWE)?));
             }

@@ -13,6 +13,7 @@ use std::borrow::Cow;
 pub const MARKER: u32 = 1 << 10;
 /// Visible, individually addressable checkbox and unordered list tokens.
 pub const TASK_MARKER: u32 = 1 << 16;
+pub const DIVIDER: u32 = 1 << 27;
 pub const BULLET_MARKER: u32 = 1 << 17;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +24,9 @@ pub struct InstantSpan {
 }
 
 mod incremental;
+mod objects;
 pub use incremental::update_instant_spans;
+pub use objects::{InstantImage, instant_figures, instant_images};
 
 // RichEdit uses bare CR. Some block scans in pulldown-cmark look for LF,
 // notably the scan for a closing fence. Maintain byte and UTF-16 offsets.
@@ -53,7 +56,7 @@ impl Runs<'_> {
     fn through(&mut self, end: usize, flags: u32) {
         // Keep quote bars and list indentation off separator lines. Some
         // block ranges include additional blank lines after the last item.
-        const BLOCK_STYLE: u32 = QUOTE | (15 << LIST_DEPTH_SHIFT);
+        const BLOCK_STYLE: u32 = crate::projection::QUOTE_BITS | (15 << LIST_DEPTH_SHIFT);
         if self.byte < end && flags & BLOCK_STYLE != 0 {
             let start = self.byte;
             for (i, _) in self.source[start..end].match_indices(['\r', '\n']) {
@@ -148,6 +151,8 @@ impl Runs<'_> {
 pub fn instant_spans(source: &str) -> Vec<InstantSpan> {
     let source = parser_input(source);
     let base = frontmatter_end(&source);
+    let html = crate::inline::boundaries(&source, base, markdown_options());
+    let mut tags = Vec::new();
     let mut out = Runs {
         source: &source,
         byte: 0,
@@ -190,9 +195,21 @@ pub fn instant_spans(source: &str) -> Vec<InstantSpan> {
                         flags |= STRIKE;
                         prefix = if raw.starts_with("~~") { 2 } else { 1 };
                     }
-                    Tag::BlockQuote(_) => flags |= QUOTE,
+                    Tag::BlockQuote(kind) => {
+                        flags = crate::projection::quote_flags(flags, kind);
+                        if kind.is_some() {
+                            let title = raw.lines().next().unwrap_or_default();
+                            if let Some(i) = title.find("[!") {
+                                out.gap(start + i, flags);
+                                out.through(
+                                    start + title.len(),
+                                    flags | crate::ALERT_TITLE | STRONG,
+                                );
+                            }
+                        }
+                    }
                     Tag::List(_) => {
-                        if (flags >> LIST_DEPTH_SHIFT) < 15 {
+                        if ((flags >> LIST_DEPTH_SHIFT) & 15) < 15 {
                             flags += 1 << LIST_DEPTH_SHIFT;
                         }
                     }
@@ -239,6 +256,16 @@ pub fn instant_spans(source: &str) -> Vec<InstantSpan> {
                 }
                 flags = stack.pop().unwrap_or_default();
             }
+            Event::InlineHtml(_) if html.contains_key(&start) => {
+                out.through(end, flags | MARKER);
+                if let Some(bit) = html[&start] {
+                    tags.push(flags);
+                    flags |= bit;
+                } else if let Some(prior) = tags.pop() {
+                    flags = prior;
+                }
+            }
+            Event::Rule => out.through(end, flags | DIVIDER),
             Event::TaskListMarker(_) if matches!(raw, "[x]" | "[X]" | "[ ]") => {
                 out.through(end, flags | TASK_MARKER);
             }

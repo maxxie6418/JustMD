@@ -1,5 +1,7 @@
 //! Native preview preferences. Never open or modify the installed editor's settings.
 use justmd_native::appearance::Theme;
+#[cfg(windows)]
+mod fonts;
 
 pub const WIDTHS: [u32; 4] = [600, 760, 960, 0];
 pub const WIDTH: u16 = 20;
@@ -21,16 +23,27 @@ impl Default for Preferences {
         Self {
             theme: Theme::System,
             width: 760,
-            size: 16,
+            size: 15,
             body: Body::default(),
         }
     }
 }
 
-// Stable preset indices. Zero preserves the native reader's original metrics.
+// Keep persisted indices stable, including the explicit 1.20 line height.
 pub const BODY_LABELS: [&str; 5] = ["中文字体", "英文字体", "行高", "段落间距", "文字透明度"];
 pub const BODY_OPTIONS: [&[&str]; 5] = [
-    &["跟随主题", "微软雅黑", "宋体", "楷体", "仿宋", "黑体"],
+    &[
+        "跟随主题",
+        "微软雅黑",
+        "宋体",
+        "楷体",
+        "仿宋",
+        "黑体",
+        "Noto Sans SC",
+        "霞鹜文楷 Lite",
+        "站酷小薇体",
+        "MiSans 小米字体",
+    ],
     &[
         "跟随主题",
         "Segoe UI",
@@ -39,9 +52,16 @@ pub const BODY_OPTIONS: [&[&str]; 5] = [
         "Consolas",
         "Cascadia Mono",
         "Courier New",
+        "Noto Sans",
+        "霞鹜文楷 Lite",
+        "Inter",
+        "Lora",
+        "MiSans Latin",
+        "JetBrains Mono",
+        "IBM Plex Mono",
     ],
     &[
-        "1.20", "1.35", "1.50", "1.65", "1.70", "1.80", "2.00", "2.20",
+        "1.20", "1.35", "1.50", "1.65", "1.70", "1.80", "2.00", "2.20", "1.68",
     ],
     &[
         "默认", "0 px", "4 px", "8 px", "12 px", "16 px", "20 px", "24 px", "32 px", "40 px",
@@ -51,8 +71,121 @@ pub const BODY_OPTIONS: [&[&str]; 5] = [
     ],
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// The native build may run without any of the web build's bundled fonts.
+// Resolve both localized and English family names once. A stored choice
+// remains valid when opening a profile on a different machine.
+const CJK: [&str; 10] = [
+    "",
+    "Microsoft YaHei UI",
+    "SimSun",
+    "KaiTi",
+    "FangSong",
+    "SimHei",
+    "Noto Sans SC",
+    "LXGW WenKai Lite",
+    "ZCOOL XiaoWei",
+    "MiSans",
+];
+
+#[cfg(windows)]
+fn installed(name: &str) -> bool {
+    use std::{collections::HashSet, sync::OnceLock};
+    use windows::Win32::{Foundation::LPARAM, Graphics::Gdi::*};
+    static FONTS: OnceLock<HashSet<String>> = OnceLock::new();
+    unsafe extern "system" fn record(
+        face: *const LOGFONTW,
+        _: *const TEXTMETRICW,
+        _: u32,
+        context: LPARAM,
+    ) -> i32 {
+        // EnumFontFamiliesExW invokes the callback synchronously.
+        let families = unsafe { &mut *(context.0 as *mut HashSet<String>) };
+        let name = unsafe { &(*face).lfFaceName };
+        let len = name.iter().position(|&v| v == 0).unwrap_or(name.len());
+        families.insert(String::from_utf16_lossy(&name[..len]));
+        1
+    }
+    FONTS
+        .get_or_init(|| unsafe {
+            let mut names = HashSet::<String>::new();
+            let dc = CreateCompatibleDC(None);
+            if !dc.is_invalid() {
+                let query = LOGFONTW {
+                    lfCharSet: DEFAULT_CHARSET,
+                    ..Default::default()
+                };
+                EnumFontFamiliesExW(
+                    dc,
+                    &query,
+                    Some(record),
+                    LPARAM((&raw mut names) as isize),
+                    0,
+                );
+                let _ = DeleteDC(dc);
+            }
+            names
+        })
+        .contains(name)
+}
+
+#[cfg(not(windows))]
+fn installed(_: &str) -> bool {
+    true
+}
+
+fn installed_family(row: usize, index: usize) -> Option<&'static str> {
+    if index == 0 || row > 1 {
+        return None;
+    }
+    let name = if row == 0 {
+        *CJK.get(index)?
+    } else {
+        *BODY_OPTIONS[1].get(index)?
+    };
+    if installed(name) {
+        return Some(name);
+    }
+    let alias = match name {
+        "SimSun" => "宋体",
+        "SimHei" => "黑体",
+        "KaiTi" => "楷体",
+        "FangSong" => "仿宋",
+        "Microsoft YaHei UI" => "微软雅黑 UI",
+        "LXGW WenKai Lite" => "霞鹜文楷 Lite",
+        "ZCOOL XiaoWei" => "站酷小薇体",
+        "MiSans Latin" => "MiSans",
+        "Noto Sans SC" => "Noto Sans CJK SC",
+        _ => return None,
+    };
+    installed(alias).then_some(if row == 0 && index <= 5 { name } else { alias })
+}
+
+fn family(row: usize, index: usize) -> Option<&'static str> {
+    #[cfg(windows)]
+    if let Some(face) = fonts::family(row, index) {
+        return Some(face);
+    }
+    installed_family(row, index)
+}
+
+pub(crate) fn available(row: usize, index: usize) -> bool {
+    #[cfg(windows)]
+    if fonts::available(row, index) {
+        return true;
+    }
+    BODY_OPTIONS
+        .get(row)
+        .is_some_and(|items| index < items.len())
+        && (index == 0 || row > 1 || installed_family(row, index).is_some())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Body([u8; 5]);
+impl Default for Body {
+    fn default() -> Self {
+        Self([0, 0, 8, 0, 2])
+    }
+}
 impl Body {
     pub fn index(&self, row: usize) -> usize {
         self.0[row] as usize
@@ -95,34 +228,25 @@ impl Typography {
 impl Preferences {
     pub fn typography(self) -> Typography {
         let [cjk, latin, spacing, gap, opacity] = self.body.0.map(usize::from);
-        let serif = self.theme == Theme::Warm;
+        let serif = matches!(self.theme, Theme::Warm | Theme::Oat | Theme::Clay);
+        let chinese = family(0, cjk);
+        let english = family(1, latin);
         Typography {
-            cjk: [
-                if serif {
-                    "SimSun"
-                } else {
-                    "Microsoft YaHei UI"
-                },
-                "Microsoft YaHei UI",
-                "SimSun",
-                "KaiTi",
-                "FangSong",
-                "SimHei",
-            ][cjk],
-            latin: if latin == 0 {
-                if serif { "Georgia" } else { "Segoe UI" }
+            cjk: chinese.unwrap_or(if serif {
+                "SimSun"
             } else {
-                BODY_OPTIONS[1][latin]
-            },
-            code: if latin >= 4 {
-                BODY_OPTIONS[1][latin]
+                "Microsoft YaHei UI"
+            }),
+            latin: english.unwrap_or(if serif { "Georgia" } else { "Segoe UI" }),
+            code: if matches!(latin, 4..=6 | 12 | 13) {
+                english.unwrap_or("Consolas")
             } else {
                 "Consolas"
             },
-            spacing: [24, 27, 30, 33, 34, 36, 40, 44][spacing],
-            gap: [80, 0, 60, 120, 180, 240, 300, 360, 480, 600][gap],
+            spacing: [120, 135, 150, 165, 170, 180, 200, 220, 168][spacing],
+            gap: [240, 0, 60, 120, 180, 240, 300, 360, 480, 600][gap],
             opacity: [100, 96, 92, 88, 84, 80, 75, 70, 65, 60][opacity],
-            custom_fonts: cjk != 0 || latin != 0 || serif,
+            custom_fonts: chinese.is_some() || english.is_some() || serif,
         }
     }
     pub fn changed(mut self, cmd: u16) -> Option<Self> {
@@ -136,18 +260,6 @@ impl Preferences {
         }
         Some(self)
     }
-}
-
-// All presets are logical pixels. Even a very small window must retain a
-// nonempty formatting rectangle after subtracting the scrollbar and margins.
-pub fn inset(client: i32, width: u32, dpi: i32) -> i32 {
-    let margin = 22 * dpi / 96;
-    let centered = if width == 0 {
-        0
-    } else {
-        (client - width as i32 * dpi / 96) / 2
-    };
-    margin.max(centered).min(client / 3)
 }
 
 #[cfg(windows)]
@@ -209,7 +321,9 @@ pub mod registry {
             if let Some(theme) = read(KEY, w!("Palette")).and_then(|i| Theme::ALL.get(i as usize)) {
                 settings.theme = *theme;
             }
-            if let Some(width) = read(KEY, w!("Width")).filter(|n| WIDTHS.contains(n)) {
+            if let Some(width) =
+                read(KEY, w!("Width")).filter(|n| *n == 0 || (240..=2200).contains(n))
+            {
                 settings.width = width;
             }
             if let Some(size @ 12..=32) = read(KEY, w!("FontSize")) {
@@ -260,9 +374,9 @@ mod tests {
         let initial = prefs.typography();
         assert_eq!(
             (initial.spacing, initial.gap, initial.opacity),
-            (24, 80, 100)
+            (168, 240, 92)
         );
-        assert_eq!(initial.ink(0x246810, 0xffffff), 0x246810);
+        assert_eq!(initial.ink(0x000000, 0xffffff), 0x141414);
         for (row, items) in BODY_OPTIONS.iter().enumerate() {
             assert!(!prefs.body.select(row, usize::MAX));
             assert!(!prefs.body.select(row, items.len()));
@@ -272,6 +386,15 @@ mod tests {
                 let _ = prefs.typography();
             }
         }
+        assert_eq!(
+            prefs.typography().code,
+            if available(1, 13) {
+                "IBM Plex Mono"
+            } else {
+                "Consolas"
+            }
+        );
+        assert!(prefs.body.select(1, 6));
         assert_eq!(prefs.typography().code, "Courier New");
         assert_eq!(prefs.typography().ink(0, 0xffffff), 0x666666);
         prefs.body = Body::default();
@@ -282,11 +405,7 @@ mod tests {
     #[test]
     fn presets_and_zoom_commands_keep_a_readable_column() {
         let mut prefs = Preferences::default();
-        assert_eq!(inset(1200, prefs.width, 96), 220);
-        assert_eq!(inset(2400, prefs.width, 192), 440);
         prefs = prefs.changed(WIDTH + 3).unwrap();
-        assert_eq!(inset(1200, prefs.width, 96), 22);
-        assert_eq!(inset(12, prefs.width, 144), 4);
         assert!(prefs.changed(WIDTH + 4).is_none());
         assert!(prefs.changed(THEME + Theme::ALL.len() as u16).is_none());
         for (i, theme) in Theme::ALL.iter().enumerate() {
@@ -299,7 +418,7 @@ mod tests {
         for _ in 0..40 {
             prefs = prefs.changed(SMALLER).unwrap();
         }
-        assert_eq!(prefs.changed(NORMAL).unwrap().size, 16);
+        assert_eq!(prefs.changed(NORMAL).unwrap().size, 15);
         assert_eq!(prefs.size, 12);
     }
 }

@@ -13,18 +13,29 @@ const AUTOMATIC_END: u16 = AUTO + AUTO_LAST - AUTO_FIRST;
 pub(super) const TABLES: u16 = FIRST + 8;
 const SHOW_STYLE: u16 = FIRST + 9;
 pub(super) const RESET: u16 = FIRST + 10;
-const ABOUT: u16 = FIRST + 11;
-const REPOSITORY: u16 = FIRST + 12;
-const RELEASES: u16 = FIRST + 13;
-const SYNTAX: u16 = FIRST + 14;
-const FONTS: u16 = FIRST + 15;
-const SHORTCUTS: u16 = FIRST + 16;
+pub(super) const ABOUT: u16 = FIRST + 11;
+pub(super) const REPOSITORY: u16 = FIRST + 12;
+pub(super) const RELEASES: u16 = FIRST + 13;
+pub(super) const SYNTAX: u16 = FIRST + 18;
+const KEEP_NOTICES: u16 = FIRST + 19;
+pub(super) const FONTS: u16 = FIRST + 17;
+pub(super) const SHORTCUTS: u16 = FIRST + 16;
 const CHOICES: u16 = 300;
 const STRIDE: u16 = 16;
 pub(super) const LAST: u16 = CHOICES + STRIDE * BODY_OPTIONS.len() as u16 - 1;
 
 pub(super) const fn choice(row: usize, index: usize) -> u16 {
     CHOICES + row as u16 * STRIDE + index as u16
+}
+
+pub(super) fn available_choice(cmd: u16) -> bool {
+    if !(CHOICES..=LAST).contains(&cmd) {
+        return true;
+    }
+    available(
+        usize::from((cmd - CHOICES) / STRIDE),
+        usize::from((cmd - CHOICES) % STRIDE),
+    )
 }
 
 fn item(menu: HMENU, id: u16, title: &str) -> Result<()> {
@@ -48,6 +59,7 @@ pub(super) fn install(menu: HMENU) -> Result<()> {
     item(mode, SINGLE, "单文档")?;
     item(mode, TABS, "多标签")?;
     item(settings, SHOW_RECENT, "首页显示最近文档")?;
+    item(settings, KEEP_NOTICES, "持续保留仅提示信息")?;
     let automatic = group(settings, "自动保存")?;
     for (i, label) in ["关闭", "修改即存", "每 3 分钟", "每 5 分钟"]
         .into_iter()
@@ -93,6 +105,7 @@ impl Host {
             check(SINGLE, !self.multiple);
             check(TABS, self.multiple);
             check(SHOW_RECENT, !self.recent.hidden);
+            check(KEEP_NOTICES, dock::preserve_notices());
             check(OBSIDIAN, self.obsidian);
             check(TABLES, tables::interactive());
             for id in AUTO..=AUTOMATIC_END {
@@ -106,33 +119,8 @@ impl Host {
         }
     }
 
-    pub(super) fn choose_type(&mut self, row: usize, anchor: HWND) -> Result<()> {
-        let mut bounds = RECT::default();
-        let id = unsafe {
-            GetWindowRect(anchor, &mut bounds)?;
-            let menu = CreatePopupMenu()?;
-            let picked = (|| -> Result<u16> {
-                for (index, label) in BODY_OPTIONS[row].iter().enumerate() {
-                    let cmd = choice(row, index);
-                    item(menu, cmd, label)?;
-                    if self.prefs.body.index(row) == index {
-                        CheckMenuItem(menu, cmd.into(), MF_CHECKED.0);
-                    }
-                }
-                Ok(TrackPopupMenu(
-                    menu,
-                    TPM_LEFTALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
-                    bounds.left,
-                    bounds.bottom,
-                    None,
-                    self.window,
-                    None,
-                )
-                .0 as u16)
-            })();
-            let _ = DestroyMenu(menu);
-            picked?
-        };
+    pub(super) fn choose_type(&mut self, row: usize, anchor: POINT) -> Result<()> {
+        let id = chrome::type_menu(self, row, anchor)?;
         if id != 0 {
             self.command(id, 0)?;
         }
@@ -145,7 +133,10 @@ impl Host {
         let keep_focus = self.navigation.style
             && unsafe { IsChild(self.window, focus).as_bool() && GetDlgCtrlID(focus) > 0 };
         if let Some(view) = self.view.as_ref() {
-            if previous.theme != prefs.theme || previous.body != prefs.body {
+            if previous.theme != prefs.theme
+                || previous.body != prefs.body
+                || prefs.theme == Theme::System && view.dark != prefs.system_dark()
+            {
                 self.restyle(prefs)?;
             } else {
                 view.layout(self.window, prefs);
@@ -184,6 +175,10 @@ impl Host {
         match cmd {
             SINGLE | TABS if self.multiple != (cmd == TABS) => self.command(MULTIPLE, 0)?,
             SHOW_RECENT => self.command(HIDE_RECENT, 0)?,
+            KEEP_NOTICES => {
+                dock::toggle_notices(self.window);
+                self.check_settings();
+            }
             AUTO..=AUTOMATIC_END => self.command(AUTO_FIRST + cmd - AUTO, 0)?,
             DEFAULT_APP => {
                 info(
@@ -194,22 +189,7 @@ impl Host {
             }
             TABLES => self.command(tables::INTERACTIVE, 0)?,
             SHOW_STYLE => self.navigate(navigation::PAINT)?,
-            ABOUT => info(
-                "关于 JustMD",
-                concat!(
-                    "JustMD  ",
-                    env!("CARGO_PKG_VERSION"),
-                    "\nWindows 原生版\n\n本地 Markdown 阅读与编辑。"
-                ),
-            ),
-            SHORTCUTS => info(
-                "快捷键",
-                "Ctrl+O    打开文档\nCtrl+Shift+O    打开文件夹\nCtrl+S    保存文档\nCtrl+E    预览与编辑\nCtrl+/    即时编辑与源码\nCtrl+F    查找\nCtrl+B / I / K    加粗、斜体、链接\nCtrl+Shift+X    删除线\nCtrl+Shift+7 / 8    有序、无序列表\nCtrl+Z / Y    撤销、重做\nF11    专注模式\nEsc    退出专注或关闭浮窗",
-            ),
-            FONTS => info(
-                "字体与许可",
-                "本版使用 Windows 本机安装的字体，缺少字体时由系统回退。\n\n中文　微软雅黑、宋体、楷体、仿宋、黑体\n英文　Segoe UI、Georgia、Times New Roman\n等宽　Consolas、Cascadia Mono、Courier New\n\n字体使用遵循各字体及系统许可。",
-            ),
+            ABOUT | SHORTCUTS | FONTS => self.about_card(cmd)?,
             REPOSITORY => shell_open(self.window, "https://github.com/maxxie6418/JustMD")?,
             RELEASES => shell_open(self.window, "https://github.com/maxxie6418/JustMD/releases")?,
             SYNTAX => shell_open(self.window, "https://obsidian.md/help/syntax")?,
@@ -221,7 +201,7 @@ impl Host {
             CHOICES..=LAST => {
                 let row = usize::from((cmd - CHOICES) / STRIDE);
                 let index = usize::from((cmd - CHOICES) % STRIDE);
-                if prefs.body.select(row, index) {
+                if available(row, index) && prefs.body.select(row, index) {
                     if self.view.is_none() {
                         self.navigation.style = true;
                     }
@@ -256,7 +236,7 @@ pub(super) fn check_home(host: &mut Host) -> Result<()> {
             assert_ne!(state & MF_CHECKED.0, 0);
         }
     }
-    assert_eq!(host.prefs.size, 17);
+    assert_eq!(host.prefs.size, Preferences::default().size + 1);
     let sample = text::reader(window)?;
     unsafe {
         assert_ne!(

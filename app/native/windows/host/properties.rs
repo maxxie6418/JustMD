@@ -3,7 +3,20 @@
 use super::*;
 use justmd_native::{Property, commands::property};
 
+mod source;
+#[cfg(test)]
+mod tests;
+
 const INPUT: i32 = 10;
+const SOURCE: usize = 1000;
+
+fn source_only(field: &Property) -> bool {
+    field.kind >= 2
+        || field.key.contains('\0')
+        || field.value.contains('\0')
+        || field.value.encode_utf16().count() > 30000
+}
+
 struct Dialog {
     initial: HSTRING,
     result: Option<String>,
@@ -113,10 +126,7 @@ fn ask(window: HWND, field: &Property) -> Result<Option<String>> {
 }
 
 fn modal(window: HWND, field: &Property, handler: DLGPROC) -> Result<Option<String>> {
-    if field.key.contains('\0')
-        || field.value.contains('\0')
-        || field.value.encode_utf16().count() > 30000
-    {
+    if source_only(field) {
         return Err(Error::new(E_FAIL, "请在源码模式中修改这个属性。"));
     }
     let mut dialog = Dialog {
@@ -203,20 +213,16 @@ impl Host {
             let choice = (|| -> Result<usize> {
                 GetCursorPos(&mut pos)?;
                 for (i, field) in doc.properties.iter().enumerate() {
-                    let flags = if field.kind == 2 {
-                        MF_GRAYED
-                    } else {
-                        MF_STRING
-                    };
-                    AppendMenuW(
-                        menu,
-                        flags,
-                        i + 1,
-                        &HSTRING::from(field.key.replace('&', "&&")),
-                    )?;
+                    let mut name = field.key.replace(char::is_control, " ").replace('&', "&&");
+                    if source_only(field) {
+                        name.push_str("\t在源码中查看");
+                    }
+                    AppendMenuW(menu, MF_STRING, i + 1, &HSTRING::from(name))?;
                 }
-                AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
-                AppendMenuW(menu, MF_STRING, 1000, w!("在源码中编辑…"))?;
+                if !doc.properties.is_empty() {
+                    AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
+                }
+                AppendMenuW(menu, MF_STRING, SOURCE, w!("编辑 YAML 源码"))?;
                 Ok(TrackPopupMenu(
                     menu,
                     TPM_RETURNCMD | TPM_NONOTIFY,
@@ -231,23 +237,49 @@ impl Host {
             let _ = DestroyMenu(menu);
             choice?
         };
-        if selected == 1000 {
+        self.property_choice(selected, ask)
+    }
+
+    // Resolve choices against the synchronized document. Complex values never
+    // enter a text field or the scalar serializer, even when opened by keyboard.
+    fn property_choice(
+        &mut self,
+        selected: usize,
+        input: impl FnOnce(HWND, &Property) -> Result<Option<String>>,
+    ) -> Result<()> {
+        let Some(view) = self.view.as_ref().filter(|v| v.editable && !v.composing()) else {
+            return Ok(());
+        };
+        if self.dock.comparing || selected == 0 {
+            return Ok(());
+        }
+        let field = self
+            .reader
+            .current()
+            .and_then(|doc| doc.properties.get(selected - 1));
+        if selected == SOURCE || field.is_some_and(source_only) {
+            let range = source::selection(&view.content()?, field.map(|p| p.key.as_str()));
             self.select_mode(RAW)?;
+            // A pinned property card would obscure the selected key. Preserve
+            // any in-flight source comparison when switching editor modes.
+            if !self.dock.busy && !self.dock.conflict {
+                self.dock.reset();
+                self.layout()?;
+            }
             if let Some(view) = &self.view {
-                view.select_match(0..0);
+                view.select_match(range);
+                unsafe {
+                    let _ = SetFocus(Some(view.handle()));
+                }
             }
             return Ok(());
         }
-        let Some(field) = doc.properties.get(selected.wrapping_sub(1)) else {
+        let Some(field) = field else {
             return Ok(());
         };
-        if field.kind == 2 {
-            return Ok(());
-        }
-        if let Some(value) = ask(self.window, field)?
+        if let Some(value) = input(self.window, field)?
             && value != field.value
         {
-            let view = self.view.as_ref().unwrap();
             let text = view.content()?;
             let edit = property(&text, &field.key, &value).ok_or_else(|| {
                 Error::new(E_FAIL, "此值无法保留原有结构或注释，请改用源码编辑。")

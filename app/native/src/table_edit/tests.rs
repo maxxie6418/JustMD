@@ -11,6 +11,36 @@ fn apply(s: &str, edit: &Edit) -> String {
     t
 }
 
+#[test]
+fn native_layout_tracks_editor_offsets_through_mixed_newlines_and_metadata() {
+    for source in [BASIC.to_owned(), format!("{ADVANCED}\r\n\r\n{BASIC}")] {
+        let grids = regions(&source);
+        assert_eq!(grids.len(), if source == BASIC { 1 } else { 3 });
+        if source != BASIC {
+            assert_eq!(
+                grids[0].columns[3],
+                (Alignment::Center, ColumnKind::Date, 162)
+            );
+            assert_eq!(grids[1].columns[1], (Alignment::Left, ColumnKind::Url, 305));
+        }
+        for (table, grid) in grids.iter().enumerate() {
+            let cols = grid.columns.len();
+            assert_eq!(grid.cells.len(), cols * grid.rows.len());
+            assert!(grid.rows.windows(2).all(|r| r[0].end == r[1].start));
+            for (i, span) in grid.cells.iter().enumerate() {
+                let row = &grid.rows[i / cols];
+                assert!(row.start <= span.start && span.end <= row.end);
+                assert_eq!(
+                    cell(&source, table, i / cols, i % cols).unwrap().range,
+                    *span
+                );
+            }
+        }
+    }
+    // Missing columns are legal GFM. Do not fabricate clickable ranges in raw source.
+    assert!(regions("a | b | c\n- | - | -\nx | y\n").is_empty());
+}
+
 fn run(s: &str, table: usize, row: usize, col: usize, action: Action) -> String {
     let target = cell(s, table, row, col).unwrap();
     let change = edit(s, target.range.start, action)

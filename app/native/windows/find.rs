@@ -35,6 +35,10 @@ impl Find {
         self.term == term
     }
 
+    pub fn navigable(&self) -> bool {
+        self.matches.count != 0 || self.scanning
+    }
+
     pub fn reset(&mut self, view: &View, term: Vec<u16>) {
         if self.matches.count != 0 {
             view.set_selection(self.original.clone());

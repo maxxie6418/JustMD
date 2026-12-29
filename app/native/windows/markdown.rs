@@ -92,7 +92,6 @@ pub struct Grid {
     pub header: Range<usize>,
     pub enhanced: bool,
     columns: Vec<(u32, u8)>,
-    separators: Vec<usize>,
 }
 
 impl Grid {
@@ -115,22 +114,10 @@ impl Grid {
             }
         }
         let end = table.cells.get(table.columns.checked_sub(1)?)?.end;
-        // A RichEdit column beyond stop 32 is entirely controlled by the
-        // default tab interval. Do not guess its boundaries.
-        let separators = if columns == table.columns && columns > 1 {
-            table
-                .cells
-                .chunks_exact(columns)
-                .flat_map(|row| row[..columns - 1].iter().map(|cell| cell.end - 1))
-                .collect()
-        } else {
-            Vec::new()
-        };
         Some(Self {
             range: table.range.clone(),
             header: table.range.start..end,
             enhanced,
-            separators,
             columns: widths
                 .into_iter()
                 .zip(table.alignments.iter().copied())
@@ -144,10 +131,6 @@ impl Grid {
     }
 
     pub fn tabs(&self, twips: u32, stops: &mut [u32; 32]) -> i16 {
-        self.layout(twips, stops, &mut [0; 32])
-    }
-
-    fn layout(&self, twips: u32, stops: &mut [u32; 32], edges: &mut [u32; 32]) -> i16 {
         let count = self.columns.len().saturating_sub(1);
         if count == 0 {
             return 0;
@@ -159,9 +142,8 @@ impl Grid {
         let distributable = twips.saturating_sub((count + 1) as u32 * 2 * inset);
         let share = |weight| 2 * inset + weight * distributable / total;
         let mut end = share(self.columns[0].0);
-        for (index, (&(weight, align), stop)) in self.columns[1..].iter().zip(stops).enumerate() {
+        for (&(weight, align), stop) in self.columns[1..].iter().zip(stops) {
             let x = end;
-            edges[index] = x;
             end += share(weight);
             // High byte specifies RichEdit's left/center/right tab alignment.
             *stop = match align {
@@ -172,28 +154,6 @@ impl Grid {
         }
         count as i16
     }
-
-    // Return only visible separator offsets and the intended boundary in
-    // pre-zoom twips. A centered/right-aligned tab stop is NOT the boundary.
-    pub fn dividers(
-        &self,
-        visible: Range<usize>,
-        twips: u32,
-    ) -> impl Iterator<Item = (usize, u32)> + '_ {
-        let mut edges = [0; 32];
-        let count = self.layout(twips, &mut [0; 32], &mut edges).max(1) as usize;
-        let start = self.separators.partition_point(|&pos| pos < visible.start);
-        self.separators[start..]
-            .iter()
-            .take_while(move |&&pos| pos < visible.end)
-            .enumerate()
-            .map(move |(i, &pos)| (pos, edges[(i + start) % count]))
-    }
-}
-
-/// Only paint within an actual horizontal tab gap on one visual line.
-pub fn fits_gap(before: (i32, i32), after: (i32, i32), x: i32) -> bool {
-    before.1 == after.1 && before.0.saturating_add(3) <= x && x <= after.0.saturating_sub(3)
 }
 
 #[cfg(test)]
@@ -243,21 +203,6 @@ mod tests {
         let (_, text) = Offsets::encode(&doc, false);
         let grid = Grid::measure(&doc.elements.tables[0], &text).unwrap();
         assert!(grid.enhanced);
-        let visible = grid.dividers(0..usize::MAX, 760 * 15).collect::<Vec<_>>();
-        assert_eq!(visible.len(), 12);
-        for (i, &(pos, x)) in visible.iter().enumerate() {
-            assert_eq!(text[pos], 9);
-            assert_eq!(x, visible[i % 4].1);
-        }
-        assert_eq!(
-            grid.dividers(visible[5].0..visible[9].0, 760 * 15)
-                .collect::<Vec<_>>(),
-            visible[5..9]
-        );
-        assert!(fits_gap((10, 4), (30, 4), 20));
-        assert!(!fits_gap((20, 4), (30, 4), 21));
-        assert!(!fits_gap((10, 4), (30, 21), 20));
-        assert!(!fits_gap((32, 4), (20, 4), 25));
         let mut tabs = [0; 32];
         assert_eq!(grid.tabs(760 * 15, &mut tabs), 4);
         // Anchor estimates from the 760 px seamless preview. The system

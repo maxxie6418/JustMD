@@ -40,11 +40,14 @@ impl Host {
         &mut self,
         mut doc: ReadingDocument,
         draft: Draft,
-        protection: Protection,
+        mut protection: Protection,
     ) -> Result<()> {
         doc.set_obsidian(self.obsidian);
         self.sync()?;
         let path = doc.path().to_owned();
+        if protection.untitled {
+            protection.draft_serial = self.unnamed_serial as usize;
+        }
         // A recovered record for an open path can replace a clean projection.
         // Never let another draft or a pending load silently replace it.
         let existing = (!protection.untitled)
@@ -130,6 +133,10 @@ impl Host {
         tab.path = path.clone();
         tab.draft = Draft::default();
         tab.protection.untitled = false;
+        let published = self.reader.current().unwrap();
+        for view in self.view.iter().chain(tab.editor.iter()) {
+            view.bind_published_images(published);
+        }
         self.saved(self.current);
         if !cfg!(test) {
             self.recent.opened(&path);
@@ -157,6 +164,8 @@ impl Host {
         if let (Some(view), Some(doc)) = (&mut self.view, self.reader.current()) {
             view.protection_status = self.tabs[self.current].protection.status();
             view.title(self.window, doc);
+            let _ = self.navigation_layout();
+            self.navigation.front();
         }
     }
 
@@ -332,13 +341,18 @@ impl Host {
     }
 
     pub(super) fn poll_cache(&mut self) {
+        let mut changed = false;
         while let Ok(report) = self.cache.reports.try_recv() {
+            changed = true;
             if let Some(tab) = self.tabs.iter_mut().find(|t| report.current(&t.protection))
                 && tab.protection.cache_failed != report.failed
             {
                 tab.protection.cache_failed = report.failed;
                 self.status();
             }
+        }
+        if changed {
+            chrome::drafts::publish(self.window, &self.tabs);
         }
         // A double-click should go straight to the requested document.
         // Offer recovery on Home, or on demand through the File menu.
@@ -388,6 +402,9 @@ impl Host {
                 match Recovery::claim(self.cache.directory.as_ref().unwrap(), Some(&entry.id)) {
                     Ok(claim) => claim,
                     Err(e) => {
+                        if entry.path.is_none() && chrome::drafts::activate_checkpoint(&entry.id) {
+                            continue;
+                        }
                         alert(Some(self.window), &e);
                         continue;
                     }

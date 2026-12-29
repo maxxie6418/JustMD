@@ -2,6 +2,7 @@
 //! coordinates. The overlay edits a single value until Enter, Tab or blur;
 //! Esc cancels it without adding a native undo record.
 mod handles;
+pub(super) mod selection;
 mod viewer;
 use super::*;
 use justmd_native::{
@@ -9,21 +10,24 @@ use justmd_native::{
     table_edit::{self as grid, Action, Alignment},
 };
 use windows::Win32::{
-    Graphics::Gdi::{ClientToScreen, ScreenToClient},
+    Graphics::Gdi::{
+        ClientToScreen, CreateFontIndirectW, DC_BRUSH, DeleteObject, GetStockObject, HDC, HFONT,
+        ScreenToClient, SetBkColor, SetDCBrushColor, SetTextColor,
+    },
     System::{DataExchange::*, Memory::*, Ole::CF_UNICODETEXT, SystemInformation::GetLocalTime},
     UI::{
         Controls::{
             DATETIMEPICK_CLASSW, DTM_GETSYSTEMTIME, DTM_SETFORMATW, DTM_SETSYSTEMTIME,
-            DTS_SHOWNONE, EM_LIMITTEXT, EM_SETCUEBANNER, EM_SETSEL, GDT_NONE, GDT_VALID,
-            ICC_DATE_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+            DTS_SHOWNONE, EM_LIMITTEXT, EM_SETCUEBANNER, EM_SETMARGINS, EM_SETSEL, GDT_NONE,
+            GDT_VALID, ICC_DATE_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
     },
 };
 
 const EDIT_CELL: u16 = 160;
-const COPY_CELLS: u16 = 161;
-const PASTE_CELLS: u16 = 162;
+pub(super) const COPY_CELLS: u16 = 161;
+pub(super) const PASTE_CELLS: u16 = 162;
 const VIEW_TABLE: u16 = 176;
 pub(super) const INTERACTIVE: u16 = 177;
 const WIDTH_CELL: u16 = 185;
@@ -41,6 +45,7 @@ const CHAR_FROM_POS: u32 = WM_USER + 39;
 
 thread_local! {
     static CONFIG: Cell<Option<bool>>=const {Cell::new(None)};
+    static INKS:Cell<Option<(HWND,u32,u32)>>=const{Cell::new(None)};
 }
 
 pub(super) fn interactive() -> bool {
@@ -111,6 +116,7 @@ pub(super) fn install(edit: HMENU) -> Result<()> {
             AppendMenuW(menu, MF_STRING, id.into(), &HSTRING::from(label))?;
         }
         checks(menu, interactive());
+        text::grid::extended(interactive());
     }
     Ok(())
 }
@@ -229,6 +235,7 @@ fn browse(
         let cell = grid::cell(source, target.table, rows[i].0, target.column)
             .or_else(|| grid::cell(source, target.table, rows[i].0, 0))
             .ok_or_else(invalid)?;
+        text::grid::reveal(view.handle(), cell.range.start);
         view.select_match(cell.range);
     }
     Ok(())
@@ -366,6 +373,30 @@ fn set_date(input: HWND, value: &str) -> Result<()> {
     Ok(())
 }
 
+unsafe extern "system" fn input_colors(
+    parent: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    unsafe {
+        if msg == WM_CTLCOLOREDIT
+            && l.0 as usize == id
+            && let Some((input, ink, background)) = INKS.get()
+            && input.0 as usize == id
+        {
+            let dc = HDC(w.0 as _);
+            SetTextColor(dc, text::bgr(ink));
+            SetBkColor(dc, text::bgr(background));
+            SetDCBrushColor(dc, text::bgr(background));
+            return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
+        }
+        DefSubclassProc(parent, msg, w, l)
+    }
+}
+
 unsafe extern "system" fn input_proc(
     hwnd: HWND,
     msg: u32,
@@ -401,12 +432,22 @@ pub(super) struct Editor {
     purpose: u16,
     kind: ColumnKind,
     calendar: bool,
+    font: HFONT,
 }
 
 impl Drop for Editor {
     fn drop(&mut self) {
         unsafe {
+            if !self.font.is_invalid() {
+                let _ =
+                    RemoveWindowSubclass(self.window, Some(input_colors), self.input.0 as usize);
+                INKS.set(None);
+                text::grid::editing(self.control, None);
+            }
             let _ = DestroyWindow(self.input);
+            if !self.font.is_invalid() {
+                let _ = DeleteObject(self.font.into());
+            }
         }
     }
 }
@@ -438,6 +479,7 @@ impl Editor {
             spec.kind
         };
         let control = view.handle();
+        text::grid::reveal(control, at);
         view.select_match(target.range.clone());
         unsafe {
             let mut point = POINTL::default();
@@ -447,19 +489,44 @@ impl Editor {
                 Some(WPARAM((&raw mut point) as usize)),
                 Some(LPARAM(at as isize)),
             );
-            let mut point = POINT {
-                x: point.x,
-                y: point.y,
-            };
+            let bounds = text::grid::field(control, at);
+            let inline = (purpose == EDIT_CELL && kind != ColumnKind::Date)
+                .then(|| text::grid::input(control, at))
+                .flatten();
+            let mut point = bounds.map_or(
+                POINT {
+                    x: point.x,
+                    y: point.y,
+                },
+                |r| POINT {
+                    x: r.left + 4,
+                    y: r.top + 5,
+                },
+            );
+            if let Some(style) = &inline {
+                point.x = style.rect.left;
+                point.y = style.rect.top;
+            }
             ClientToScreen(control, &mut point).ok()?;
             ScreenToClient(window, &mut point).ok()?;
             let mut rect = RECT::default();
             GetClientRect(window, &mut rect)?;
             let dpi = GetDpiForWindow(window) as i32;
-            let width = (280 * dpi / 96).min(rect.right.max(1));
+            let width = bounds
+                .filter(|_| purpose == EDIT_CELL && kind != ColumnKind::Date)
+                .map_or(280 * dpi / 96, |r| (r.right - r.left).max(88 * dpi / 96))
+                .min(rect.right.max(1));
             let height = (28 * dpi / 96).min(rect.bottom.max(1));
             let x = (point.x - 4).clamp(0, (rect.right - width).max(0));
             let y = (point.y - 3).clamp(0, (rect.bottom - height).max(0));
+            let (x, y, width, height) = inline.as_ref().map_or((x, y, width, height), |s| {
+                (
+                    point.x,
+                    point.y,
+                    s.rect.right - s.rect.left,
+                    s.rect.bottom - s.rect.top,
+                )
+            });
             let calendar = purpose == EDIT_CELL
                 && kind == ColumnKind::Date
                 && grid::typed(kind, &initial).is_some_and(|v| v.is_empty() || &v[..4] >= "1601")
@@ -471,10 +538,19 @@ impl Editor {
             let (class, style) = if calendar {
                 (DATETIMEPICK_CLASSW, DTS_SHOWNONE)
             } else {
-                (w!("EDIT"), ES_AUTOHSCROLL as u32)
+                let align = match inline.as_ref().map(|s| s.alignment) {
+                    Some(Alignment::Right) => ES_RIGHT,
+                    Some(Alignment::Center) => ES_CENTER,
+                    _ => ES_LEFT,
+                };
+                (w!("EDIT"), (ES_AUTOHSCROLL | align) as u32)
             };
             let input = CreateWindowExW(
-                WS_EX_CLIENTEDGE,
+                if inline.is_some() {
+                    WINDOW_EX_STYLE::default()
+                } else {
+                    WS_EX_CLIENTEDGE
+                },
                 class,
                 &HSTRING::from(&initial),
                 WS_CHILD | WINDOW_STYLE(style),
@@ -487,7 +563,7 @@ impl Editor {
                 None,
                 None,
             )?;
-            let editor = Self {
+            let mut editor = Self {
                 window,
                 input,
                 control,
@@ -496,6 +572,7 @@ impl Editor {
                 purpose,
                 kind,
                 calendar,
+                font: HFONT::default(),
             };
             if !SetWindowSubclass(input, Some(input_proc), 1, 0).as_bool() {
                 return Err(Error::from_thread());
@@ -503,6 +580,32 @@ impl Editor {
             if calendar {
                 set_date(input, &initial)?;
             } else {
+                if let Some(style) = inline {
+                    editor.font = CreateFontIndirectW(&style.font);
+                    if editor.font.is_invalid() {
+                        return Err(Error::from_thread());
+                    }
+                    SetWindowSubclass(window, Some(input_colors), input.0 as usize, 0).ok()?;
+                    INKS.set(Some((input, style.foreground, style.background)));
+                    text::grid::editing(control, Some(at));
+                    SendMessageW(
+                        input,
+                        WM_SETFONT,
+                        Some(WPARAM(editor.font.0 as usize)),
+                        None,
+                    );
+                    // EC_LEFTMARGIN | EC_RIGHTMARGIN with zero insets.
+                    SendMessageW(input, EM_SETMARGINS, Some(WPARAM(3)), None);
+                    SetWindowPos(
+                        input,
+                        Some(HWND_TOP),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    )?;
+                }
                 SendMessageW(input, EM_LIMITTEXT, Some(WPARAM(16 * 1024 * 1024)), None);
                 SendMessageW(input, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
                 let hint = match purpose {
@@ -579,6 +682,7 @@ impl Editor {
             _ if value == self.target.text => {
                 if let Some(action) = step {
                     view.apply_edit(grid::edit(&self.source, at, action).ok_or_else(invalid)?)?;
+                    text::grid::reveal(view.handle(), view.selection().start);
                 }
                 return Ok(());
             }
@@ -607,6 +711,7 @@ impl Editor {
             && let Some(nav) = grid::edit(&view.content()?, position, step)
         {
             view.apply_edit(nav)?;
+            text::grid::reveal(view.handle(), view.selection().start);
         }
         Ok(())
     }
@@ -646,6 +751,7 @@ impl Host {
                 registry::write(w!("InteractiveTables"), active.into());
             }
             handles::configure(active);
+            text::grid::extended(active);
             unsafe {
                 let edit = GetSubMenu(self.menu, 1);
                 for i in 0..GetMenuItemCount(Some(edit)) {
@@ -687,10 +793,15 @@ impl Host {
                 return Ok(());
             }
             COPY_CELLS => {
+                if let Some(marked) = text::grid::selected(view.handle(), range.clone()) {
+                    return selection::copy(self.window, marked);
+                }
                 let tsv = grid::copy(&source, at, range.end).ok_or_else(invalid)?;
                 return text::copy_source(self.window, &tsv.replace('\n', "\r\n"));
             }
-            PASTE_CELLS => return paste(view, &source, at, &clipboard(self.window)?),
+            PASTE_CELLS => {
+                return selection::paste_clipboard(view, &source, at, &clipboard(self.window)?);
+            }
             VIEW_ASC | VIEW_DESC => {
                 return browse(
                     self.window,
@@ -747,6 +858,90 @@ impl Host {
         if viewer::dispatch(msg) {
             return Ok(true);
         }
+        let painted = if matches!(
+            msg.message,
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK
+        ) {
+            text::grid::hit(
+                msg.hwnd,
+                POINT {
+                    x: msg.lParam.0 as i16 as i32,
+                    y: (msg.lParam.0 >> 16) as i16 as i32,
+                },
+            )
+        } else {
+            None
+        };
+        if self.table_editor.is_none()
+            && let Some(hit) = &painted
+            && let Some(view) = self
+                .view
+                .as_ref()
+                .filter(|v| v.handle() == msg.hwnd && !v.composing())
+        {
+            if msg.message == WM_LBUTTONDBLCLK && !view.source() {
+                if hit.row == 0 {
+                    return viewer::open(self, Some(hit.field.start));
+                }
+                return Ok(true);
+            }
+            if msg.message == WM_LBUTTONDOWN && hit.menu && view.instant() && !self.dock.comparing {
+                view.set_selection(hit.field.clone());
+                let commands = [
+                    (EDIT_CELL, "修改列名…"),
+                    (180, "文本"),
+                    (181, "单选"),
+                    (182, "多选"),
+                    (183, "日期"),
+                    (184, "网址"),
+                    (OPTIONS, "管理标签…"),
+                    (171, "左对齐"),
+                    (172, "居中对齐"),
+                    (173, "右对齐"),
+                    (FILTER_ROWS, "筛选行…"),
+                    (VIEW_TABLE, "在独立窗口筛选和排序…"),
+                    (178, "升序"),
+                    (179, "降序"),
+                    (WIDTH_CELL, "设置列宽…"),
+                    (186, "恢复自动列宽"),
+                    (167, "在右侧插入列"),
+                    (168, "删除列"),
+                ];
+                let items = commands
+                    .iter()
+                    .map(|(_, label)| (label.to_string(), false))
+                    .collect::<Vec<_>>();
+                if let Some(i) = choose(self.window, &items)? {
+                    self.table_command(commands[i].0)?;
+                }
+                return Ok(true);
+            }
+            if msg.message == WM_LBUTTONUP
+                && text::grid::pressed(msg.hwnd, hit)
+                && view.selection() == hit.field
+            {
+                if !view.source()
+                    && let Some(position) = hit.glyph
+                    && self
+                        .reader
+                        .current()
+                        .is_some_and(|doc| target_at(&doc.elements, position).is_some())
+                {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    self.activate(Some((msg.hwnd.0 as usize, position)))?;
+                    return Ok(true);
+                }
+                if hit.url && view.instant() {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    self.table_command(OPEN_URL)?;
+                    return Ok(true);
+                }
+            }
+        }
         if msg.message == WM_LBUTTONDBLCLK
             && self
                 .view
@@ -785,6 +980,26 @@ impl Host {
         let shift = down(VK_SHIFT);
         let alt = down(VK_MENU);
         let key = VIRTUAL_KEY(msg.wParam.0 as u16);
+        if msg.message == WM_KEYDOWN
+            && ctrl
+            && !alt
+            && key == VK_C
+            && let Some(view) = self
+                .view
+                .as_ref()
+                .filter(|v| v.handle() == msg.hwnd && !v.composing())
+        {
+            if let Some(marked) = text::grid::selected(msg.hwnd, view.selection()) {
+                selection::copy(self.window, marked)?;
+                return Ok(true);
+            }
+            if !view.source()
+                && let Some(tsv) = text::grid::copy(msg.hwnd, view.selection())
+            {
+                text::copy_source(self.window, &tsv)?;
+                return Ok(true);
+            }
+        }
         if let Some(editor) = &self.table_editor {
             if msg.hwnd == editor.input {
                 if editor.calendar
@@ -870,9 +1085,13 @@ impl Host {
         let click = matches!(msg.message, WM_LBUTTONUP | WM_LBUTTONDBLCLK);
         let paste_key = ctrl && key == VK_V || !ctrl && shift && key == VK_INSERT;
         let copy_key = ctrl && key == VK_C;
+        let clear_key = !ctrl
+            && !shift
+            && matches!(key, VK_DELETE | VK_BACK)
+            && text::grid::field(view.handle(), view.selection().start).is_some();
         if !click
             && (msg.message != WM_KEYDOWN
-                || !(paste_key || copy_key || !ctrl && matches!(key, VK_TAB | VK_F2)))
+                || !(paste_key || copy_key || clear_key || !ctrl && matches!(key, VK_TAB | VK_F2)))
         {
             return Ok(false);
         }
@@ -881,6 +1100,7 @@ impl Host {
             return Ok(false);
         }
         if click
+            && painted.is_none()
             && view
                 .selection_context()
                 .is_some_and(|(s, _)| !s.contains('|'))
@@ -888,7 +1108,9 @@ impl Host {
             return Ok(false);
         }
         let source = view.content()?;
-        let at = if click {
+        let at = if let Some(ref hit) = painted {
+            hit.field.start
+        } else if click {
             let point = POINTL {
                 x: msg.lParam.0 as i16 as i32,
                 y: (msg.lParam.0 >> 16) as i16 as i32,
@@ -908,7 +1130,34 @@ impl Host {
         let Some(cell) = grid::locate(&source, at) else {
             return Ok(false);
         };
+        if clear_key {
+            if let Some(marked) = text::grid::selected(view.handle(), sel.clone()) {
+                let change = selection::clear(&source, &marked.cells).ok_or_else(invalid)?;
+                view.apply_edit(change)?;
+                return Ok(true);
+            }
+            if cell.range.start != sel.start || cell.range.end >= sel.end {
+                return Ok(false);
+            }
+            let Some(last) = grid::locate(&source, sel.end)
+                .filter(|end| end.table == cell.table && end.range.end == sel.end)
+            else {
+                return Ok(false);
+            };
+            if cell.row == 0 {
+                return Ok(true);
+            }
+            let start = grid::cell(&source, cell.table, cell.row, cell.column.min(last.column))
+                .ok_or_else(invalid)?;
+            let blanks = format!("{}\n", "\t".repeat(cell.column.abs_diff(last.column)))
+                .repeat(last.row - cell.row + 1);
+            paste(view, &source, start.range.start, &blanks)?;
+            return Ok(true);
+        }
         if msg.message == WM_LBUTTONUP {
+            if painted.is_some() {
+                return Ok(false);
+            }
             view.set_selection(cell.range);
             return Ok(false);
         }
@@ -950,6 +1199,7 @@ impl Host {
                 )
                 .ok_or_else(invalid)?,
             )?;
+            text::grid::reveal(view.handle(), view.selection().start);
             return Ok(true);
         }
         if sel != cell.range && sel.end <= cell.range.end && !sel.is_empty() {
@@ -969,10 +1219,13 @@ impl Host {
             return Ok(false);
         }
         let tsv = clipboard(self.window)?;
-        if sel.is_empty() && !tsv.contains(['\t', '\r', '\n']) {
+        if sel.is_empty()
+            && !tsv.contains(['\t', '\r', '\n'])
+            && text::grid::selected(view.handle(), sel.clone()).is_none()
+        {
             return Ok(false);
         }
-        paste(view, &source, at, &tsv)?;
+        selection::paste_clipboard(view, &source, at, &tsv)?;
         Ok(true)
     }
 }
@@ -1174,5 +1427,72 @@ fn check_extended(host: &mut Host, source: &str) -> Result<()> {
         host.command(INTERACTIVE, 0)?;
     }
     check_menus(host, old);
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn cancel_sample(host: &mut Host) -> Result<()> {
+    host.finish_cell(true, None)
+}
+
+#[cfg(test)]
+pub(super) fn selection_sample(host: &mut Host, edit: bool) -> Result<()> {
+    let view = host.view.as_ref().unwrap();
+    let hwnd = view.handle();
+    let source = view.content()?;
+    let gesture = |msg, row, col| {
+        let c = grid::cell(&source, 0, row, col).unwrap();
+        let r = text::grid::field(hwnd, c.range.start).unwrap();
+        let l = ((((r.top + r.bottom) / 2) << 16) | (r.left + 18)) as isize;
+        unsafe {
+            SendMessageW(hwnd, msg, None, Some(LPARAM(l)));
+        }
+    };
+    if edit {
+        gesture(WM_LBUTTONDOWN, 2, 1);
+        gesture(WM_LBUTTONUP, 2, 1);
+        host.table_command(EDIT_CELL)?;
+    } else {
+        gesture(WM_LBUTTONDOWN, 1, 0);
+        gesture(WM_MOUSEMOVE, 2, 1);
+        gesture(WM_LBUTTONUP, 2, 1);
+    }
+    Ok(())
+}
+#[cfg(test)]
+pub(super) fn scroll_sample(host: &Host) -> Result<()> {
+    let view = host.view.as_ref().unwrap();
+    let edit = view.handle();
+    let doc = host.reader.current().unwrap();
+    let table = &doc.elements.tables[0];
+    let address = table.cells[table.columns].start;
+    let before = text::grid::field(edit, address).expect("visible first row");
+    let mut point = POINT {
+        x: before.left + 12,
+        y: (before.top + before.bottom) / 2,
+    };
+    let input = view.content()?;
+    unsafe {
+        ClientToScreen(edit, &mut point).ok()?;
+        SendMessageW(
+            edit,
+            WM_MOUSEHWHEEL,
+            Some(WPARAM(960 << 16)),
+            Some(LPARAM(((point.y << 16) | (point.x & 65535)) as isize)),
+        );
+    }
+    let after = text::grid::field(edit, address).expect("table after horizontal scroll");
+    assert!(after.left < before.left);
+    let end = text::grid::field(edit, table.cells[table.columns * 2 - 1].start).unwrap();
+    let hit = text::grid::hit(
+        edit,
+        POINT {
+            x: end.right - 15,
+            y: (end.top + end.bottom) / 2,
+        },
+    )
+    .unwrap();
+    assert_eq!((hit.row, hit.column), (1, table.columns - 1));
+    assert_eq!(view.content()?, input);
     Ok(())
 }

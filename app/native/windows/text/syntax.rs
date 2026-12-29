@@ -370,3 +370,43 @@ fn utf16_offsets_survive_language_changes_and_coloring() {
     assert!(tokens(&[1, 2, 3], "unknown", p).is_empty());
     assert!(language("plain text", 1..2, "ts").is_none());
 }
+
+pub(super) fn source_blocks(model: &crate::instant::Overlay) -> Vec<Range<usize>> {
+    fences(model.raw(), &(0..model.len))
+        .into_iter()
+        .filter(|f| {
+            !model.figures.iter().any(|fig| {
+                fig.range.start == f.block.start
+                    && (fig.range.end <= model.active.start || fig.range.start >= model.active.end)
+            })
+        })
+        .map(|f| f.block)
+        .collect()
+}
+impl super::View {
+    pub(crate) fn block_content(
+        &self,
+        doc: &justmd_native::ReadingDocument,
+        at: usize,
+    ) -> Option<String> {
+        if !self.source() {
+            return crate::markdown::code_at(&doc.elements, at).map(str::to_owned);
+        }
+        let model = self.overlay.as_ref()?;
+        if self.overlay_stale || self.composing() || !model.matches(&self.content().ok()?) {
+            return None;
+        }
+        let block = fences(model.raw(), &(at..at))
+            .into_iter()
+            .find(|f| f.block.contains(&at))?;
+        let mut range = block.body;
+        // Keep a source line break before the closing fence, when present.
+        let units: Vec<_> = model.raw().encode_utf16().collect();
+        if units.get(range.end) == Some(&13) {
+            range.end += 1;
+        }
+        String::from_utf16(units.get(range)?)
+            .ok()
+            .map(|s| s.replace('\r', "\n"))
+    }
+}

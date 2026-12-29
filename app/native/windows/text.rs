@@ -3,7 +3,7 @@
 use crate::{
     markdown::{Grid, tags},
     offsets::{Offsets, PreviewSelection},
-    preferences::{Preferences, Typography, inset},
+    preferences::{Preferences, Typography},
 };
 use justmd_native::appearance::Palette;
 use justmd_native::commands::Edit;
@@ -11,8 +11,13 @@ use justmd_native::{
     BLOCK_CODE, CODE, ColumnKind, EMPHASIS, LINK, LIST_DEPTH_SHIFT, QUOTE, ReadingDocument, STRIKE,
     STRONG,
 };
+mod canvas;
+pub(crate) mod custom;
 mod dividers;
+pub(crate) mod grid;
 mod instant;
+pub(crate) const CUSTOM_STYLE: u16 = 381;
+pub(crate) use canvas::{PAPER, canvas_command, paper, release_strip};
 pub(crate) mod syntax;
 use std::ops::Range;
 use std::rc::Rc;
@@ -30,7 +35,7 @@ use windows::{
                 EM_SETSEL, EM_UNDO,
                 RichEdit::*,
             },
-            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+            HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::*,
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
@@ -48,7 +53,11 @@ pub fn reader(parent: HWND) -> Result<HWND> {
     let mut after = None;
     loop {
         let hwnd = unsafe { FindWindowExW(Some(parent), after, MSFTEDIT_CLASS, None)? };
-        if unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } & WS_VISIBLE.0 as isize != 0 {
+        // The two comparison panes are RichEdit children with their own
+        // command IDs. Never resize, select or focus them as the document.
+        if unsafe { GetDlgCtrlID(hwnd) } == 0
+            && unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } & WS_VISIBLE.0 as isize != 0
+        {
             return Ok(hwnd);
         }
         after = Some(hwnd);
@@ -108,6 +117,14 @@ unsafe extern "system" fn source_proc(
     }
 }
 
+pub(crate) fn bounds(client: i32, width: u32, dpi: i32) -> (i32, i32) {
+    let a = canvas::area(client, width, dpi);
+    (a.left, a.right)
+}
+
+pub(crate) fn is_readonly(edit: HWND) -> bool {
+    send(edit, EM_GETOPTIONS, 0, 0) as u32 & ECO_READONLY != 0
+}
 pub fn resize(parent: HWND, edit: HWND) {
     unsafe {
         let mut rect = RECT::default();
@@ -116,20 +133,13 @@ pub fn resize(parent: HWND, edit: HWND) {
         }
         let _ = MoveWindow(edit, 0, 0, rect.right, rect.bottom, true);
         let dpi = GetDpiForWindow(parent) as i32;
-        // RichEdit can auto-hide its scrollbar after laying out shorter text.
-        // Keep the column and the rail independent of that asynchronous choice.
-        let safe_right = rect.right - GetSystemMetricsForDpi(SM_CXVSCROLL, dpi as u32);
-        if GetClientRect(edit, &mut rect).is_err() {
-            return;
-        }
-        rect.right = rect.right.min(safe_right.max(1));
-        let margin = inset(
+        let area = canvas::area(
             rect.right,
             GetWindowLongPtrW(parent, GWLP_USERDATA) as u32,
             dpi,
         );
-        rect.left = margin;
-        rect.right -= margin;
+        rect.left = area.left;
+        rect.right = area.right;
         let (top, bottom) = crate::dock::insets(parent);
         rect.top = (top * dpi / 96).min(rect.bottom / 3);
         rect.bottom -= (bottom * dpi / 96).min(rect.bottom / 3);
@@ -141,13 +151,23 @@ pub(super) fn bgr(rgb: u32) -> COLORREF {
     COLORREF(rgb.swap_bytes() >> 8)
 }
 
+fn highlight_ink(p: Palette) -> u32 {
+    // docs/prototype-obsidian.js mixes amber into the current paper.
+    let channel = |shift: u32| {
+        ((((0xf2b535u32 >> shift) & 255) * 35 + ((p.background >> shift) & 255) * 65 + 50) / 100)
+            << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
 fn style(flags: u32, palette: Palette, typography: Typography) -> CHARFORMAT2W {
     let heading = (flags & 7) as usize;
     let code = flags & CODE != 0;
-    let points = if code {
-        11
+    let title = custom::heading(heading);
+    let pixels = if code {
+        13
     } else {
-        [12, 23, 18, 15, 14, 12, 11][heading]
+        title.map_or(15, |h| h.size())
     };
     let font = if code {
         typography.code
@@ -155,21 +175,40 @@ fn style(flags: u32, palette: Palette, typography: Typography) -> CHARFORMAT2W {
         typography.latin
     };
     let color = if flags & LINK != 0 {
-        palette.accent
+        custom::link(palette, false).0
+    } else if let Some(h) = title {
+        h.color(palette)
     } else if flags & QUOTE != 0 {
-        palette.secondary
+        if flags & justmd_native::ALERT_TITLE != 0 {
+            custom::tone(flags, palette)
+        } else {
+            custom::quote(palette).2
+        }
     } else {
         palette.foreground
     };
     let mut base = CHARFORMATW {
         cbSize: size_of::<CHARFORMAT2W>() as u32,
         dwMask: CFM_BOLD | CFM_ITALIC | CFM_SIZE | CFM_FACE | CFM_COLOR | CFM_STRIKEOUT,
-        yHeight: points * 20,
-        crTextColor: bgr(typography.ink(color, palette.background)),
+        yHeight: pixels * 15,
+        crTextColor: bgr(if heading != 0 || flags & (QUOTE | LINK) != 0 {
+            color
+        } else {
+            typography.ink(color, palette.background)
+        }),
         ..Default::default()
     };
-    if heading != 0 || flags & STRONG != 0 {
+    if let Some(h) = title {
+        base.dwMask |= CFM_WEIGHT;
+        if h.weight() >= 600 {
+            base.dwEffects |= CFE_BOLD;
+        }
+    } else if heading != 0 || flags & STRONG != 0 {
         base.dwEffects |= CFE_BOLD;
+    }
+    if flags & justmd_native::REFERENCE != 0 {
+        base.dwMask |= CFM_SUPERSCRIPT;
+        base.dwEffects |= CFE_SUPERSCRIPT;
     }
     if flags & EMPHASIS != 0 {
         base.dwEffects |= CFE_ITALIC;
@@ -186,13 +225,9 @@ fn style(flags: u32, palette: Palette, typography: Typography) -> CHARFORMAT2W {
     }
     CHARFORMAT2W {
         Base: base,
+        wWeight: title.map_or(0, |h| h.weight() as u16),
         crBackColor: bgr(if highlight {
-            // docs/prototype-obsidian.js mixes amber into the current paper.
-            Typography {
-                opacity: 35,
-                ..typography
-            }
-            .ink(0xf2b535, palette.background)
+            highlight_ink(palette)
         } else {
             palette.chrome
         }),
@@ -213,11 +248,18 @@ fn format(edit: HWND, scope: u32, fmt: &CHARFORMAT2W) -> Result<()> {
     Ok(())
 }
 
-fn paragraph(edit: HWND, flags: u32, typography: Typography) {
+fn paragraph(edit: HWND, flags: u32, typography: Typography, before: i32) {
     let depth = ((flags >> LIST_DEPTH_SHIFT) & 15) as i32;
     let code = flags & BLOCK_CODE != 0;
-    let indent = if flags & QUOTE != 0 || code { 240 } else { 0 };
-    let heading = flags & 7 != 0;
+    let heading = (flags & 7) as usize;
+    let sizing = canvas::metrics(flags, typography);
+    let indent = if flags & QUOTE != 0 {
+        custom::quote_indent(flags)
+    } else if code {
+        14
+    } else {
+        custom::heading(heading).map_or(0, |h| h.inset())
+    };
     let para = PARAFORMAT2 {
         Base: PARAFORMAT {
             cbSize: size_of::<PARAFORMAT2>() as u32,
@@ -226,21 +268,17 @@ fn paragraph(edit: HWND, flags: u32, typography: Typography) {
                 | PFM_SPACEBEFORE
                 | PFM_SPACEAFTER
                 | PFM_LINESPACING,
-            dxStartIndent: (depth - 1).max(0) * 320 + indent,
+            dxStartIndent: (depth * 24
+                + indent
+                + if flags & canvas::CHECKBOX != 0 { 20 } else { 0 })
+                * 15,
             dxOffset: if depth > 0 { 240 } else { 0 },
             ..Default::default()
         },
-        dySpaceBefore: if heading { 120 } else { 0 },
-        dySpaceAfter: if code {
-            0
-        } else if heading {
-            150
-        } else {
-            typography.gap
-        },
-        // Rule 5 is a multiple in twentieths of a line.
-        bLineSpacingRule: 5,
-        dyLineSpacing: if code { 21 } else { typography.spacing },
+        dySpaceBefore: if heading > 1 { before * 15 } else { 0 },
+        dySpaceAfter: sizing.1,
+        bLineSpacingRule: 4,
+        dyLineSpacing: sizing.0,
         ..Default::default()
     };
     send(edit, EM_SETPARAFORMAT, 0, (&raw const para) as isize);
@@ -342,6 +380,21 @@ fn cjk_ranges(text: &[u16], start: usize) -> impl Iterator<Item = Range<usize>> 
         })
 }
 
+// The automatic keyboard font mapper can override an explicit ZCOOL run.
+// Preserve all other language options and the control's original default.
+fn configure_fonts(edit: HWND, typography: Typography, auto: isize) {
+    let flags = send(edit, EM_GETLANGOPTIONS, 0, 0);
+    let wanted = if typography.cjk == "ZCOOL XiaoWei" {
+        0
+    } else {
+        auto
+    };
+    let next = (flags & !(IMF_AUTOFONT as isize)) | wanted;
+    if flags != next {
+        send(edit, EM_SETLANGOPTIONS, 0, next);
+    }
+}
+
 fn decorate(
     edit: HWND,
     doc: &ReadingDocument,
@@ -350,7 +403,7 @@ fn decorate(
     typography: Typography,
 ) -> Result<Vec<Grid>> {
     send(edit, EM_SETSEL, 0, -1);
-    paragraph(edit, 0, typography);
+    paragraph(edit, 0, typography, 0);
     let mut spans = doc.spans.iter().peekable();
     while let Some(span) = spans.next() {
         let run = &text[span.start..span.start + span.len];
@@ -380,7 +433,7 @@ fn decorate(
         let mut fmt = style(span.flags, palette, typography);
         // Keep the symbol fallback used for ☑/☐ out of the neighbouring
         // CJK run. An explicit face gives RichEdit separate shaping runs.
-        if cjk || span.flags >> LIST_DEPTH_SHIFT != 0 && span.flags & CODE == 0 {
+        if cjk || (span.flags >> LIST_DEPTH_SHIFT) & 15 != 0 && span.flags & CODE == 0 {
             let face = if matches!(run, [0x2610 | 0x2611, 32, 32]) {
                 Some("Segoe UI Symbol")
             } else if cjk && !typography.custom_fonts {
@@ -397,9 +450,38 @@ fn decorate(
         }
         format(edit, SCF_SELECTION, &fmt)?;
         if (span.start == 0 || text[span.start - 1] == 13)
-            && (span.flags & (7 | QUOTE | BLOCK_CODE) != 0 || span.flags >> LIST_DEPTH_SHIFT != 0)
+            && (span.flags & (7 | QUOTE | BLOCK_CODE) != 0
+                || (span.flags >> LIST_DEPTH_SHIFT) & 15 != 0)
         {
-            paragraph(edit, span.flags, typography);
+            // CSS collapses the preceding block's bottom margin into the
+            // heading's 24 px top margin. Tables and tight lists have none.
+            let previous = doc.spans.partition_point(|s| s.start < span.start);
+            let gap = if previous == 0 {
+                0
+            } else if doc.spans[previous - 1].flags & (15 << LIST_DEPTH_SHIFT | BLOCK_CODE) != 0
+                || doc
+                    .elements
+                    .tables
+                    .binary_search_by_key(&span.start, |t| t.range.end)
+                    .is_ok()
+            {
+                24
+            } else if doc.spans[previous - 1].flags & 7 != 0 {
+                8
+            } else {
+                (24 - typography.gap / 15).max(0)
+            };
+            paragraph(
+                edit,
+                span.flags
+                    | if matches!(run, [0x2610 | 0x2611, 32, 32]) {
+                        canvas::CHECKBOX
+                    } else {
+                        0
+                    },
+                typography,
+                gap,
+            );
         }
         if cjk && typography.custom_fonts {
             fmt.Base.dwMask = CFM_FACE;
@@ -424,8 +506,29 @@ fn decorate(
     ink.Base.dwMask = CFM_COLOR;
     let mut budget = 4096;
     for block in &doc.elements.code_blocks {
+        // Reserve the CSS padding in the actual story. The visible line
+        // coordinates then stay valid for scrolling, copying and printing.
+        if !block.range.is_empty() {
+            for (cp, mask) in [
+                (block.range.start, PFM_SPACEBEFORE),
+                (block.range.end - 1, PFM_SPACEAFTER),
+            ] {
+                select(edit, &(cp..cp + 1));
+                let para = PARAFORMAT2 {
+                    Base: PARAFORMAT {
+                        cbSize: size_of::<PARAFORMAT2>() as u32,
+                        dwMask: mask,
+                        ..Default::default()
+                    },
+                    dySpaceBefore: 12 * 15,
+                    dySpaceAfter: 28 * 15,
+                    ..Default::default()
+                };
+                send(edit, EM_SETPARAFORMAT, 0, (&raw const para) as isize);
+            }
+        }
         if budget == 0 {
-            break;
+            continue;
         }
         let start = block.range.start;
         let Some(units) = text.get(block.range.clone()) else {
@@ -444,8 +547,9 @@ fn decorate(
 
     // Keep the literal source searchable and selectable. Successful layouts
     // open a native viewer, malformed or unsupported input stays plain text.
-    let mut figure = style(LINK | CODE, palette, typography);
+    let mut figure = style(0, palette, typography);
     figure.Base.dwMask = CFM_LINK | CFM_COLOR | CFM_BACKCOLOR | CFM_FACE;
+    figure.crBackColor = bgr(palette.background);
     figure.Base.dwEffects = CFE_LINK;
     for item in &doc.elements.figures {
         select(edit, &item.range);
@@ -456,7 +560,7 @@ fn decorate(
     // infer/launch a URL from arbitrary text or code on its own.
     let mut link = style(LINK, palette, typography);
     link.Base.dwMask = CFM_LINK | CFM_UNDERLINE | CFM_COLOR;
-    link.Base.dwEffects = CFE_LINK | CFE_UNDERLINE;
+    link.Base.dwEffects = CFE_LINK;
     let ranges = doc
         .elements
         .links
@@ -468,7 +572,12 @@ fn decorate(
         format(edit, SCF_SELECTION, &link)?;
     }
     let mask = send(edit, EM_GETEVENTMASK, 0, 0);
-    send(edit, EM_SETEVENTMASK, 0, mask | ENM_LINK as isize);
+    send(
+        edit,
+        EM_SETEVENTMASK,
+        0,
+        mask | (ENM_LINK | ENM_SELCHANGE) as isize,
+    );
     Ok(grids)
 }
 
@@ -542,6 +651,8 @@ pub struct View {
     pub protection_status: &'static str,
     palette: Palette,
     typography: Typography,
+    styles: custom::Styles,
+    auto_font: isize,
     overlay: Option<crate::instant::Overlay>,
     pub overlay_stale: bool,
     pub styled_once: bool,
@@ -588,6 +699,24 @@ impl View {
         source: bool,
         prefs: Preferences,
     ) -> Result<Self> {
+        Self::prepare_view(parent, doc, source, prefs, true)
+    }
+
+    pub(crate) fn for_print(
+        parent: HWND,
+        doc: &ReadingDocument,
+        prefs: Preferences,
+    ) -> Result<Self> {
+        Self::prepare_view(parent, doc, false, prefs, false)
+    }
+
+    fn prepare_view(
+        parent: HWND,
+        doc: &ReadingDocument,
+        source: bool,
+        prefs: Preferences,
+        screen: bool,
+    ) -> Result<Self> {
         // Keep the current control alive and visible until its replacement is ready.
         let edit = unsafe {
             CreateWindowExW(
@@ -596,7 +725,6 @@ impl View {
                 None,
                 WS_CHILD
                     | WS_CLIPSIBLINGS
-                    | WS_VSCROLL
                     | WINDOW_STYLE(
                         (ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL) as u32 | ES_NOOLEDRAGDROP,
                     ),
@@ -613,6 +741,8 @@ impl View {
         resize(parent, edit);
         let system_dark = prefs.system_dark();
         let dark = prefs.theme.is_dark(system_dark);
+        let auto_font = send(edit, EM_GETLANGOPTIONS, 0, 0) & IMF_AUTOFONT as isize;
+        configure_fonts(edit, prefs.typography(), auto_font);
         match populate(
             edit,
             doc,
@@ -621,14 +751,18 @@ impl View {
             prefs.typography(),
         ) {
             Ok((offsets, grids)) => {
-                send(edit, EM_SETZOOM, prefs.size as usize, 16);
+                send(edit, EM_SETZOOM, prefs.size as usize, 15);
                 let mut view = Self {
                     edit,
                     offsets,
                     rules: dividers::Rules::attach(
                         edit,
                         grids,
-                        bgr(prefs.theme.palette(system_dark).separator),
+                        doc,
+                        source,
+                        screen,
+                        prefs.theme.palette(system_dark),
+                        prefs.typography(),
                     ),
                     dark,
                     editable: false,
@@ -637,10 +771,15 @@ impl View {
                     protection_status: "",
                     palette: prefs.theme.palette(system_dark),
                     typography: prefs.typography(),
+                    styles: custom::resolved(),
+                    auto_font,
                     overlay: None,
                     overlay_stale: false,
                     styled_once: false,
                 };
+                if screen {
+                    canvas::attach(edit, doc, source, prefs)?;
+                }
                 view.reflow(prefs.size);
                 if source {
                     // Unknown rich objects or replaced NULs must not reach disk.
@@ -720,7 +859,13 @@ impl View {
             if !cfg!(test) && !IsWindowVisible(parent).as_bool() {
                 crate::host::placement::show(parent);
             }
-            let _ = SetFocus(Some(self.edit));
+            // A hidden owner has no keyboard target yet. Taking focus here
+            // starts a TSF/IME session for every background document.
+            if IsWindowVisible(parent).as_bool() {
+                // A passive reading surface has no insertion point. Keyboard
+                // navigation is forwarded by the owner until a mouse selection.
+                let _ = SetFocus(Some(if self.source() { self.edit } else { parent }));
+            }
         }
     }
 
@@ -915,10 +1060,14 @@ impl View {
         if self.instant() && self.overlay_stale {
             self.refresh_overlay(self.content()?)?;
         }
-        if self.palette == palette && self.typography == prefs.typography() {
+        if self.palette == palette
+            && self.typography == prefs.typography()
+            && self.styles == custom::resolved()
+        {
             self.layout(parent, prefs);
             return Ok(());
         }
+        configure_fonts(self.edit, prefs.typography(), self.auto_font);
         let mut base = style(CODE, palette, prefs.typography());
         base.Base.crTextColor = bgr(palette.foreground);
         base.Base.dwMask &= !CFM_BACKCOLOR;
@@ -930,7 +1079,9 @@ impl View {
         );
         instant::present(self.edit, |_| format(self.edit, SCF_DEFAULT, &base))?;
         self.dark = prefs.theme.is_dark(system_dark);
+        canvas::theme(self.edit, palette);
         self.theme(palette, prefs.typography())?;
+        self.styles = custom::resolved();
         self.layout(parent, prefs);
         Ok(())
     }
@@ -957,16 +1108,18 @@ impl View {
     }
 
     pub fn reflow(&self, size: u32) {
-        if self.rules.grids.is_empty() {
-            return;
-        }
+        canvas::reflow(self.edit, size);
         let mut rect = RECT::default();
         send(self.edit, EM_GETRECT, 0, (&raw mut rect) as isize);
         let dpi = unsafe { GetDpiForWindow(self.edit) }.max(1);
         let pixels = (rect.right - rect.left).max(1) as u64;
         // RichEdit paragraph tab stops are specified in pre-zoom twips.
-        let twips = ((pixels * 1440 * 16) / (dpi as u64 * size as u64)).min(1_000_000) as u32;
+        let twips = ((pixels * 1440 * 15) / (dpi as u64 * size as u64)).min(1_000_000) as u32;
         if self.rules.width.replace(twips) == twips {
+            return;
+        }
+        if self.rules.grids.is_empty() {
+            self.rules.reflow();
             return;
         }
         let top = self.first_char();
@@ -1005,6 +1158,7 @@ impl View {
             select(self.edit, &grid.range);
             send(self.edit, EM_SETPARAFORMAT, 0, (&raw const para) as isize);
         }
+        self.rules.reflow();
         self.restore(top, selection);
         send(self.edit, EM_SETEVENTMASK, 0, mask);
         if visible {
@@ -1021,7 +1175,7 @@ impl View {
         unsafe {
             SetWindowLongPtrW(parent, GWLP_USERDATA, prefs.width as isize);
         }
-        send(self.edit, EM_SETZOOM, prefs.size as usize, 16);
+        send(self.edit, EM_SETZOOM, prefs.size as usize, 15);
         resize(parent, self.edit);
         self.reflow(prefs.size);
         self.restore(top, selection);
@@ -1107,8 +1261,13 @@ impl View {
     }
 
     pub fn set_selection(&self, range: Range<usize>) {
+        grid::unmark(self.edit);
         PreviewSelection::observe(self.edit.0 as usize, &range);
-        send(self.edit, EM_SETSEL, range.start, range.end as isize);
+        if self.instant() && !self.composing() {
+            instant::select_source(self.edit, range.start, range.end);
+        } else {
+            send(self.edit, EM_SETSEL, range.start, range.end as isize);
+        }
     }
 
     pub fn select_match(&self, range: Range<usize>) {

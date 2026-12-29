@@ -19,6 +19,8 @@ mod instant;
 mod markdown;
 #[cfg(any(windows, test))]
 mod offsets;
+#[cfg(windows)]
+mod pictures;
 #[cfg(any(windows, test))]
 mod preferences;
 #[cfg(any(windows, test))]

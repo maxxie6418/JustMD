@@ -138,12 +138,18 @@ impl Slot {
 #[derive(Default)]
 pub struct Protection {
     pub untitled: bool,
+    pub draft_serial: usize,
     pub schedule: Schedule,
     pub cache_failed: bool,
     slot: Arc<Slot>,
 }
 
 impl Protection {
+    pub fn checkpoint_id(&self) -> Option<usize> {
+        let guard = self.slot.claim.try_lock().ok()?;
+        let claim = guard.as_ref()?;
+        Some(justmd_core::disk::content_revision(claim.id().as_bytes()) as usize)
+    }
     pub fn new_draft() -> Self {
         Self {
             untitled: true,
@@ -154,6 +160,7 @@ impl Protection {
     pub fn recovered(untitled: bool, claim: Recovery) -> Self {
         Self {
             untitled,
+            draft_serial: 0,
             schedule: Schedule {
                 paused: Some(Paused::Recovered),
                 ..Default::default()

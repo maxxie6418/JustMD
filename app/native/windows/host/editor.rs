@@ -57,7 +57,7 @@ impl Host {
                 .schedule
                 .changed(std::time::Instant::now());
             view.dirty = true;
-            view.overlay_stale = view.instant();
+            view.invalidate_projection();
             let had_search = self.dock.invalidate_search();
             if previous && !had_search && !self.dock.comparing && !self.dock.busy {
                 return Ok(());
@@ -524,9 +524,35 @@ pub(crate) fn check_editor(window: HWND, path: &std::path::Path) -> Result<()> {
     host.sync()?;
     assert!(!host.tabs[0].draft.dirty());
     replace(&host, "第三段");
+    let previous = std::fs::metadata(path).unwrap().permissions();
+    let mut readonly = previous.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(path, readonly).unwrap();
+    let failed = host.save(SAVE);
+    std::fs::set_permissions(path, previous).unwrap();
+    assert!(failed.is_err() && host.tabs[0].draft.dirty());
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        initial.replace('一', "二")
+    );
+    assert!(host.view.as_ref().unwrap().content()?.contains("第三段"));
     std::fs::write(path, "外部版本").unwrap();
     assert!(!host.save(SAVE)?);
     assert!(host.dock.comparing && host.dock.conflict && !host.dock.stale);
+    let conflict_copy = path.with_file_name("保留修改副本.md");
+    assert!(!host.save_using(dock::SAVE_AS, |_, original, publish| {
+        assert_eq!(original, path);
+        assert!(!publish);
+        Ok(Some(conflict_copy.clone()))
+    })?);
+    assert_eq!(host.reader.current().unwrap().path(), path);
+    assert_eq!(host.tabs[host.current].path, path);
+    assert_eq!(
+        std::fs::read_to_string(&conflict_copy).unwrap(),
+        initial.replace('一', "三")
+    );
+    assert!(host.tabs[0].draft.dirty() && host.dock.conflict);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "外部版本");
     std::fs::write(path, "新版本").unwrap();
     host.disk_event(Event::Changed(Revision::File(file_revision(path).unwrap())))?;
     assert!(host.dock.stale);

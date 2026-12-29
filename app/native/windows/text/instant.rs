@@ -9,7 +9,7 @@ use windows::core::{BSTR, IUnknown, Interface};
 const RICH_CHAR_FROM_POS: u32 = WM_USER + 39;
 const RICH_POS_FROM_CHAR: u32 = WM_USER + 38;
 
-fn document(edit: HWND) -> Result<ITextDocument> {
+pub(super) fn document(edit: HWND) -> Result<ITextDocument> {
     let mut ole: Option<IUnknown> = None;
     send(edit, EM_GETOLEINTERFACE, 0, (&raw mut ole) as isize);
     ole.ok_or_else(|| Error::new(E_FAIL, "无法连接系统编辑控件。"))?
@@ -24,10 +24,19 @@ pub(super) fn present(edit: HWND, body: impl FnOnce(&ITextDocument) -> Result<()
         doc.Undo(tomSuspend.0)?;
         let mask = send(edit, EM_GETEVENTMASK, 0, 0);
         send(edit, EM_SETEVENTMASK, 0, 0);
+        // TOM rejects presentation updates on a read-only story. No message
+        // loop is entered, and no text is ever written during this interval.
+        let read_only = GetWindowLongPtrW(edit, GWL_STYLE) & ES_READONLY as isize != 0;
+        if read_only {
+            send(edit, EM_SETREADONLY, 0, 0);
+        }
         let frozen = doc.Freeze().is_ok();
         let result = body(&doc);
         if frozen {
             let _ = doc.Unfreeze();
+        }
+        if read_only {
+            send(edit, EM_SETREADONLY, 1, 0);
         }
         let resumed = doc.Undo(tomResume.0);
         send(edit, EM_SETEVENTMASK, 0, mask);
@@ -59,11 +68,22 @@ fn font(
         let value = template.GetDuplicate()?;
         value.SetName(&BSTR::from(if code {
             typography.code
+        } else if !typography.custom_fonts {
+            typography.cjk
         } else {
             typography.latin
         }))?;
         value.SetSize(style.Base.yHeight as f32 / 20.)?;
-        value.SetBold(-i32::from(effects.contains(CFE_BOLD)))?;
+        value.SetSpacing(if flags & BULLET_MARKER != 0 { 6. } else { 0. })?;
+        if style.wWeight != 0 {
+            value.SetWeight(if style.wWeight == 600 && !typography.custom_fonts {
+                700
+            } else {
+                style.wWeight as i32
+            })?;
+        } else {
+            value.SetBold(-i32::from(effects.contains(CFE_BOLD)))?;
+        }
         value.SetItalic(-i32::from(effects.contains(CFE_ITALIC)))?;
         value.SetStrikeThrough(-i32::from(effects.contains(CFE_STRIKEOUT)))?;
         value.SetForeColor(color.0 as i32)?;
@@ -82,16 +102,13 @@ fn layout_paragraphs(range: &ITextRange, typography: Typography) -> Result<()> {
     // explicitly changes line or paragraph spacing.
     unsafe {
         let para = range.GetPara()?;
-        if typography.spacing == 24 {
-            para.SetLineSpacing(tomLineSpaceSingle.0, 0.)?;
-        } else {
-            para.SetLineSpacing(tomLineSpaceMultiple.0, typography.spacing as f32 / 20.)?;
-        }
-        para.SetSpaceAfter(if typography.gap == 80 {
-            0.
-        } else {
-            typography.gap as f32 / 20.
-        })
+        para.SetLineSpacing(
+            tomLineSpaceExactly.0,
+            canvas::metrics(0, typography).0 as f32 / 20.,
+        )?;
+        para.SetSpaceBefore(0.)?;
+        para.SetIndents(0., 0., 0.)?;
+        para.SetSpaceAfter(0.)
     }
 }
 
@@ -106,15 +123,13 @@ fn paint(
     present(edit, |doc| unsafe {
         let range = doc.Range(region.start as i32, region.end as i32)?;
         let template = range.GetFont()?.GetDuplicate()?;
-        let cjk = if typography.custom_fonts {
+        let cjk = if region.len() <= 524288 || typography.custom_fonts {
             Some(range.GetText()?)
         } else {
             None
         };
         range.SetFont(&font(&template, 0, palette, typography, false)?)?;
-        if typography.spacing != 24 || typography.gap != 80 || region == (0..model.len) {
-            layout_paragraphs(&range, typography)?;
-        }
+        layout_paragraphs(&range, typography)?;
         let mut fonts = std::collections::HashMap::new();
         for span in model.spans(region.clone()) {
             let hidden = span.flags & MARKER != 0 && !model.active.contains(&span.start);
@@ -124,6 +139,67 @@ fn paint(
             }
             range.SetRange(span.start as i32, (span.start + span.length) as i32)?;
             range.SetFont(&fonts[&key])?;
+            if span.flags
+                & (7 | QUOTE | BLOCK_CODE | BULLET_MARKER | TASK_MARKER | (15 << LIST_DEPTH_SHIFT))
+                != 0
+            {
+                let para = range.GetPara()?;
+                let (line, _) = canvas::metrics(span.flags, typography);
+                para.SetLineSpacing(tomLineSpaceExactly.0, line as f32 / 20.)?;
+                let left = if span.flags & QUOTE != 0 {
+                    let flags = model
+                        .spans(model.paragraphs(span.start..span.start))
+                        .iter()
+                        .filter(|s| s.flags & QUOTE != 0)
+                        .max_by_key(|s| {
+                            (
+                                s.flags & justmd_native::ALERT_TITLE != 0,
+                                justmd_native::quote_depth(s.flags),
+                            )
+                        })
+                        .map_or(span.flags, |s| s.flags);
+                    custom::quote_indent(flags) as f32
+                } else if let Some(h) = custom::heading((span.flags & 7) as usize) {
+                    h.inset() as f32
+                } else if span.flags & BLOCK_CODE != 0 {
+                    14.
+                } else if span.flags & (BULLET_MARKER | TASK_MARKER | (15 << LIST_DEPTH_SHIFT)) != 0
+                {
+                    24. * (((span.flags >> LIST_DEPTH_SHIFT) & 15).max(1) as f32)
+                } else {
+                    0.
+                };
+                if left != 0. {
+                    para.SetIndents(0., left * 0.75, 0.)?;
+                }
+            }
+        }
+        // A source blank separator has its own paragraph. Account for the
+        // collapsed CSS margins without inserting or deleting a newline.
+        if let Some(units) = &cjk
+            && units.len() == region.len()
+        {
+            for (i, _) in units.windows(2).enumerate().filter(|(_, u)| *u == [13, 13]) {
+                let at = region.start + i + 1;
+                let before = model.spans(at - 1..at).first().map_or(0, |s| s.flags);
+                let after = model.spans(at + 1..at + 2).first().map_or(0, |s| s.flags);
+                let title = model
+                    .spans(model.paragraphs(at - 1..at - 1))
+                    .iter()
+                    .find_map(|s| (s.flags & 7 != 0).then_some(s.flags & 7))
+                    .unwrap_or(before & 7);
+                let gap = if after & 7 > 1 {
+                    24 * 15
+                } else if title > 0 {
+                    canvas::metrics(title, typography).1
+                } else {
+                    typography.gap
+                };
+                range.SetRange(at as i32, at as i32 + 1)?;
+                range
+                    .GetPara()?
+                    .SetLineSpacing(tomLineSpaceExactly.0, gap.max(15) as f32 / 20.)?;
+            }
         }
         if let Some(units) = cjk
             && units.len() == region.len()
@@ -142,13 +218,45 @@ fn paint(
     })
 }
 
+// EM_SETSEL rounds endpoints inside hidden runs to their outer boundaries.
+// Opening only the affected paragraphs and retrying prevents a search hit
+// or a typed replacement from swallowing a complete image or link.
+pub(super) fn select_source(edit: HWND, anchor: usize, caret: usize) {
+    let select = || send(edit, EM_SETSEL, anchor, caret as isize);
+    select();
+    let wanted = anchor.min(caret)..anchor.max(caret);
+    let actual = selection(edit);
+    if actual == wanted || wanted.end > text_length(edit).max(0) as usize {
+        return;
+    }
+    let opened = present(edit, |doc| unsafe {
+        for pos in [wanted.start, wanted.end.saturating_sub(1).max(wanted.start)] {
+            let range = doc.Range(pos as i32, pos as i32)?;
+            range.Expand(tomParagraph.0)?;
+            range.GetFont()?.SetHidden(tomFalse.0)?;
+        }
+        Ok(())
+    });
+    if opened.is_ok() {
+        select();
+    }
+    if selection(edit) != wanted {
+        // A failed retry must never leave a larger range armed for typing.
+        send(edit, EM_SETSEL, wanted.start, wanted.start as isize);
+    }
+}
+
+fn has_objects(model: &Overlay) -> bool {
+    !model.images.is_empty() || !model.figures.is_empty()
+}
+
 fn plain(edit: HWND, palette: Palette, typography: Typography) -> Result<()> {
     present(edit, |doc| {
         let mut base = style(CODE, palette, typography);
         base.Base.crTextColor = bgr(palette.foreground);
         let range = unsafe { doc.Range(0, text_length(edit) as i32)? };
         layout_paragraphs(&range, Preferences::default().typography())?;
-        base.Base.dwMask |= CFM_HIDDEN | CFM_UNDERLINE;
+        base.Base.dwMask |= CFM_HIDDEN | CFM_UNDERLINE | CFM_SPACING;
         base.Base.dwEffects |= CFE_AUTOBACKCOLOR;
         format(edit, SCF_ALL, &base)
     })
@@ -185,6 +293,12 @@ impl View {
             self.overlay = None;
             send(edit, EM_SETEVENTMASK, 0, (mask | ENM_SELCHANGE) as isize);
         }
+        canvas::update_editor(self.edit, self.overlay.as_ref());
+        self.rules.update(
+            self.overlay.as_ref().map(Overlay::raw),
+            self.palette,
+            self.typography,
+        );
         self.overlay_stale = false;
         let line = send(edit, EM_EXLINEFROMCHAR, 0, top as isize);
         let first = send(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
@@ -195,8 +309,15 @@ impl View {
     pub fn refresh_overlay(&mut self, text: String) -> Result<()> {
         if let Some(previous) = &self.overlay {
             let next = Overlay::rebuild(text, self.selection(), Some(previous));
-            let region = next.changed(previous);
+            let region = if has_objects(&next) || has_objects(previous) {
+                0..next.len
+            } else {
+                next.changed(previous)
+            };
             paint(self.edit, self.palette, self.typography, &next, region)?;
+            canvas::update_editor(self.edit, Some(&next));
+            self.rules
+                .update(Some(next.raw()), self.palette, self.typography);
             self.overlay = Some(next);
         } else if self.overlay_stale {
             // Undo can reinsert a formerly styled range in raw source mode.
@@ -233,7 +354,25 @@ impl View {
             }
             Ok(())
         })?;
+        let changed = |obj: &Range<usize>| {
+            let visible =
+                |active: &Range<usize>| obj.end <= active.start || obj.start >= active.end;
+            visible(&next) != visible(&model.active)
+        };
+        let reflow = model.images.iter().any(|i| changed(&i.range))
+            || model.figures.iter().any(|i| changed(&i.range));
         model.active = next;
+        if reflow {
+            paint(
+                self.edit,
+                self.palette,
+                self.typography,
+                model,
+                0..model.len,
+            )?;
+            canvas::update_editor(self.edit, Some(model));
+            self.rules.reflow();
+        }
         Ok(())
     }
 
@@ -315,8 +454,11 @@ impl View {
         } else if self.editable {
             plain(self.edit, palette, typography)?;
         }
+        canvas::update_editor(self.edit, self.overlay.as_ref());
         self.palette = palette;
         self.typography = typography;
+        self.rules
+            .update(self.overlay.as_ref().map(Overlay::raw), palette, typography);
         Ok(())
     }
 }

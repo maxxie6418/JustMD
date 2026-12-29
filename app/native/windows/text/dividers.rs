@@ -1,7 +1,6 @@
-//! Draw only in measured, visible tab gaps after RichEdit paints. The
-//! control owns its text, hit testing, scrolling and clipboard unchanged.
-use super::{Grid, send};
-use crate::markdown::fits_gap;
+//! The paint hook always follows native text layout. A window can be destroyed
+//! synchronously while Rust has an outstanding paint or layout request.
+use super::{Grid, Palette, ReadingDocument, Typography, grid, send};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -11,128 +10,243 @@ use windows::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     UI::{
-        Controls::{
-            EM_GETFIRSTVISIBLELINE, EM_GETRECT, EM_LINEINDEX,
-            RichEdit::{CHARRANGE, EM_EXGETSEL, EM_GETSCROLLPOS},
-        },
+        Controls::{RichEdit::*, WM_MOUSELEAVE},
+        Input::KeyboardAndMouse::*,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
 };
 
-// A window can be destroyed synchronously inside DefSubclassProc. Use the
-// UI thread's HWND registry instead of retaining a pointer to a movable View.
 thread_local! {
     static RULES: RefCell<HashMap<usize,Rc<Rules>>> = RefCell::new(HashMap::new());
 }
-
+pub(super) fn get(edit: HWND) -> Option<Rc<Rules>> {
+    RULES.with_borrow(|items| items.get(&(edit.0 as usize)).cloned())
+}
+pub(super) fn refresh_all() {
+    let all = RULES.with_borrow(|map| map.values().cloned().collect::<Vec<_>>());
+    for rules in all {
+        if let Ok(mut layout) = rules.layout.try_borrow_mut()
+            && !layout.empty()
+        {
+            layout.reflow(rules.edit);
+            unsafe {
+                let _ = InvalidateRect(Some(rules.edit), None, false);
+            }
+        }
+    }
+}
 pub(super) struct Rules {
     pub grids: Vec<Grid>,
     pub width: Cell<u32>,
-    ink: COLORREF,
+    edit: HWND,
+    pub layout: RefCell<grid::Layout>,
     last_paint: Cell<Option<(i32, i32)>>,
+    pub drag: RefCell<Option<grid::Hit>>,
+    scroll_drag: Cell<Option<i32>>,
 }
 
 impl Rules {
-    pub fn attach(edit: HWND, grids: Vec<Grid>, ink: COLORREF) -> Rc<Self> {
+    pub fn attach(
+        edit: HWND,
+        grids: Vec<Grid>,
+        doc: &ReadingDocument,
+        source: bool,
+        screen: bool,
+        palette: Palette,
+        typography: Typography,
+    ) -> Rc<Self> {
         let rules = Rc::new(Self {
             grids,
+            edit,
             width: Cell::new(0),
-            ink,
+            layout: RefCell::new(grid::Layout::new(
+                doc,
+                source || !screen,
+                palette,
+                typography,
+            )),
             last_paint: Cell::new(None),
+            drag: RefCell::new(None),
+            scroll_drag: Cell::new(None),
         });
-        if !rules.grids.is_empty()
+        if screen
+            && (source || !rules.grids.is_empty())
             && unsafe { SetWindowSubclass(edit, Some(procedure), 1, 0) }.as_bool()
         {
             RULES.with_borrow_mut(|items| items.insert(edit.0 as usize, rules.clone()));
         }
         rules
     }
-
-    fn paint(&self, edit: HWND, origin: (i32, i32)) {
-        let twips = self.width.get();
-        if twips == 0 {
-            return;
-        }
-        let mut rect = RECT::default();
-        send(edit, EM_GETRECT, 0, (&raw mut rect) as isize);
-        let width = rect.right - rect.left;
-        if width <= 0 || rect.top >= rect.bottom {
-            return;
-        }
-        let line = send(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
-        let first = send(edit, EM_LINEINDEX, line as usize, 0).max(0) as usize;
-        let start = self.grids.partition_point(|g| g.range.end <= first);
-        if start == self.grids.len() {
-            return;
-        }
-        // RichEdit's POINTL messages (richedit.h), not the packed 16-bit
-        // coordinates of the legacy plain EDIT control.
-        let corner = POINTL {
-            x: rect.right - 1,
-            y: rect.bottom - 1,
-        };
-        let last = send(edit, WM_USER + 39, 0, (&raw const corner) as isize);
-        // Some engines return -1 below the last paragraph of a short file.
-        let visible = first..if last < first as isize {
-            usize::MAX
-        } else {
-            last as usize + 1
-        };
-        let mut selection = CHARRANGE::default();
-        send(edit, EM_EXGETSEL, 0, (&raw mut selection) as isize);
-        let position = |index: usize| {
-            let mut p = POINTL { x: -1, y: -1 };
-            send(edit, WM_USER + 38, (&raw mut p) as usize, index as isize);
-            (p.x, p.y)
-        };
-        let pixel = |n: u32| (i64::from(n) * i64::from(width) / i64::from(twips)) as i32;
-        let mut segments = Vec::new();
-        let candidates = self.grids[start..]
-            .iter()
-            .take_while(|g| g.range.start < visible.end)
-            .flat_map(|g| g.dividers(visible.clone(), twips));
-        for (offset, edge) in candidates.take(1024) {
-            if (selection.cpMin..selection.cpMax).contains(&(offset as i32)) || edge >= twips {
-                continue;
-            }
-            let x = rect.left + pixel(edge);
-            let before = position(offset);
-            if before.1 >= rect.bottom {
-                break;
-            }
-            if before.0 < 0 || before.1 < 0 || !fits_gap(before, position(offset + 1), x) {
-                continue;
-            }
-            let top = before.1.max(rect.top);
-            let bottom = (before.1 + pixel(240)).min(rect.bottom);
-            if top < bottom && x > rect.left {
-                segments.push(RECT {
-                    top,
-                    bottom,
-                    left: x,
-                    right: x + 1,
-                });
-            }
-        }
-        if segments.is_empty() {
-            return;
-        }
-        unsafe {
-            let dc = GetDC(Some(edit));
-            if dc.is_invalid() {
+    pub fn update(&self, body: Option<&str>, palette: Palette, typography: Typography) {
+        if let Ok(mut layout) = self.layout.try_borrow_mut() {
+            if layout.empty() && body.is_none_or(|s| !s.contains('|')) {
                 return;
             }
-            let brush = CreateSolidBrush(self.ink);
-            if !brush.is_invalid() {
-                self.last_paint.set(Some(origin));
-                for segment in segments {
-                    FillRect(dc, &segment, brush);
-                }
-                let _ = DeleteObject(brush.into());
+            layout.update(body, palette, typography);
+            layout.reflow(self.edit);
+            unsafe {
+                let _ = InvalidateRect(Some(self.edit), None, false);
             }
-            ReleaseDC(Some(edit), dc);
         }
+    }
+    pub fn reflow(&self) {
+        if let Ok(mut layout) = self.layout.try_borrow_mut() {
+            layout.reflow(self.edit);
+        }
+    }
+    fn paint(&self, dc: HDC, origin: (i32, i32)) {
+        if dc.is_invalid() {
+            return;
+        }
+        let Ok(layout) = self.layout.try_borrow() else {
+            return;
+        };
+        let mut selection = CHARRANGE::default();
+        send(self.edit, EM_EXGETSEL, 0, (&raw mut selection) as isize);
+        self.last_paint.set(Some(origin));
+        layout.render(
+            self.edit,
+            dc,
+            selection.cpMin.max(0) as usize..selection.cpMax.max(0) as usize,
+        );
+    }
+    fn pointer(&self, msg: u32, w: WPARAM, l: LPARAM) -> bool {
+        let Ok(layout) = self.layout.try_borrow() else {
+            return false;
+        };
+        if layout.empty() || layout.stale.get() {
+            return false;
+        }
+        let mut p = POINT {
+            x: l.0 as i16 as i32,
+            y: (l.0 >> 16) as i16 as i32,
+        };
+        let edit = self.edit;
+        unsafe {
+            if msg == WM_LBUTTONDOWN {
+                grid::unmark(edit);
+            }
+            if matches!(msg, WM_MOUSEHWHEEL | WM_MOUSEWHEEL) {
+                if msg == WM_MOUSEWHEEL && w.0 & 4 == 0 {
+                    return false;
+                }
+                if !ScreenToClient(edit, &mut p).as_bool() {
+                    return false;
+                }
+                let delta = (w.0 >> 16) as i16 as i32;
+                return layout.scroll(
+                    edit,
+                    p,
+                    if msg == WM_MOUSEWHEEL {
+                        -delta / 2
+                    } else {
+                        delta / 2
+                    },
+                    false,
+                );
+            }
+            if msg == WM_CAPTURECHANGED {
+                self.drag.take();
+                self.scroll_drag.set(None);
+                return false;
+            }
+            if msg == WM_LBUTTONDOWN && layout.scroll(edit, p, 0, true) {
+                self.scroll_drag.set(Some(p.y));
+                SetCapture(edit);
+                return true;
+            }
+            if let Some(y) = self.scroll_drag.get() {
+                if msg == WM_LBUTTONUP {
+                    self.scroll_drag.set(None);
+                    let _ = ReleaseCapture();
+                } else if msg == WM_MOUSEMOVE {
+                    p.y = y;
+                    layout.scroll(edit, p, 0, true);
+                }
+                return true;
+            }
+            if msg == WM_MOUSELEAVE {
+                if layout.hover.take().is_some() {
+                    let _ = InvalidateRect(Some(edit), None, false);
+                }
+                return false;
+            }
+            let hit = grid::hit(edit, p);
+            if msg == WM_MOUSEMOVE {
+                let old = layout.hover.replace(hit.as_ref().map(|h| (h.table, h.row)));
+                if old != layout.hover.get() {
+                    if old.is_none() {
+                        let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: edit,
+                            ..Default::default()
+                        });
+                    }
+                    let _ = InvalidateRect(Some(edit), None, false);
+                }
+            }
+            if msg == WM_LBUTTONDOWN
+                && let Some(hit) = hit
+            {
+                let _ = SetFocus(Some(edit));
+                let r = hit.field.clone();
+                layout.mark(edit, &hit, &hit);
+                self.drag.replace(Some(hit));
+                SetCapture(edit);
+                if layout.source {
+                    super::instant::select_source(edit, r.start, r.end);
+                } else {
+                    send(
+                        edit,
+                        windows::Win32::UI::Controls::EM_SETSEL,
+                        r.start,
+                        r.end as isize,
+                    );
+                }
+                let _ = InvalidateRect(Some(edit), None, false);
+                return true;
+            }
+            let start = self.drag.borrow().clone();
+            if let Some(start) = start {
+                if msg == WM_LBUTTONUP {
+                    self.drag.take();
+                    let _ = ReleaseCapture();
+                    return true;
+                }
+                if msg == WM_MOUSEMOVE
+                    && let Some(hit) = hit
+                {
+                    let (a, b) = if start.field == hit.field {
+                        if start.caret == hit.caret {
+                            if !layout.mark(edit, &start, &hit) {
+                                return true;
+                            }
+                            (start.field.start, start.field.end)
+                        } else {
+                            grid::unmark(edit);
+                            (start.caret, hit.caret)
+                        }
+                    } else if start.row > 0 && hit.row > 0 {
+                        if !layout.mark(edit, &start, &hit) {
+                            return true;
+                        }
+                        (start.field.start, start.field.end)
+                    } else {
+                        return true;
+                    };
+                    if layout.source {
+                        super::instant::select_source(edit, a, b);
+                    } else {
+                        send(edit, windows::Win32::UI::Controls::EM_SETSEL, a, b as isize);
+                    }
+                    let _ = InvalidateRect(Some(edit), None, false);
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -149,32 +263,64 @@ unsafe extern "system" fn procedure(
             RULES.with_borrow_mut(|items| items.remove(&(edit.0 as usize)));
             let _ = RemoveWindowSubclass(edit, Some(procedure), id);
         }
-        if message != WM_PAINT {
+        if !matches!(
+            message,
+            WM_PAINT
+                | WM_KEYDOWN
+                | WM_PRINT
+                | WM_PRINTCLIENT
+                | WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL
+                | WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_MOUSEMOVE
+                | WM_MOUSELEAVE
+                | WM_CAPTURECHANGED
+        ) {
             return DefSubclassProc(edit, message, w, l);
         }
-        let Some(rules) = RULES.with_borrow(|items| items.get(&(edit.0 as usize)).cloned()) else {
+        let Some(rules) = get(edit) else {
             return DefSubclassProc(edit, message, w, l);
         };
-        // Scrolling may move cached pixels, including clipped line segments.
-        // Repaint the viewport when moving away from a decorated position,
-        // including navigation by keyboard and programmatic jumps.
+        if rules.layout.try_borrow().is_ok_and(|layout| layout.empty()) {
+            return DefSubclassProc(edit, message, w, l);
+        }
+        if message == WM_KEYDOWN
+            && !matches!(VIRTUAL_KEY(w.0 as u16), VK_SHIFT | VK_CONTROL | VK_MENU)
+        {
+            grid::unmark(edit);
+        }
+        if matches!(
+            message,
+            WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL
+                | WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_MOUSEMOVE
+                | WM_MOUSELEAVE
+                | WM_CAPTURECHANGED
+        ) && rules.pointer(message, w, l)
+        {
+            return LRESULT(0);
+        }
+        if !matches!(message, WM_PAINT | WM_PRINT | WM_PRINTCLIENT) {
+            return DefSubclassProc(edit, message, w, l);
+        }
         let mut point = POINT::default();
         send(edit, EM_GETSCROLLPOS, 0, (&raw mut point) as isize);
         let origin = (point.x, point.y);
-        if rules
-            .last_paint
-            .take()
-            .is_some_and(|previous| previous != origin)
-        {
+        if message == WM_PAINT && rules.last_paint.take().is_some_and(|last| last != origin) {
             let _ = InvalidateRect(Some(edit), None, false);
         }
         let result = DefSubclassProc(edit, message, w, l);
-        if RULES.with_borrow(|items| {
-            items
-                .get(&(edit.0 as usize))
-                .is_some_and(|r| Rc::ptr_eq(r, &rules))
-        }) {
-            rules.paint(edit, origin);
+        if get(edit).is_some_and(|r| Rc::ptr_eq(&r, &rules)) {
+            if message == WM_PAINT {
+                let dc = GetDC(Some(edit));
+                rules.paint(dc, origin);
+                ReleaseDC(Some(edit), dc);
+            } else {
+                rules.paint(HDC(w.0 as _), origin);
+            }
         }
         result
     }

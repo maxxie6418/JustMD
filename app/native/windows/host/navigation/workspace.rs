@@ -152,6 +152,13 @@ pub(super) struct Tree {
 }
 
 impl Tree {
+    pub fn empty(&self) -> bool {
+        self.listing.documents == 0
+    }
+    pub fn loaded(&self) -> bool {
+        !self.root.as_os_str().is_empty()
+    }
+
     pub fn index(&self, path: &Path) -> Option<usize> {
         self.rows
             .iter()
@@ -208,7 +215,7 @@ impl Tree {
             return "正在读取文档目录…".into();
         }
         if self.root.as_os_str().is_empty() {
-            return "打开文件夹…".into();
+            return "文档树".into();
         }
         let root = self
             .root
@@ -220,7 +227,7 @@ impl Tree {
         } else {
             ""
         };
-        format!("{root} · {} 份{note}", self.listing.documents)
+        format!("{root} · {} md{note}", self.listing.documents)
     }
     pub fn filter(&mut self, query: &str) -> Vec<String> {
         self.changed = false;
@@ -242,16 +249,11 @@ impl Tree {
                     continue;
                 }
                 skip = if closed { item.depth } else { usize::MAX };
-                let mark = if item.folder {
-                    if closed { "▸ " } else { "▾ " }
-                } else {
-                    "   "
-                };
-                labels.push(format!("{}{mark}{name}", "    ".repeat(item.depth)));
+                labels.push(name.into_owned());
             }
             self.rows.push(i);
         }
-        if labels.is_empty() && self.task.is_none() {
+        if labels.is_empty() && self.task.is_none() && self.loaded() {
             labels.push(
                 if query.is_empty() {
                     "此目录没有 Markdown 文件"
@@ -262,6 +264,19 @@ impl Tree {
             );
         }
         labels
+    }
+
+    pub fn rows(&self, query: bool) -> impl Iterator<Item = isize> + '_ {
+        self.rows.iter().map(move |&index| {
+            let item = &self.listing.items[index];
+            let depth = if query { 0 } else { item.depth };
+            ((depth << 2)
+                | if item.folder {
+                    2 + usize::from(self.collapsed.contains(&index))
+                } else {
+                    1
+                }) as isize
+        })
     }
 
     pub fn click(&mut self, index: usize) -> Option<PathBuf> {

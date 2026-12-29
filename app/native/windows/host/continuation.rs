@@ -69,6 +69,9 @@ fn blank(view: &text::View, point: POINT) -> Option<Continuation> {
 
 impl Host {
     pub(super) fn editor_message(&mut self, msg: &MSG) -> Result<bool> {
+        if super::format::emoji::message(self, msg)? || super::format::slash::message(self, msg)? {
+            return Ok(true);
+        }
         if msg.message == WM_KEYDOWN
             && self.table_editor.is_none()
             && self

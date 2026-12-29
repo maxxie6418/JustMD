@@ -34,6 +34,7 @@ impl ReadingDocument {
         let base = projection::frontmatter_end(&source);
         (self.display, self.spans, self.elements) =
             projection::with_headings(&source, self.attachments, base, &self.headings, enabled);
+        self.index_source();
         for i in 0..self.headings.len() {
             let offset = self
                 .display_offset(self.headings[i].source_byte)

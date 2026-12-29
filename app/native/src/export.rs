@@ -111,6 +111,31 @@ mod tests {
     }
 
     #[test]
+    fn toc_and_reference_destinations_survive_file_export() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("目录.md");
+        let dest = path.with_extension("html");
+        let src = "# 同名\n\n[TOC]\n\n## 同名\n\n[说明][a]\n\n[a]: https://example.org/manual";
+        fs::write(&path, src).unwrap();
+        let doc = crate::ReadingDocument::open(&path).unwrap();
+        assert!(doc.display.contains("说明") && !doc.display.contains("[a]"));
+        for target in ["#同名", "#同名-1", "https://example.org/manual"] {
+            assert!(doc.resolve_link(target).is_ok(), "{target}");
+        }
+        export_html(&path, src, &dest).unwrap();
+        let html = fs::read_to_string(dest).unwrap();
+        for target in [
+            "id=\"同名\"",
+            "id=\"同名-1\"",
+            "href=\"#同名-1\"",
+            "href=\"https://example.org/manual\"",
+        ] {
+            assert!(html.contains(target), "missing {target} in {html}");
+        }
+        assert_eq!(fs::read_to_string(path).unwrap(), src);
+    }
+
+    #[test]
     fn diagrams_keep_untrusted_labels_as_text_and_preserve_unsupported_fences() {
         let input = r#"> ~~~Mermaid
 > flowchart LR

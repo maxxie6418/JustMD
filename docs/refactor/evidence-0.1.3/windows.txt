@@ -1,0 +1,43 @@
+1000 cycles in 12.0101247s; after warmup [726, 141, 124]
+100 tabs: [726, 141, 124]
+test host::lifecycle::idle_minute ... Hidden idle 59.9994172s, 0.0000% of one logical CPU, wakes 2, paints 0, [725, 141, 123] -> [710, 141, 122]
+test host::lifecycle::visible_reader_navigation_and_release ... Visible 120 opens: [738, 145, 124] -> [738, 145, 123]
+94 projected rows, 19 visible rows
+128 projected rows, 19 visible rows
+34 projected rows, 18 visible rows
+128 projected rows, 19 visible rows
+128 projected rows, 19 visible rows
+94 projected rows, 19 visible rows
+十万行.md cold: jumps and painting 654.9583ms, (GDI, USER) before=(145, 123) active=(146, 124) after=(145, 123)
+94 projected rows, 19 visible rows
+128 projected rows, 19 visible rows
+34 projected rows, 18 visible rows
+128 projected rows, 19 visible rows
+128 projected rows, 19 visible rows
+94 projected rows, 19 visible rows
+十万行.md warm: jumps and painting 386.39ms, (GDI, USER) before=(145, 123) active=(146, 124) after=(145, 123)
+长代码.md cold: jumps and painting 319.8133ms, (GDI, USER) before=(145, 123) active=(145, 124) after=(145, 123)
+长代码.md warm: jumps and painting 465.0005ms, (GDI, USER) before=(145, 123) active=(145, 124) after=(145, 123)
+peak resident images 4 of 1,000
+相册.md cold: jumps and painting 622.2113ms, (GDI, USER) before=(145, 123) active=(145, 124) after=(145, 123)
+peak resident images 4 of 1,000
+相册.md warm: jumps and painting 600.9439ms, (GDI, USER) before=(145, 123) active=(145, 124) after=(145, 123)
+wheel down=true, window changes 3, byte 570715
+wheel down=false, window changes 3, byte 553809
+boundary before=538404 local_top=8629 y=78 range=512561..545669 needs_shift=true
+104857597 bytes, 12744 blocks, 102 headings
+first window: working=194372 KiB private=125356 KiB peak working=199844 KiB
+200 jumps, median 10130 us, p95 16842 us, peak 10981 UTF16
+200 jumps: working=195036 KiB private=126652 KiB peak working=200084 KiB
+full search beacon 1 / 100 74.0927ms
+full search 唯一终点 1 / 1 71.6685ms
+before replacing: working=194512 KiB private=125244 KiB peak working=200784 KiB
+after replacing: working=90792 KiB private=20976 KiB peak working=200784 KiB
+test result: ok. 108 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 155.44s
+
+running 1 test
+test host::navigation::about::update::check::official_release_metadata_by_manual_action ... LIVE GitHub releases HTTP 200: remaining=Some(58), reset UTC epoch=Some(1798536080), retry seconds=None
+Official check completed, no newer native Windows x64 release
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 3.56s
